@@ -1,0 +1,33 @@
+# 04: İstekten kitle sayısına
+
+Status: ready-for-agent
+
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §4, §5, §8; D2, D3, D4, D9, D10, D12, D23, D37
+
+## Ne yapılacak
+
+Pazarlamacı örnek bir istek yazar. Ekranda segment kuralının Türkçe açıklaması, kanallar ve kanal başına kişi sayısı görünür. Test modunda mock LLM ile çalışır.
+
+## Önce bitmesi gerekenler
+
+- [03: 10.000 müşteri ve hazır kitleler](03-seed-ve-katalog.md)
+
+## Dikkat
+
+- LLM interface'i ve mock hali bu ticket'ta kurulur; gerçek LLM 07'dedir.
+- Kuralın Türkçe açıklamasını AI değil backend üretir.
+
+## Kabul kriterleri
+
+- [ ] İstanbul örneği beklenen müşterileri seçer; ekrandaki sayı SQL ile hesaplanan sayıya eşittir
+- [ ] VE, VEYA, tersleme, `within_days`, `where`, `count` ve `sum` her biri testlidir
+- [ ] Aynı olaya ait olmayan iki özellik tek olay gibi eşleşmez
+- [ ] Katalog dışı alan, yanlış tip, sınır dışı değer ve boş kural reddedilir
+- [ ] Değerin içine yazılan SQL parçası parametre olarak kalır ve hiçbir şey çalıştırmaz
+- [ ] Geçersiz kuralda tam bir düzeltme çağrısı yapılır, ikincisi yapılmaz
+- [ ] Kampanya olmayan istek nedeniyle birlikte reddedilir
+- [ ] Desteklenmeyen koşul ekranda uyarı olarak görünür ve onay ister
+- [ ] Sayı 0 ise bu açıkça yazılır ve başlatma kapalıdır
+- [ ] Test modunda örnek dışı istek, yalnızca örneklerin çalıştığını açıklar
+- [ ] Aynı `Idempotency-Key` ikinci kampanya veya AI çağrısı oluşturmaz
+- [ ] Başka kimliğin kampanyası 404 döner

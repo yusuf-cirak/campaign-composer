@@ -1,0 +1,27 @@
+# 17: Arayüzü son haline getirme
+
+Status: ready-for-agent
+
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §7, §8; D8, D37
+
+## Ne yapılacak
+
+Oluşturma, düzenleme ve takip ekranları tutarlı, erişilebilir ve dayanıklı olur.
+
+## Önce bitmesi gerekenler
+
+- [06: Kitleyi ve metinleri düzeltme](06-duzenleme.md)
+- [14: Gönderimi canlı izleme](14-canli-takip.md)
+
+## Dikkat
+
+- Her ekran kendi ticket'ında çalışır halde gelir; burada bütünlük ve uç durumlar ele alınır.
+
+## Kabul kriterleri
+
+- [ ] Bütün akış yalnızca klavyeyle tamamlanabilir
+- [ ] Telefon genişliğinde yatay taşma olmaz
+- [ ] Yükleniyor, boş, hata ve bağlantı koptu durumlarının hepsi tasarlanmıştır
+- [ ] Çok uzun istek, konu ve paragraf düzeni bozmaz
+- [ ] Akan metin ekran okuyucuyu her parçada kesmez
+- [ ] `web-design-guidelines` ve `break-ui` bulguları giderilir veya nedeni yazılır

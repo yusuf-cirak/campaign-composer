@@ -1,5 +1,7 @@
 # Smart Campaign Composer: Spec
 
+Status: ready-for-agent
+
 Kararların nedenleri [DECISIONS.md](../DECISIONS.md) dosyasındadır. Bu dosya ne yapılacağını anlatır. `D` numaraları oradaki kararlara işaret eder.
 
 ## 1. Akış

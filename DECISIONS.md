@@ -6,13 +6,7 @@ Her madde kararı, nedenini ve elenen seçenekleri içerir.
 
 **Öncelik:** Sistemin yalnızca çalışması değil, güvenli ve güvenilir olması. Gereksiz retry ve gereksiz AI çağrısı maliyettir.
 
-## Terimler
-
-- **Kanal**: Mesajın gittiği yol. SMS veya email.
-- **Template**: Bir kampanyanın bir kanal için onaylanan metni.
-- **Gönderim**: Bir kampanyanın bir kullanıcıya bir kanaldan giden tek mesajı.
-- **Davranış**: Müşterinin tarihli bir eylemi. Örneğin sepete ekleme veya satın alma.
-- **Belirsiz sonuç**: Provider'ın mesajı alıp almadığının bilinmediği durum.
+Terimler [GLOSSARY.md](GLOSSARY.md) dosyasındadır.
 
 ## Kitle
 
@@ -332,10 +326,6 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 **Karar:** `/livez` yalnızca sürecin ayakta olduğunu söyler. `/readyz` Postgres'i şart koşar; NATS kopuksa bunu bildirir ama hazır kalır. Claude kontrol edilmez.
 
 **Neden:** `/livez` veritabanına baksaydı bir DB kesintisi bütün servisleri yeniden başlatırdı. NATS kapalıyken işi outbox saklar. Claude kesintisi, süren kampanyaların izlenmesini engellememelidir.
-
-## Açık konular
-
-- `ai-sessions/` formatı
 
 ## Kapsam dışı
 
