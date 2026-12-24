@@ -1,0 +1,105 @@
+# Smart Campaign Composer
+
+Pazarlamacının doğal dilde yazdığı istekten segment kuralı, SMS ve email üreten, sonra mock provider'a gönderen uygulama. Go, React, Postgres, NATS.
+
+Öncelik sırası: güvenli, güvenilir, sonra çalışan. Gereksiz AI çağrısı ve gereksiz retry para kaybıdır.
+
+## Belgeler
+
+- [DECISIONS.md](DECISIONS.md): Verilen kararlar, nedenleri ve elenen seçenekler. Tasarımı etkileyen bir değişiklikten önce ilgili `D` maddesini oku.
+- [docs/SPEC.md](docs/SPEC.md): Tablolar, durumlar, akışlar, API. Kod yazmadan önce ilgili bölümü oku.
+- [docs/TASKS.md](docs/TASKS.md): Sıralı iş listesi. Bir iş, "Bitti sayılır" sütunu kanıtlanınca biter.
+
+Kod bir kararla çelişirse dur ve sor. Karar değişirse aynı değişiklikte `DECISIONS.md` ve `docs/SPEC.md` güncellenir.
+
+## Komutlar
+
+Bu komutlar case'in şartıdır; adları ve davranışları korunur.
+
+| Komut | Davranış |
+|---|---|
+| `docker compose up` | Tek komutla her şeyi açar: servisler, migration, 10.000 müşterilik seed, mock provider |
+| `make test` | Bütün testler. Docker ve Go yeterlidir, API key gerekmez. Bitince açtığı container, ağ ve volume'ları siler |
+| `make eval` | Gerçek LLM ile eval. Para harcar: çalıştırmadan önce tahmini maliyeti söyle ve onay al |
+
+## Teslim edilecekler
+
+- `README.md`: kurulum ve kısa mimari özeti
+- `DECISIONS.md`: önemli kararlar ve nedenleri
+- `ai-sessions/`: Claude session export'ları. Commit'ten önce email, yerel dosya yolu ve anahtar için tara. İstenen format henüz bilinmiyor, kullanıcıya sor
+
+## Değişmez kurallar
+
+- **LLM çıktısı güvenilmeyen girdidir.** Backend doğrular. SQL'i backend kurar, değerler parametre olur.
+- **AI kişisel veri görmez.** Prompt, telefon ve email loglara yazılmaz.
+- **Retry tek katmandadır ve bizim kodumuzdadır.** Kullanılan kütüphanenin kendi retry'ını kapat.
+- **İzin, retry dahil her gönderimden hemen önce kontrol edilir.**
+- **Tekilliği ve durum geçişlerini Postgres garanti eder:** unique key ve koşullu `UPDATE`. "Önce kontrol et, sonra yaz" yarışa açıktır.
+- **Mesajlar yalnızca mock provider'a gider,** canlı modda da.
+- **Anahtarlar `.env` dosyasındadır.** `AI_API_KEY` varsa canlı, yoksa test modu. Repoya yalnızca `.env.example` girer.
+
+## Mimari: modular monolith
+
+```
+cmd/{api,worker,mockprovider}     yalnızca bağlantıları kurar, iş kuralı içermez
+internal/platform/                DB, NATS, outbox, telemetri, HTTP altyapısı; iş terimi içermez
+internal/modules/<modül>/
+  contracts/                      diğer modüllerin görebildiği tek paket
+  internal/                       modülün kendi kodu, dışarıdan import edilemez
+  module.go                       kayıt noktası
+web/                              React
+```
+
+| Modül | Sahibi olduğu |
+|---|---|
+| `audience` | Müşteriler, davranışlar, izinler, katalog, kural doğrulama ve SQL |
+| `composer` | LLM çağrıları, prompt'lar, çıktı kontrolü, AI bütçesi |
+| `campaign` | Kampanya durumu, düzenleme, başlatma, ekrana sunum |
+| `delivery` | Gönderim kayıtları, limit, retry, provider istemcisi, sayaçlar |
+
+- Her modülün kendi Postgres şeması ve migration'ları vardır; başka modülün tablosunu okumaz.
+- Modüller `contracts` interface'leriyle süreç içinde, durum değişikliklerini outbox olaylarıyla konuşur.
+- Import yönü derlemede (`internal/`) ve `make test` içindeki sınır testinde kontrol edilir.
+
+## Kullanılacak skill'ler
+
+İlk düzenlemeden önce Skill aracıyla yükle. İşe uyan her satırı uygula.
+
+**Backend**
+
+| İş | Skill |
+|---|---|
+| Her backend işi | `yusufcirak-skills:backend-engineering` ve işe uyan bütün `references/` dosyaları |
+| Her Go işi | `golang-how-to` (diğerlerini seçer), `golang-code-style`, `golang-naming`, `golang-error-handling`, `golang-safety`, `golang-security` |
+| Paket ve modül yapısı | `golang-project-layout`, `golang-design-patterns`, `golang-structs-interfaces`, `golang-dependency-injection` |
+| Worker, limit, kapanma | `golang-concurrency`, `golang-context` |
+| Postgres | `golang-database` |
+| Test | `golang-testing` |
+| İz, metrik, log | `golang-observability` |
+| Claude çağrısı, prompt, eval | `claude-api` |
+
+**Frontend**
+
+| İş | Skill |
+|---|---|
+| Her frontend işi | `modern-web-guidance`, `emil-design-eng`, `shadcn` |
+| Yeni ekran veya yeniden tasarım | `frontend-design`, `design-taste-frontend`, `ui-taste`, `ui-ux-pro-max`, `impeccable` |
+| React ve TypeScript | `vercel-react-best-practices`, `vercel-composition-patterns`, `typescript-advanced-types` |
+| Yönlendirme ve sunucu verisi | `router-core`, `router-query` |
+| Biten ekranın kontrolü | `web-design-guidelines`, `break-ui` |
+
+Skill ile `DECISIONS.md` çelişirse karar geçerlidir.
+
+## Test
+
+- Testler LLM interface'inin mock halini, ama gerçek Postgres ve NATS container'larını kullanır.
+- Eşzamanlılık, retry, limit ve çökme davranışı, hatayı gerçekten üreten bir testle kanıtlanır. Mock provider bunun için senaryo alır.
+- Kesin sayı bekleyen testlerde izin değiştirici worker kapatılır.
+- Zamana bağlı testlerde sabit tarih yerine şimdiki ana göre hesaplanan tarih kullanılır.
+
+## Çalışma biçimi
+
+- Kullanıcıyla ve belgelerde Türkçe, kod ve kod yorumlarında İngilizce kullan. Arayüz metinleri Türkçedir.
+- Kullanıcının önerdiği tasarımı çürütmeye çalış: nerede kırılacağını somut senaryoyla göster, daha sağlam seçenek öner.
+- Açık bir karar varsa seçenekleri ve önerini sun, kararı kullanıcı verir. Kararı nedeni ve elenen seçeneklerle `DECISIONS.md` dosyasına yaz.
+- Performans ve kütüphane iddialarını ölçüm veya resmi dokümanla destekle, kaynağını belirt.
