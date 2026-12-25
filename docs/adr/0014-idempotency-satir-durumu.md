@@ -11,6 +11,7 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D40.
 - ID'yi backend'in üretip key'i ayrı kolonda tutması: ikinci bir unique key gerekir. Cevap kaybolursa ekran hangi kampanyayı açacağını da bilemez.
 - Key'i tıklama başına üretmek: çift tıklama iki farklı key yollar ve koruma çalışmaz.
 - Üretim sürerken yalnızca ilgili kartı kilitlemek: kitle talimatı metinleri de etkileyebilir ve başlatma yine kapalı kalmalıdır.
+- Kullanıcı başına aynı anda tek yeni kampanya: eklenmedi. Ekranı yalnızca yetkililer kullanır; istek limiti ve günlük harcama tavanı yeterlidir.
 
 ## Ekranın ID üretmesinin riski
 

@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §2 (Düzgün kapanma), §6 (Belirsiz sonuç, Bitiş ve temizlik); D15, D19, D22
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §2 (Düzgün kapanma), §6 (Belirsiz sonuç, Bitiş ve temizlik); D15, D19, D22, D41
 
 ## Ne yapılacak
 
@@ -19,6 +19,10 @@ Provider yanıt vermezse veya worker gönderirken ölürse sistem mesajın akıb
 ## Kabul kriterleri
 
 - [ ] Worker şu anların her birinde öldürülür: seçimden sonra, `sending` yazıldıktan sonra, provider kabul ettikten sonra, sonuç yazılırken. Hepsinde kampanya tamamlanır ve herkes tam bir mesaj alır
+- [ ] Provider yanıt verip Postgres yazması engellenmişken worker öldürülünce sonuçlar Valkey'deki kopyadan yazılır, provider'a sorulmaz
+- [ ] Aynı durumda kopya da yoksa provider'a sorulur; kopyanın yokluğu tekrar gönderim başlatmaz
+- [ ] Valkey kapalı veya yavaşken gönderim hızı düşmez ve herkes tam bir mesaj alır
+- [ ] Önceki denemenin kopyası yeni denemenin sonucu olarak kullanılmaz
 - [ ] Yeniden başlayan iş `sent` kişiler için provider'a hiç istek atmaz
 - [ ] Çökmeden sonra kanal en geç 2 dakikada gönderime devam eder
 - [ ] Provider kabul edip yanıt vermezse sorguyla `sent` olur ve ikinci mesaj gitmez

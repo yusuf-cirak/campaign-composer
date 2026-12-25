@@ -239,13 +239,24 @@ Limit küçük bir interface'in arkasındadır; trafik çok artarsa yalnızca bu
 **Elenen seçenekler:** [ADR 0010](docs/adr/0010-retry-ve-belirsiz-sonuc.md)
 
 ### D22. Belirsiz sonuç önce provider'a sorulur, bulunamazsa tekrar gönderilir
-**Karar:** Sıra şöyledir: önce kendi kaydımıza bakılır, `sent` ise iş biter. `sending` kaldıysa provider'a sorulur. Ancak orada da yoksa yeniden gönderilir. Her mesajın kendi `message_id` değeri vardır. Provider'a bu ID ile iki kez sorulur; bulunamazsa aynı ID ile en fazla 2 kez tekrar gönderilir. Mock provider'da sorgu ve tekilleştirme ayrı ayrı kapatılabilir, varsayılan açıktır.
+**Karar:** Sıra şöyledir: önce `deliveries` satırına bakılır, `sent` ise iş biter. `sending` kaldıysa Valkey'deki sonuç kopyasına bakılır. Kopya yoksa provider'a sorulur. Ancak orada da yoksa yeniden gönderilir. Her mesajın kendi `message_id` değeri vardır. Provider'a bu ID ile iki kez sorulur; bulunamazsa aynı ID ile en fazla 2 kez tekrar gönderilir. Mock provider'da sorgu ve tekilleştirme ayrı ayrı kapatılabilir, varsayılan açıktır.
+
+**Sonuç kopyası:** Provider yanıt verince ayrı bir goroutine, batch'in sonuçlarını Valkey'e yazar. Ana akış bunu beklemez ve aynı anda Postgres'e yazar. Kopyanın bulunması kanıttır, bulunmaması "gitmedi" demek değildir.
 
 **Neden:** Nadir durumda çift mesaj, hiç gitmeyen mesajdan iyidir. Sorgu, çift gönderim ihtimalini azaltır. Anahtar batch'e değil kişiye aittir, çünkü çökme sonrası batch'in üyeleri değişir.
 
 **Bilinen sınır:** Sorgu ve tekilleştirme desteği olmayan provider'da çift gönderim tamamen önlenemez.
 
 **Elenen seçenekler:** [ADR 0010](docs/adr/0010-retry-ve-belirsiz-sonuc.md)
+
+### D41. Yardımcı bellek Valkey'dir
+**Karar:** Canlı AI metni (D27) ve provider sonuçlarının kopyası (D22) Valkey'de durur. Diske saniyede bir yazılır (AOF `everysec`). Gerçek kayıt her zaman Postgres'tedir.
+
+**Neden:** Redis protokolüyle uyumludur, BSD lisanslıdır ve varsayılan Docker ayarlarıyla çalışır. `docker compose up` her bilgisayarda ek ayar istememelidir.
+
+**Bilinen sınır:** Elektrik kesintisinde son yaklaşık 1 saniyenin kaydı [kaybolabilir](https://valkey.io/topics/persistence/). Bu durumda provider'a sorulur.
+
+**Elenen seçenekler:** [ADR 0016](docs/adr/0016-valkey-secildi.md)
 
 ## Güvenlik
 
@@ -278,7 +289,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 ## Canlı takip
 
 ### D26. Ekrana akış SSE ile yapılır
-**Karar:** AI metni ve gönderim durumu SSE ile gider. Başlatma ve talimatlar normal HTTP isteğidir. Ekran yeniden bağlanınca gönderim durumunu veritabanından, süren AI metnini Redis'ten kaldığı yerden alır. İzlenen kampanyanın sayılarını `api` saniyede bir veritabanından okur.
+**Karar:** AI metni ve gönderim durumu SSE ile gider. Başlatma ve talimatlar normal HTTP isteğidir. Ekran yeniden bağlanınca gönderim durumunu veritabanından, süren AI metnini Valkey'den kaldığı yerden alır. İzlenen kampanyanın sayılarını `api` saniyede bir veritabanından okur.
 
 **Neden:** Akış yalnızca sunucudan ekranadır. SSE, Fiber v3 içinde yerleşiktir ve tarayıcı kopunca kendisi yeniden bağlanır.
 
@@ -286,20 +297,20 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Elenen seçenekler:** [ADR 0011](docs/adr/0011-canli-ekran-sse.md)
 
-### D27. AI üretimi River işidir, canlı metin Redis'ten akar
-**Karar:** AI'ı `worker` çağırır. Üretim satırı, kampanya kilidi ve River işi aynı transaction'da yazılır. `worker` gelen metni bir Redis Stream'ine, tamamlanan ham yanıtı doğrulamadan önce Postgres'e yazar. `api` yalnızca Redis'ten okuyup ekrana iletir.
+### D27. AI üretimi River işidir, canlı metin Valkey'den akar
+**Karar:** AI'ı `worker` çağırır. Üretim satırı, kampanya kilidi ve River işi aynı transaction'da yazılır. `worker` gelen metni bir Valkey Stream'ine, tamamlanan ham yanıtı doğrulamadan önce Postgres'e yazar. `api` yalnızca Valkey'den okuyup ekrana iletir.
 
 **Neden:** Sekme kapansa veya `api` çökse de üretim sürer; pazarlamacı döndüğünde sonucu hazır bulur. Parası ödenmiş yanıt kaybolmaz.
 
-**Çökmeden sonra sıra:** Postgres'te ham yanıt varsa oradan, yoksa Redis'te tamamlanmış yanıt varsa oradan devam edilir. İkisi de yoksa AI otomatik olarak en fazla bir kez daha çağrılır.
+**Çökmeden sonra sıra:** Postgres'te ham yanıt varsa oradan, yoksa Valkey'de tamamlanmış yanıt varsa oradan devam edilir. İkisi de yoksa AI otomatik olarak en fazla bir kez daha çağrılır.
 
 **Tekrar dene:** Başarısız üretimi aynı satırla yeniden kuyruğa koyar. Yanıt kayıtlıysa ve sorun yanıtta değilse AI çağrılmaz.
 
-**Redis kapalıysa:** Üretim durmaz. Canlı metin görünmez, sonuç bitince Postgres'ten gelir.
+**Valkey kapalıysa:** Üretim durmaz. Canlı metin görünmez, sonuç bitince Postgres'ten gelir.
 
 **Bilinen sınır:** `worker`, AI yazarken çökerse yarım yanıt kullanılamaz ve ikinci çağrının parası ödenir. Claude'un kopan akışına [yeniden bağlanma yolu bulunamadı](https://platform.claude.com/docs/en/build-with-claude/streaming).
 
-**Elenen seçenekler:** [ADR 0015](docs/adr/0015-ai-uretimi-river-redis.md)
+**Elenen seçenekler:** [ADR 0015](docs/adr/0015-ai-uretimi-river-valkey.md)
 
 ## Test
 
@@ -308,7 +319,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Neden:** Testler ücretsiz ve tekrarlanabilir olmalıdır. Aynı kitle farklı JSON'larla yazılabildiği için metin karşılaştırması yanlış hata verirdi.
 
-**Test ortamı:** `make test` gerçek Postgres ve Redis'i geçici container'da açar. Testler bitince container, ağ ve volume'lar silinir; test süreci çökse bile temizlik ayrı bir yardımcı container (Ryuk) tarafından yapılır.
+**Test ortamı:** `make test` gerçek Postgres ve Valkey'i geçici container'da açar. Testler bitince container, ağ ve volume'lar silinir; test süreci çökse bile temizlik ayrı bir yardımcı container (Ryuk) tarafından yapılır.
 
 **Kanıtlanacak durumlar:**
 - Worker gönderim ortasında ölünce kimse kaybolmaz; mock'un tekilleştirmesi açıkken kimse iki mesaj almaz.
@@ -323,7 +334,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 ## Platform
 
 ### D31. Servisler
-**Karar:** `web`, `api`, `worker`, `mock-provider`, `postgres`, `redis`, `otel-lgtm`. `api` ve `worker` aynı Go kodundan iki ayrı süreçtir.
+**Karar:** `web`, `api`, `worker`, `mock-provider`, `postgres`, `valkey`, `otel-lgtm`. `api` ve `worker` aynı Go kodundan iki ayrı süreçtir.
 
 **Neden:** Uzun süren işler HTTP isteklerini etkilemez ve worker sayısı ayrı artırılabilir. AI üretimi ile gönderim ayrı River kuyruklarındadır, biri diğerini bekletmez.
 
@@ -351,9 +362,9 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 **Elenen seçenekler:** [ADR 0013](docs/adr/0013-ek-container-eklenmez.md)
 
 ### D34. Health check'ler
-**Karar:** `/livez` yalnızca sürecin ayakta olduğunu söyler. `/readyz` Postgres'i şart koşar. Redis ve Claude kontrol edilmez.
+**Karar:** `/livez` yalnızca sürecin ayakta olduğunu söyler. `/readyz` Postgres'i şart koşar. Valkey ve Claude kontrol edilmez.
 
-**Neden:** `/livez` veritabanına baksaydı bir DB kesintisi bütün servisleri yeniden başlatırdı. Claude veya Redis kesintisi, süren kampanyaların gönderimini ve izlenmesini engellememelidir.
+**Neden:** `/livez` veritabanına baksaydı bir DB kesintisi bütün servisleri yeniden başlatırdı. Claude veya Valkey kesintisi, süren kampanyaların gönderimini ve izlenmesini engellememelidir.
 
 ## Kapsam dışı
 

@@ -1,6 +1,6 @@
 # Smart Campaign Composer
 
-Pazarlamacının doğal dilde yazdığı istekten segment kuralı, SMS ve email üreten, sonra mock provider'a gönderen uygulama. Go, React, Postgres, Redis.
+Pazarlamacının doğal dilde yazdığı istekten segment kuralı, SMS ve email üreten, sonra mock provider'a gönderen uygulama. Go, React, Postgres, Valkey.
 
 Öncelik sırası: güvenli, güvenilir, sonra çalışan. Gereksiz AI çağrısı ve gereksiz retry para kaybıdır.
 
@@ -35,8 +35,8 @@ Bu komutlar case'in şartıdır; adları ve davranışları korunur.
 - **LLM çıktısı güvenilmeyen girdidir.** Backend doğrular. SQL'i backend kurar, değerler parametre olur.
 - **AI kişisel veri görmez.** Prompt, telefon ve email loglara yazılmaz.
 - **Retry tek katmandadır ve bizim kodumuzdadır.** Kullanılan kütüphanenin kendi retry'ını kapat.
-- **River işi tekrarlar, mesajı tekrarlamaz.** Yeniden başlayan gönderim işi önce kendi kaydımıza, sonra provider'a bakar. Yeniden başlayan AI işi önce kayıtlı yanıta bakar; AI'ı en fazla bir kez daha çağırır.
-- **Redis yalnızca AI metninin canlı akışını taşır.** Silinince zarar vermeyecek veri dışında bir şey Redis'e yazılmaz; gerçek kayıt Postgres'tedir.
+- **River işi tekrarlar, mesajı tekrarlamaz.** Yeniden başlayan gönderim işi sırayla Postgres'e, Valkey'e ve provider'a bakar. Yeniden başlayan AI işi önce kayıtlı yanıta bakar; AI'ı en fazla bir kez daha çağırır.
+- **Valkey yardımcıdır, gerçek kayıt Postgres'tedir.** AI metninin canlı akışını ve provider sonuçlarının kopyasını tutar. Valkey'de kayıt yoksa "gitmedi" sayılmaz, provider'a sorulur. Valkey kapalıyken gönderim sürer.
 - **İzin, retry dahil her gönderimden hemen önce kontrol edilir.**
 - **Tekilliği ve durum geçişlerini Postgres garanti eder:** unique key ve koşullu `UPDATE`. "Önce kontrol et, sonra yaz" yarışa açıktır.
 - **Mesajlar yalnızca mock provider'a gider,** canlı modda da.
@@ -46,7 +46,7 @@ Bu komutlar case'in şartıdır; adları ve davranışları korunur.
 
 ```
 cmd/{api,worker,mockprovider}     yalnızca bağlantıları kurar, iş kuralı içermez
-internal/platform/                DB, River, Redis, telemetri, HTTP altyapısı; iş terimi içermez
+internal/platform/                DB, River, Valkey, telemetri, HTTP altyapısı; iş terimi içermez
 internal/modules/<modül>/
   contracts/                      diğer modüllerin görebildiği tek paket
   internal/                       modülün kendi kodu, dışarıdan import edilemez
@@ -96,7 +96,7 @@ Skill ile `DECISIONS.md` çelişirse karar geçerlidir.
 
 ## Test
 
-- Testler LLM interface'inin mock halini, ama gerçek Postgres ve Redis container'ı kullanır.
+- Testler LLM interface'inin mock halini, ama gerçek Postgres ve Valkey container'ı kullanır.
 - Eşzamanlılık, retry, limit ve çökme davranışı, hatayı gerçekten üreten bir testle kanıtlanır. Mock provider bunun için senaryo alır.
 - Kesin sayı bekleyen testlerde izin değiştirici worker kapatılır.
 - Zamana bağlı testlerde sabit tarih yerine şimdiki ana göre hesaplanan tarih kullanılır.

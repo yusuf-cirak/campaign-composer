@@ -6,7 +6,7 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D20.
 
 ## Elenen seçenekler
 
-- Limiti Redis'te tutmak: aynı algoritma gerekir. Kanal başına saniyede yaklaşık 1 sorgu olduğu için Redis'in hızı fayda sağlamaz. Redis AI akışı için zaten vardır, ama limit ona bağlanırsa Redis kesintisi gönderimi de durdurur; kalıcı kayıt açılmazsa yeniden başlayınca sıra bilgisi silinir.
+- Limiti Valkey'de tutmak: aynı algoritma gerekir. Kanal başına saniyede yaklaşık 1 sorgu olduğu için Valkey'in hızı fayda sağlamaz. Valkey AI akışı için zaten vardır, ama limit ona bağlanırsa Valkey kesintisi gönderimi de durdurur; kalıcı kayıt açılmazsa yeniden başlayınca sıra bilgisi silinir.
 - Claim anında saymak: worker aldığı mesajları geç gönderirse iki batch aynı saniyeye denk gelir.
 - Her işin kendi zamanlayıcısını bellekte tutması: iki iş aynı kanala gönderirse saniyede 200 mesaj çıkar.
 - NATS'ın ayarları: [`RateLimit`](https://pkg.go.dev/github.com/nats-io/nats.go/jetstream) saniyedeki biti, [`MaxAckPending`](https://docs.nats.io/learn/jetstream/worker-pool) aynı anda işlenen mesajı sınırlar. İkisi de saniyedeki mesaj sayısı değildir.

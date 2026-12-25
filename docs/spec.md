@@ -22,10 +22,10 @@ Kararlar [DECISIONS.md](../DECISIONS.md) dosyasında, elenen seçenekler [adr/](
 | `worker` | River işleri (AI üretimi, alıcı hazırlama, gönderim zinciri, durum olayları, izin değiştirici, temizlik). Birden çok kopya çalışabilir |
 | `mock-provider` | Sahte SMS ve email servisi |
 | `postgres` | Veri ve River işleri |
-| `redis` | Süren AI üretiminin canlı metni. Kalıcı kayıt kapalıdır |
+| `valkey` | Süren AI üretiminin canlı metni ve provider sonuçlarının kopyası. AOF `everysec` açıktır, verisi volume'da durur, bellek dolunca kayıt silmez (`noeviction`) |
 | `otel-lgtm` | İz, metrik, log ve hazır dashboard |
 
-**Teknolojiler:** Go 1.27.4+, Fiber v3, pgx, goose, River, go-redis, Bifrost; React, TypeScript, Vite, TanStack Router ve Query, shadcn.
+**Teknolojiler:** Go 1.27.4+, Fiber v3, pgx, goose, River, valkey-go, Bifrost; React, TypeScript, Vite, TanStack Router ve Query, shadcn.
 
 `api` ve `worker` aynı Go modülündedir. İkisi de açılırken Postgres kilidi altında migration'ı ve tablo boşsa seed'i çalıştırır.
 
@@ -178,17 +178,17 @@ Ekran key'i niyet başına üretir. Bağlantı hatasında aynı key ile tekrar d
 
 `ai.generate` işi ayrı bir River kuyruğundadır. İşin içinde yalnızca üretim ID'si bulunur. Zaman aşımı 2 dakikadır.
 
-1. **Kayıtlı yanıt:** `raw_response` doluysa 5. adıma geçilir. Boşsa ve Redis'te bu üretimin `done` kaydı varsa oradaki yanıt Postgres'e yazılır ve 5. adıma geçilir.
+1. **Kayıtlı yanıt:** `raw_response` doluysa 5. adıma geçilir. Boşsa ve Valkey'de bu üretimin `done` kaydı varsa oradaki yanıt Postgres'e yazılır ve 5. adıma geçilir.
 2. **Çağrı hakkı:** Koşullu `UPDATE` ile `runs` artırılır. 2'yi aşacaksa üretim `failed` olur. Bu sayı River'ın deneme sayısından bağımsızdır.
-3. **Akış:** AI çağrılır. Gelen JSON'dan ayıklanan metin parçaları `gen:{id}:{run}` Redis Stream'ine yazılır. Yanıt tamamlanınca ham hali `done` kaydı olarak eklenir. Stream 1 saat sonra silinir.
+3. **Akış:** AI çağrılır. Gelen JSON'dan ayıklanan metin parçaları `gen:{id}:{run}` Valkey Stream'ine yazılır. Yanıt tamamlanınca ham hali `done` kaydı olarak eklenir. Stream 1 saat sonra silinir.
 4. **Ham yanıt** doğrulanmadan önce Postgres'e yazılır.
 5. **Sonuç** doğrulanır. Kampanya, üretim satırı ve kilit tek transaction'da güncellenir. İçerik üretimi gerekiyorsa sonraki `ai.generate` işi aynı transaction'da eklenir ve kilit korunur.
 
 Sonuç yalnızca `generation_id` ve `runs` hâlâ bu çalıştırmaya aitse yazılır; takılıp sonradan uyanan iş bir şey değiştirmez. AI'ın döndürdüğü hatalar River tekrarı başlatmaz, işin içinde ele alınır.
 
-**Ekran:** `api` stream'i okuyup SSE ile iletir. SSE olay kimliği, çalıştırma numarası ile Redis kayıt ID'sidir; tarayıcı kopunca `Last-Event-ID` ile kaldığı yerden devam eder. AI yeniden çağrılırsa ekrana önceki taslağı temizleyen bir olay gider. `api` ayrıca üretimin durumunu saniyede bir Postgres'ten okur; bitişi ve son metni oradan alır.
+**Ekran:** `api` stream'i okuyup SSE ile iletir. SSE olay kimliği, çalıştırma numarası ile Valkey kayıt ID'sidir; tarayıcı kopunca `Last-Event-ID` ile kaldığı yerden devam eder. AI yeniden çağrılırsa ekrana önceki taslağı temizleyen bir olay gider. `api` ayrıca üretimin durumunu saniyede bir Postgres'ten okur; bitişi ve son metni oradan alır.
 
-**Redis kapalıysa** yazma ve okuma hataları loglanır, üretim sürer ve sonuç bitince Postgres'ten gösterilir.
+**Valkey kapalıysa** yazma ve okuma hataları loglanır, üretim sürer ve sonuç bitince Postgres'ten gösterilir.
 
 ## 6. Gönderim
 
@@ -210,12 +210,14 @@ Sonuç yalnızca `generation_id` ve `runs` hâlâ bu çalıştırmaya aitse yaz�
 Her kanalın kendi River kuyruğu ve aynı anda en fazla bir gönderim işi vardır. Bunu River'ın kanal bazlı unique işi sağlar. Bir iş şu adımları izler:
 
 1. **Durum:** Kanal duraklatıldıysa sonraki işi `paused_until` anına açar ve biter.
-2. **Yarım kalanlar:** Kanalda `sending` kalmış satır varsa önceki iş yarıda kesilmiştir. Bu satırlar `unknown` olur. Zamanı gelen `unknown` satırlar provider'a sorulur.
+2. **Yarım kalanlar:** Kanalda `sending` kalmış satır varsa önceki iş yarıda kesilmiştir. Satırların `batch_id` değeriyle Valkey'deki sonuç kopyasına bakılır; kopya varsa sonuçlar 7. adımdaki gibi yazılır. Kopyası olmayanlar `unknown` olur. Zamanı gelen `unknown` satırlar provider'a sorulur.
 3. **Seçim:** Bekleyeni olan kampanyalar `campaign_stats` tablosundan bulunur. Zamanı gelmiş 100 satır bu kampanyalardan eşit pay alınarak seçilir. Payını dolduramayan kampanyanın yeri diğerlerine verilir. Kampanya sayısı 100'ü aşarsa `last_served_at` değeri en eski olanlar önce gelir.
 4. **Sıra:** `channel_state.next_send_at` tek `UPDATE` ile 1,05 saniye ileri alınır. Kalan bekleme DB saatine göre döner, worker yerel monotonik saatle bekler.
 5. **Son kontrol:** `audience` modülü 100 ID için izni ve kuralı tek sorguda kontrol eder, uygun olanların adres ve adını döner. Uymayanlar `skipped`, kalanlar yeni bir `batch_id` ile `sending` olur. Bu, göndermeden önce toplu olarak kaydedilir.
 6. **Çağrı:** Worker sırasına 50 ms'den fazla geç kaldıysa göndermez, satırları `pending` yapar ve yeni sıra alır. Zaman aşımı 10 saniyedir.
 7. **Yazma:** Tek transaction'da ve toplu `UPDATE` ile sonuçlar, kampanyaya göre gruplanmış sayaçlar, sonraki gönderim işi ve bu işin tamamlandığı yazılır. Sonuç yalnızca satır hâlâ `sending` ve `batch_id` aynıysa yazılır; sayaçlar gerçekten değişen satır kadar artar. DB hatasında 5 kez artan beklemeyle denenir.
+
+   **Sonuç kopyası:** Provider yanıtı gelir gelmez ayrı bir goroutine bütün batch'in sonucunu tek komutla `send:{batch_id}` anahtarına yazar. Süre sınırı 100 ms, saklama süresi 24 saattir. İçinde yalnızca `message_id` ve sonuç kodları bulunur. Hata loglanır ve sayılır, gönderim beklemez. Düzgün kapanmada goroutine'in bitmesi beklenir.
 
 Gönderilecek kimse yoksa sonraki iş en yakın `next_attempt_at` anına açılır. Bekleyen hiç kalmadıysa zincir biter. 5 saniyede bir çalışan periyodik iş, bekleyeni olan ama işi olmayan kanalın zincirini yeniden başlatır.
 
@@ -232,7 +234,7 @@ D21'deki tabloya ek olarak:
 
 ### Belirsiz sonuç
 
-1. Timeout alan veya `sending` durumunda kalan satır `unknown` olur.
+1. Timeout alan veya `sending` durumunda kalıp Valkey'de sonuç kopyası bulunmayan satır `unknown` olur. Valkey kapalıysa kopya yok sayılır.
 2. En az 10 saniye sonra provider'a `message_id` ile sorulur, bulunamazsa 10 saniye sonra bir kez daha.
 3. Bulunursa provider'ın sonucu yazılır. Sorgunun kendisi hata alırsa "bulunamadı" sayılmaz, beklenip yeniden sorulur.
 4. Bulunamazsa satır `pending` olur ve izin kontrolü dahil zincire yeniden girer. İki tekrardan sonra hâlâ belirsizse `failed`, neden `unknown_outcome`.
@@ -298,7 +300,7 @@ D21'deki tabloya ek olarak:
 ## 11. Gözlemlenebilirlik
 
 - İz: istek → River işi → AI çağrısı; başlatma → River işi → hazırlama → batch → provider. River işi iz bilgisini taşır.
-- Metrikler: kanal ve nedene göre gönderim, retry, 429, belirsiz sonuç, kurtarılan iş, yeniden başlatılan zincir, bekleyen satır, en eski bekleyen River işinin yaşı, provider süresi, AI çağrısı, token ve maliyet, çökme sonrası yeniden çağrılan veya kayıtlı yanıttan kurtarılan üretim, Redis hatası.
+- Metrikler: kanal ve nedene göre gönderim, retry, 429, belirsiz sonuç, kurtarılan iş, yeniden başlatılan zincir, bekleyen satır, en eski bekleyen River işinin yaşı, provider süresi, AI çağrısı, token ve maliyet, çökme sonrası yeniden çağrılan veya kayıtlı yanıttan kurtarılan üretim, Valkey hatası, sonuç kopyasından kurtarılan gönderim.
 - Loglara prompt, telefon ve email yazılmaz.
 
 ## 12. Testler

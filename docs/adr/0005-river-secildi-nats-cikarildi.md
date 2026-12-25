@@ -7,7 +7,7 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D15, D16.
 ## Elenen seçenekler
 
 - Kendi outbox'ımız: River'ın hazır verdiğini yeniden yazmak olurdu.
-- asynq: Redis ister ve iş, kampanya durumuyla aynı transaction'da yazılamaz.
+- asynq: Redis uyumlu ayrı bir servis ister ve iş, kampanya durumuyla aynı transaction'da yazılamaz.
 - NATS'ta kanal başına kuyruk: tekrar teslim ve gecikmeli deneme hazır gelirdi. Ama mesaj sayısına göre hız limiti bulunamadı (D20), izin ve tekillik için Postgres'e yine gidilirdi ve iki kuyruğu eşit tutmak ek iş olurdu.
 - `deliveries` tablosunu kaldırıp kişi kaydını River işinde tutmak: mümkündür, çünkü biten işlerin [saklama süresi ayarlanabilir](https://riverqueue.com/docs/maintenance-services). Ama her kişi yine ayrı iş olur ve toplu gönderim ile eşit pay kaybedilir.
 - Kendi kuyruğumuzu `deliveries` üzerinde yazmak: sahiplenme, süre takibi ve çökeni kurtarma kodunu biz yazardık. Bunları River hazır verir.

@@ -22,8 +22,8 @@ Kitle hazır olunca SMS ve email metni ekrana akarak yazılır. Email önizlemes
 - [ ] Metin üretim bitmeden ekranda görünmeye başlar ve doğrulanana kadar taslak olarak işaretlidir
 - [ ] Sekme üretim sırasında kapatılıp açılınca metin tamamlanmış görünür ve ikinci AI çağrısı yapılmaz
 - [ ] Bağlantı koparsa ekran son aldığı parçadan devam eder; metin eksik veya çift olmaz
-- [ ] Yanıt Redis'te tamamlanmış ama Postgres'e yazılmadan `worker` ölmüşse sonuç Redis'ten kurtarılır, AI çağrılmaz
-- [ ] Redis üretim sırasında kapatılınca üretim tamamlanır ve sonuç ekranda görünür
+- [ ] Yanıt Valkey'de tamamlanmış ama Postgres'e yazılmadan `worker` ölmüşse sonuç Valkey'den kurtarılır, AI çağrılmaz
+- [ ] Valkey üretim sırasında kapatılınca üretim tamamlanır ve sonuç ekranda görünür
 - [ ] SMS ret metniyle birlikte 160, konu 80 karakterde geçer; bir fazlasında başlatma kapanır
 - [ ] Sınır testleri Türkçe karakter ve emoji içerir
 - [ ] SMS veya konuda değişken, gövdede bilinmeyen değişken, yanlış indirim yüzdesi ve izinsiz link yakalanır

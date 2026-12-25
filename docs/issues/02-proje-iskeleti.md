@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §2, §8, §12; D15, D31, D32, D34, D37, D38
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §2, §8, §12; D15, D31, D32, D34, D37, D38, D41
 
 ## Ne yapılacak
 
@@ -24,7 +24,8 @@ Yok, hemen başlanabilir.
 - [ ] `api` ve iki `worker` aynı anda açılınca migration bir kez çalışır
 - [ ] `/livez` DB kapalıyken 200, `/readyz` DB kapalıyken 503 döner
 - [ ] River kendi şemasında kurulur; örnek bir iş, transaction geri alınınca çalışmaz, kaydedilince çalışır
-- [ ] Redis kapalıyken `/readyz` 200 döner ve servisler çalışmaya devam eder
+- [ ] Valkey `kill -9` sonrası açılınca 1 saniyeden eski veriyi korur
+- [ ] Valkey kapalıyken `/readyz` 200 döner ve servisler çalışmaya devam eder
 - [ ] `AI_API_KEY` yokken sayfada test modu, varken canlı mod rozeti görünür; key hiçbir yanıtta yer almaz
 - [ ] Bilerek eklenen yasak import ve başka şemaya giden SQL sınır testini düşürür
 - [ ] `make test` sonrasında, testler yarıda kesilse bile, testin açtığı container, ağ ve volume kalmaz
