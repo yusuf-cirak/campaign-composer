@@ -28,7 +28,7 @@ Hazırlanan gönderimler mock provider'a gider ve kampanya tamamlanır. Kaç wor
 - [ ] Yerine başka iş başlamış, sonradan uyanan işin sonucu yazılmaz ve sayaç iki kez artmaz
 - [ ] Zincir tam biterken başlatılan kampanya en geç 10 saniyede gönderilmeye başlar
 - [ ] SMS duraklatıldığında email devam eder
-- [ ] 1 milyon satırda bir batch'in bütün veritabanı süresi ölçülür (eşit paylı seçim ve izin sorgusu dahil) ve D19'a yazılır
+- [ ] 1 milyon satırda bir batch'in bütün veritabanı süresi ölçülür (eşit paylı seçim ve izin sorgusu dahil) ve [ADR 0008](../adr/0008-kanal-basina-tek-zincir.md) dosyasına yazılır
 - [ ] 5.000 kişilik kampanya sürerken başlatılan 50 kişilik kampanya 10 saniyede biter
 - [ ] İki büyük kampanya aynı kanalı eşit paylaşır; 100 kişilik pay boş kalmaz
 - [ ] Sayaçların toplamı her an gönderim satırı sayısına eşittir

@@ -6,12 +6,13 @@ Pazarlamacının doğal dilde yazdığı istekten segment kuralı, SMS ve email 
 
 ## Belgeler
 
-- [DECISIONS.md](DECISIONS.md): Verilen kararlar, nedenleri ve elenen seçenekler. Tasarımı etkileyen bir değişiklikten önce ilgili `D` maddesini oku.
+- [DECISIONS.md](DECISIONS.md): Geçerli son kararlar ve kısa nedenleri. Tasarımı etkileyen bir değişiklikten önce ilgili `D` maddesini oku.
+- [adr/](docs/adr/): Elenen seçenekler, neden seçilmedikleri ve ölçümler. Bir kararı değiştirmeden veya yeni bir araç önermeden önce ilgili ADR'ı oku.
 - [GLOSSARY.md](GLOSSARY.md): Terimler ve koddaki karşılıkları. İsim verirken bunları kullan.
 - [spec.md](docs/spec.md): Tablolar, durumlar, akışlar, API. Kod yazmadan önce ilgili bölümü oku.
 - [issues/](docs/issues/): Ticket'lar. Önündeki ticket'ları bitmiş olan en küçük numaradan devam et. Ticket, bütün kabul kriterleri kanıtlanıp işaretlenince biter; o zaman `Status: done` yap.
 
-Kod bir kararla çelişirse dur ve sor. Karar değişirse aynı değişiklikte `DECISIONS.md`, `spec.md` ve etkilenen ticket'lar güncellenir.
+Kod bir kararla çelişirse dur ve sor. Karar değişirse aynı değişiklikte `DECISIONS.md`, ilgili ADR, `spec.md` ve etkilenen ticket'lar güncellenir.
 
 ## Komutlar
 
@@ -103,7 +104,8 @@ Skill ile `DECISIONS.md` çelişirse karar geçerlidir.
 
 - Kullanıcıyla ve belgelerde Türkçe, kod ve kod yorumlarında İngilizce kullan. Arayüz metinleri Türkçedir.
 - Kullanıcının önerdiği tasarımı çürütmeye çalış: nerede kırılacağını somut senaryoyla göster, daha sağlam seçenek öner.
-- Açık bir karar varsa seçenekleri ve önerini sun, kararı kullanıcı verir. Kararı nedeni ve elenen seçeneklerle `DECISIONS.md` dosyasına yaz.
+- Açık bir karar varsa seçenekleri ve önerini sun, kararı kullanıcı verir. Son kararı ve kısa nedenini `DECISIONS.md` dosyasına, elenen seçenekleri `docs/adr/` altına yaz ve maddeden bağlantı ver.
+- Commit'i büyük bir iş (örneğin bir ticket) bitip kontrolleri geçince at. Mesaj İngilizce, kısa ve özdür; neyin değiştiğini anlatır: `feat: send campaigns through one chain per channel`.
 - Performans ve kütüphane iddialarını ölçüm veya resmi dokümanla destekle, kaynağını belirt.
 
 ## Agent skills
@@ -118,4 +120,4 @@ Beş varsayılan etiket kullanılır. Bkz. `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
-Tek bağlam: `GLOSSARY.md` ve `DECISIONS.md`. Bkz. `docs/agents/domain.md`.
+Tek bağlam: `GLOSSARY.md`, `DECISIONS.md` ve `docs/adr/`. Bkz. `docs/agents/domain.md`.

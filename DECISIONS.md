@@ -1,6 +1,6 @@
 # Smart Campaign Composer: Kararlar
 
-Her madde kararı, nedenini ve elenen seçenekleri içerir.
+Bu dosya geçerli son kararları ve kısa nedenlerini içerir. Elenen seçenekler, neden seçilmedikleri ve ölçümler [docs/adr/](docs/adr/) altındadır; ilgili madde kendi dosyasına bağlantı verir.
 
 **Hedef:** Uygulamaya hazır bir spec ve sıralı iş listesi. Kodlama ayrı oturumlarda yapılır.
 
@@ -15,32 +15,14 @@ Terimler [GLOSSARY.md](GLOSSARY.md) dosyasındadır.
 
 **Neden:** Müşterinin analitik verisi sınırsız çeşittedir, sabit kolonlar yetmez. AI hangi özelliği sorgulayacağını önceden bilmediğimiz kurallar üretir; bu yapıda yeni bir özellik, yeni index gerektirmeden hızlı sorgulanır. Değerlerin metin ve sayı olarak ayrılması `"900" > "1200"` gibi metin karşılaştırması hatalarını önler.
 
-**Elenen seçenekler:**
-- `category` ve `amount` gibi sabit kolonlar: yeni veri tiplerini taşıyamaz.
-- Olay başına JSONB: diskte daha küçüktür ve aynı olayın birden çok özelliğini daha hızlı filtreler. Ancak tek özellik filtresinde yavaş kaldı ve en hızlı hali her alana ayrı index gerektirir.
-- "Son 30 günde 3 kez" gibi hazır özet değerler: her gün eskir ve farklı bir zaman aralığını yanıtlayamaz.
-
-**Ölçüm:** Postgres 17, sentetik veri, tek bağlantı, veri cache'te.
-
-| 3 milyon olay | JSONB, genel index | JSONB, alana özel index | Key-value |
-|---|---|---|---|
-| Tek özellik filtresi | 28 ms | 5 ms | 1,4 ms |
-| Aynı olayda iki özellik | 29 ms | 4 ms | 18 ms |
-
-| 1 milyon olay, olay başına 3 özellik | JSONB | Key-value |
-|---|---|---|
-| Tablo | 126 MB | 209 MB |
-| Index'ler | 89 MB | 270 MB |
-| Toplam | 215 MB | 479 MB |
-
-Olay başına tek özellik olduğunda key-value tablosu daha küçüktür (74 MB'a karşı 84 MB). Bu projenin veri boyutunda disk farkı önemsizdir.
+**Elenen seçenekler:** [ADR 0001](docs/adr/0001-davranis-verisi-key-value.md)
 
 ### D2. AI SQL üretmez, JSON kuralı üretir
 **Karar:** İzinli davranış tipleri, özellikler ve operatörler Go kodunda tek katalogdur. Prompt, doğrulama ve seed bu katalogu kullanır. Backend kuralı doğrular ve parametreli SQL'i kendisi kurar.
 
 **Neden:** LLM çıktısı güvenilmeyen girdidir. Tek katalog, AI'a söylenen ile backend'in kabul ettiğinin ayrışmasını önler.
 
-**Elenen seçenek:** Ayrı bir `event_definitions` tablosu. Aynı bilgi için ikinci bir yer oluştururdu.
+**Elenen seçenekler:** [ADR 0001](docs/adr/0001-davranis-verisi-key-value.md)
 
 ### D3. Kitle sayısı başlatmadan önce gösterilir
 **Karar:** Sayı, segment kuralı ve kanal izni birlikte uygulanarak hesaplanır. Sayı 0 ise kampanya başlatılamaz.
@@ -66,16 +48,16 @@ Olay başına tek özellik olduğunda key-value tablosu daha küçüktür (74 MB
 
 **Neden:** AI maliyeti kitle büyüklüğünden bağımsız kalır, AI kişisel veri görmez ve pazarlamacı giden metni onaylayabilir.
 
-**Elenen seçenekler:** Kullanıcı başına çağrı pahalıdır ve onaylanamaz. Kullanıcı grubu başına template sonradan eklenebilir.
+**Elenen seçenekler:** [ADR 0002](docs/adr/0002-kampanya-basina-tek-template.md)
 
 ### D7. SMS metninde ve email konusunda kişiye özel değişken yoktur
 **Karar:** `{{first_name}}` gibi değişkenler yalnızca email gövdesinde desteklenir. SMS en fazla 160, email konusu en fazla 80 karakterdir. Aşılırsa kampanya başlatılamaz. Limit AI'a kural olarak verilir, bağlayıcı kontrolü backend yapar.
 
 **Neden:** Ad ve soyad bu alanlarda gerekli değildir. Çıkarılınca uzunluk herkes için aynı olur ve onay anında kesin bilinir. Uzun konu mobil cihazda kesilebilir, bu yüzden uyarmak yerine engellenir.
 
-**Elenen seçenek:** Değişkene izin verip kitledeki en uzun isimle kontrol etmek. Gereksiz karmaşıktır.
-
 **Not:** Türkçe karakterler SMS'i 70 karakterlik parçalara bölebilir. Case sınırı 160 karakter olduğu için bu yalnızca maliyet uyarısıdır.
+
+**Elenen seçenekler:** [ADR 0002](docs/adr/0002-kampanya-basina-tek-template.md)
 
 ### D36. Her mesaja sabit bir ret metni eklenir
 **Karar:** Email'in altına çıkış bağlantısı, SMS'in sonuna " RET yaz 1234" eklenir. Metni AI değil backend ekler. SMS'in 160 karakter sınırına bu metin dahildir; pazarlamacıya ve AI'a 147 karakter kalır.
@@ -116,7 +98,7 @@ Olay başına tek özellik olduğunda key-value tablosu daha küçüktür (74 MB
 
 **Neden:** Prompt kontrolü atlatılabilir. Atlatıldığında da saldırganın yapabileceği bir şey kalmamalıdır.
 
-**Elenen seçenek:** Ayrı bir "prompt güvenli mi" AI çağrısı. Ek maliyettir ve o da kandırılabilir.
+**Elenen seçenekler:** [ADR 0003](docs/adr/0003-prompt-injection-savunmasi.md)
 
 ### D29. Model ayardan seçilir, günlük harcama tavanı vardır
 **Karar:** Varsayılan model Claude Opus 5.6, günlük tavan 5 dolardır. Eval Sonnet ve Haiku ile de çalıştırılır; eşikleri geçen modeller arasından seçim yapılır. Tavanı uygulama kendisi hesaplar.
@@ -128,10 +110,7 @@ Olay başına tek özellik olduğunda key-value tablosu daha küçüktür (74 MB
 
 **Neden:** Provider değişince iş kodu değişmemelidir. Retry tek katmanda olmazsa denemeler çarpılır ve AI maliyeti artar. Bifrost, Claude'un yerleşik JSON şemasını kullanır, ek servis istemez ve Go seçenekleri arasında çok daha yaygındır (24 Aralık 2026'da 10.655 GitHub yıldızı, any-llm-go 163).
 
-**Elenen seçenekler:**
-- LiteLLM: en yaygın olanıdır (65.747 yıldız) ama ayrı bir Python servisidir. Bifrost denemesi başarısız olursa yedek plandır.
-- any-llm-go: çok daha az kullanılır ve altındaki SDK'nın retry'ını kapatan bir ayar bulunamadı.
-- Resmi Anthropic SDK: yalnızca Claude'u destekler.
+**Elenen seçenekler:** [ADR 0004](docs/adr/0004-llm-katmani-bifrost.md)
 
 ### D30. Email gövdesini AI yapılandırılmış alanlar olarak üretir
 **Karar:** AI başlık, paragraflar ve buton metni üretir. HTML'i sabit şablonumuz oluşturur. Kişisel değerler HTML'e yazılırken escape edilir.
@@ -160,51 +139,30 @@ Olay başına tek özellik olduğunda key-value tablosu daha küçüktür (74 MB
 - River yarıda kalan **işi** tekrar başlatır. Hangi **mesajın** tekrar gönderileceğine D21 ve D22'ye göre bizim kodumuz karar verir. AI çağrıları River'da çalışmaz, çünkü otomatik tekrar para yakar.
 - River çöken bir işi varsayılan olarak [1 saat sonra](https://riverqueue.com/docs/maintenance-services) kurtarır. Bizde gönderim işinin zaman aşımı 30 saniye, kurtarma süresi 60 saniyedir. Alıcı hazırlama işinin zaman aşımı 5 dakikadır.
 
-**Elenen seçenekler:**
-- Kendi outbox'ımız: River'ın hazır verdiğini yeniden yazmak olurdu.
-- asynq: Redis ister ve iş, kampanya durumuyla aynı transaction'da yazılamaz.
-
 **Bilinen sınır:** River henüz 1.0 değildir (v0.51.3, 18 Aralık 2026). Sürüm sabitlenir. Karar dokümana dayanır, deneme yapılmadı.
 
+**Elenen seçenekler:** [ADR 0005](docs/adr/0005-river-secildi-nats-cikarildi.md)
+
 ### D16. Kişi kaydı `deliveries` tablosudur, NATS kullanılmaz
-**Karar:** Her kişi ve kanal için `deliveries` tablosunda bir satır vardır. Bu tablo kime ne olduğunun kaydıdır; işi worker'lara River dağıtır. NATS projeden çıkarıldı.
+**Karar:** Her kişi ve kanal için `deliveries` tablosunda bir satır vardır. Bu tablo kime ne olduğunun kaydıdır; işi worker'lara River dağıtır.
 
-**NATS neden çıkarıldı:**
-- Yalnızca üç haber taşıyordu: kampanya başladı, durum değişti, sayılar değişti. Kişiler zaten `deliveries` tablosundaydı.
-- Postgres'e yazıp sonra NATS'a yollamak arada çökmeye açıktır. Bunu önlemek için outbox yine gerekirdi.
-- Olayları tek bir uygulama dinliyor. Bir servis, iletici kodu ve "NATS kapalı" senaryosu karşılığında kazanç yoktu.
+**Neden:** NATS yalnızca üç haber taşıyordu. Bunun için ek servis ve outbox gerekirdi.
 
-**Neden her kişi ayrı bir River işi değil:** 5.000 mesaj 5.000 iş yerine yaklaşık 50 iş olur. Limit 100 mesajda bir sorguyla korunur ve provider'ın toplu gönderimi kullanılır.
-
-**Elenen seçenekler:**
-- NATS'ta kanal başına kuyruk: tekrar teslim ve gecikmeli deneme hazır gelirdi. Ama mesaj sayısına göre hız limiti bulunamadı (D20), izin ve tekillik için Postgres'e yine gidilirdi ve iki kuyruğu eşit tutmak ek iş olurdu.
-- `deliveries` tablosunu kaldırıp kişi kaydını River işinde tutmak: mümkündür, çünkü biten işlerin [saklama süresi ayarlanabilir](https://riverqueue.com/docs/maintenance-services). Ama her kişi yine ayrı iş olur ve toplu gönderim ile eşit pay kaybedilir.
-- Kendi kuyruğumuzu `deliveries` üzerinde yazmak: sahiplenme, süre takibi ve çökeni kurtarma kodunu biz yazardık. Bunları River hazır verir.
-
-**Yeniden değerlendirilir:** Olayları başka bağımsız servisler de dinlemeye başlarsa veya hacim Postgres'i zorlarsa.
+**Elenen seçenekler:** [ADR 0005](docs/adr/0005-river-secildi-nats-cikarildi.md)
 
 ### D39. Temporal kullanılmaz
 **Karar:** Gönderim akışı Temporal ile değil, River ve `deliveries` tablosuyla yürür.
 
-**Neden:** Akışta az adım vardır. Temporal çökme sonrası devamı ve adım geçmişini hazır verir, ama işin zor kısımları yine bizde kalır:
-- [Hız limiti](https://docs.temporal.io/develop/worker-tuning-reference) mesajı değil, başlatılan görevi sayar.
-- Worker gönderip bildirmeden çökerse [görev tekrar çalışır](https://docs.temporal.io/activity-definition). `message_id` ve sorgu yine gerekir.
-- Tamamlanan adımın sonucu saklanır. İzin kontrolü ayrı adım olursa, gönderme tekrarlanırken eski "evet" geçerli kalır ve izinsiz mesaj gider. Kontrol ile gönderme aynı adımda olmalıdır; River'da da aynısı yapılır.
-- İşi kampanya durumuyla aynı transaction'da başlatma, izin kontrolü, tekillik ve sayaçlar yine bizde kalır.
+**Neden:** Akışta az adım vardır ve işin zor kısımları (limit, izin, tekillik, sayaçlar) yine bizde kalır. Kazancı ek sunucuya değmez.
 
-**Bedeli olurdu:** Ek sunucu ve veritabanları, [workflow başına 51.200 olay sınırı](https://docs.temporal.io/self-hosted-guide/defaults), workflow kodunda sürümleme ve ikinci bir retry katmanı.
-
-**Yeniden değerlendirilir:** Zamanlanmış gönderim, durdurup sürdürme veya çok adımlı müşteri akışları kapsama girerse. Karar dokümana dayanır, deneme yapılmadı.
+**Neden seçilmedi:** [ADR 0007](docs/adr/0007-temporal-kullanilmaz.md)
 
 ### D17. Kişi bazlı kayıt tutulur, ekran sayaçlardan beslenir
 **Karar:** `deliveries` kişi durumunu, `campaign_stats` kanal, sonuç ve neden bazında sayıları tutar. İkisi aynı transaction'da güncellenir. `deliveries` satırları kampanya bittikten 7 gün sonra silinir.
 
 **Neden:** Pazarlamacı tek tek kişileri değil toplamları görmek ister. Ancak worker yarıda çökerse sayaç kime gönderildiğini söyleyemez. Saniyede 100 limiti nedeniyle kişi bazlı kayıt Postgres için düşük bir yüktür.
 
-**Elenen seçenekler:**
-- Yalnızca batch aralıkları ve sayaçlar: yarım kalan batch'te çift gönderime yol açar.
-- Cache'te günlük: sayaçla aynı transaction'da yazılamaz ve silinirse bilgi kaybolur. Bu yüzden Redis yoktur.
-- Ekran bildirimini River işiyle yollamak: işi `worker` çalıştırır, tarayıcının açık bağlantısı ise `api` sürecindedir. Sayaçları `api` okur (D26).
+**Elenen seçenekler:** [ADR 0006](docs/adr/0006-kisi-kaydi-deliveries.md)
 
 ### D18. Kişileri hazırlama işi tekrar çalışabilir
 **Karar:** Kurala uyanlar `deliveries` tablosuna yazılır, var olanlar atlanır, bitince `expanded_at` yazılır.
@@ -221,51 +179,24 @@ Olay başına tek özellik olduğunda key-value tablosu daha küçüktür (74 MB
 - Sonuç ile sayaç ayrışamaz.
 - Veritabanına batch başına iki toplu yazma yapılır: göndermeden önce `sending`, gönderdikten sonra sonuç.
 
-**Elenen seçenekler:**
-- Kampanya başına zincir: 10 kişilik 10 kampanya 10 sıra harcar.
-- Hiç kapanmayan döngü: zaman aşımına takılır ve worker'ın düzgün kapanmasını zorlaştırır.
-- Sayaçları ayrı River işiyle artırmak: iş iki kez çalışırsa sayaç iki kez artar.
-- Sırayı kampanyaya göre değil geliş zamanına göre vermek: bir milyon kişilik kampanya kanalı yaklaşık 3 saat tutar.
-- Birkaç batch'in sonucunu bellekte biriktirip yazmak: 10 batch biriktirip çökülürse 100 yerine 1.000 kişi "belki gitti" durumuna düşer. Azalttığı yük zaten küçüktür. `sending` yazımı da ertelenemez, yoksa çökmeden sonra mesajın gitmiş olabileceği bilinemez.
-
-**Ölçüm:** Postgres 17, 1 milyon satır, tek bağlantı, 10-15 saniyelik tek çalıştırma, başka yük yok. Süreye `sending`, sonuç ve sayaç yazımı dahildir; eşit paylı seçim ve izin sorgusu dahil değildir.
-
-| Yazma | Süre | Kapasite |
-|---|---|---|
-| 100 kişi birlikte | 100 mesaj için 6,9 ms | yaklaşık 14.500 mesaj/sn |
-| Tek tek | 1 mesaj için 5,4 ms | yaklaşık 186 mesaj/sn |
-
-Limit nedeniyle kanal başına saniyede yaklaşık bir batch yazılır. İki kanal birlikte saniyede yaklaşık 14 ms yazma eder.
-
 **Zincir koparsa:** 5 saniyede bir çalışan periyodik iş, bekleyen kişi varsa zinciri yeniden başlatır.
 
 **Bilinen sınırlar:**
 - Aynı kanalda paralel gönderim yoktur. Provider yaklaşık 1 saniyeden yavaşsa hız düşer; 3 saniyede yaklaşık 33 mesaj/sn (hesap).
 - Worker çökerse o kanal, iş kurtarılana kadar yaklaşık 1 dakika durur.
 
+**Elenen seçenekler:** [ADR 0008](docs/adr/0008-kanal-basina-tek-zincir.md)
+
 ### D20. Kanal başına saniyede en fazla 100 mesaj, worker sayısından bağımsızdır
 **Karar:** Bütün worker'lar her kanal için veritabanındaki tek satırdan sıra alır. Sıralar 1,05 saniye aralıklıdır ve bir sırada en fazla 100 mesaj gider. Sırasına 50 ms'den fazla geç kalan worker göndermez, yeni sıra alır. Aktif kampanyalar 100 kişilik payı eşit bölüşür.
 
 **Neden:** Worker sayısını artırmak limiti değiştirmemelidir. Limit, alma (claim) anında değil gönderme anında uygulanır, çünkü provider gönderme hızını ölçer. 1 milyon kişilik kampanya kanalı yaklaşık 3 saat doldurur; küçük kampanya bunu beklememelidir.
 
-**Elenen seçenekler:**
-- Limiti Redis'te tutmak: aynı algoritma gerekir. Kanal başına saniyede yaklaşık 1 sorgu olduğu için Redis'in hızı fayda sağlamaz. Ek bir servis ve hata noktasıdır; kalıcı kayıt açılmazsa yeniden başlayınca sıra bilgisi silinir.
-- Claim anında saymak: worker aldığı mesajları geç gönderirse iki batch aynı saniyeye denk gelir.
-- Her işin kendi zamanlayıcısını bellekte tutması: iki iş aynı kanala gönderirse saniyede 200 mesaj çıkar.
-- NATS'ın ayarları: [`RateLimit`](https://pkg.go.dev/github.com/nats-io/nats.go/jetstream) saniyedeki biti, [`MaxAckPending`](https://docs.nats.io/learn/jetstream/worker-pool) aynı anda işlenen mesajı sınırlar. İkisi de saniyedeki mesaj sayısı değildir.
-- River'ın ayarları: `MaxWorkers` aynı anda çalışan işi sınırlar. Dokümanında saniyelik limit bulunamadı.
-- Temporal'ın kuyruk limiti: işin worker'a verildiği anı sınırlar, mesajın gönderildiği anı değil (D39).
-
 Limit küçük bir interface'in arkasındadır; trafik çok artarsa yalnızca bu parça Redis'e taşınır.
 
-**Ölçüm:** Postgres 17, 10 eşzamanlı worker, 0-800 ms rastgele gecikme, yaklaşık 33 saniyelik tek çalıştırma.
-
-| Tasarım | Herhangi bir 1 saniyede en fazla |
-|---|---|
-| Geç kalma kontrolü yok | 200 mesaj |
-| Geç kalan sırasını bırakır | 100 mesaj |
-
 **Bilinen sınır:** Ağ gecikmesindeki oynama provider'a varış aralığını değiştirebilir. Provider bu durumda 429 döner ve D21 uygulanır.
+
+**Elenen seçenekler:** [ADR 0009](docs/adr/0009-hiz-limiti-postgreste.md)
 
 ### D21. Hatalar sınıflarına göre ele alınır
 
@@ -283,22 +214,16 @@ Limit küçük bir interface'in arkasındadır; trafik çok artarsa yalnızca bu
 
 `Retry-After` saniye ve HTTP tarihi formatlarında okunur.
 
-**Değerlendirilip eklenmeyenler ve sonuçları:**
-- Provider kesintisini deneme hakkı yakmadan beklemek: eklenmedi. Uzun kesintide kişiler 5 denemeyi tüketip `failed` olabilir.
-- Mesaja 24 saatlik son kullanma süresi: eklenmedi. Kanal uzun süre duraklarsa mesaj geç gidebilir.
-- Art arda gelen 400 yanıtlarında kanalı durdurmak: eklenmedi. Bozuk istek üretirsek birçok kişi `failed` olabilir.
+**Elenen seçenekler:** [ADR 0010](docs/adr/0010-retry-ve-belirsiz-sonuc.md)
 
 ### D22. Belirsiz sonuç önce provider'a sorulur, bulunamazsa tekrar gönderilir
 **Karar:** Sıra şöyledir: önce kendi kaydımıza bakılır, `sent` ise iş biter. `sending` kaldıysa provider'a sorulur. Ancak orada da yoksa yeniden gönderilir. Her mesajın kendi `message_id` değeri vardır. Provider'a bu ID ile iki kez sorulur; bulunamazsa aynı ID ile en fazla 2 kez tekrar gönderilir. Mock provider'da sorgu ve tekilleştirme ayrı ayrı kapatılabilir, varsayılan açıktır.
 
 **Neden:** Nadir durumda çift mesaj, hiç gitmeyen mesajdan iyidir. Sorgu, çift gönderim ihtimalini azaltır. Anahtar batch'e değil kişiye aittir, çünkü çökme sonrası batch'in üyeleri değişir.
 
-**Elenen seçenek:** Tekrar göndermemek için cache. İlk kontrolü `deliveries` zaten yapar.
-- Provider mesajı alıp worker sonucu yazamadan ölürse sonuç cache'e de yazılmamıştır. Cevabı yalnızca provider bilir.
-- Cache silinirse gitmiş mesaj "gitmedi" görünür.
-- Hız kazandırmaz, çünkü kontrol 100 mesajda bir sorgudur.
-
 **Bilinen sınır:** Sorgu ve tekilleştirme desteği olmayan provider'da çift gönderim tamamen önlenemez.
+
+**Elenen seçenekler:** [ADR 0010](docs/adr/0010-retry-ve-belirsiz-sonuc.md)
 
 ## Güvenlik
 
@@ -335,9 +260,9 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Neden:** Akış yalnızca sunucudan ekranadır. SSE, Fiber v3 içinde yerleşiktir ve tarayıcı kopunca kendisi yeniden bağlanır.
 
-**Elenen seçenek:** WebSocket. Çift yönlü iletişime ihtiyaç yoktur; ayrı paket ister ve yeniden bağlanmayı bizim yazmamız gerekir.
-
 **Bilinen sınır:** HTTP/2 yoksa tarayıcı, domain başına tüm sekmelerde toplam 6 bağlantı açar.
+
+**Elenen seçenekler:** [ADR 0011](docs/adr/0011-canli-ekran-sse.md)
 
 ### D27. AI üretimi tarayıcı bağlantısına bağlı değildir
 **Karar:** Sekme kapansa bile üretim tamamlanır ve kaydedilir.
@@ -374,31 +299,23 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Neden:** Kod büyüdükçe parçalar bağımsız değiştirilebilmeli ve test edilebilmelidir. Sınırı derleyici korursa gözden kaçmaz. Bir modülü sonradan ayrı servise çıkarmak yeniden yazmak gerektirmez.
 
-**Elenen seçenekler:**
-- Mikroservisler: ağ hataları ve dağıtık işlemler getirir, bu ölçekte faydası yoktur.
-- Modülsüz tek proje: tablolar ve kurallar zamanla birbirine bağlanır.
-- Her modüle ayrı çalıştırılabilir host: ayırma ihtiyacı doğana kadar gereksizdir. `api` ve `worker` bütün modülleri birleştirir.
-
-**Bedeli:** `delivery` müşteri tablosuna doğrudan bakamaz. Alıcıları `audience` üzerinden sayfa sayfa alır; tek bir `INSERT ... SELECT` kadar hızlı değildir.
+**Elenen seçenekler:** [ADR 0012](docs/adr/0012-modular-monolith.md)
 
 ### D32. Migration ve seed Go kodundan, servis açılırken çalışır
 **Karar:** Migration dosyaları binary'nin içindedir. `api` ve `worker` açılırken migration'ı çalıştırır; Postgres kilidi aynı anda yalnızca birinin çalıştırmasını sağlar. Tablo boşsa seed aynı kilit altında yüklenir. Servis bunlar bitmeden hazır sayılmaz.
 
 **Neden:** Elle yapılacak bir adım kalmaz.
 
-**Elenen seçenek:** Ayrı bir migration container'ı.
+**Elenen seçenekler:** [ADR 0013](docs/adr/0013-ek-container-eklenmez.md)
 
 ### D33. Gözlemlenebilirlik tek container'dır: `grafana/otel-lgtm`
 **Karar:** İzler, metrikler ve loglar OTLP ile bu container'a gider. Dashboard repodaki dosyadan yüklenir. İzler kişi başına değil batch başına tutulur. Uygulama ayrıca `/metrics` sunar: gönderim sonucu, retry, 429, belirsiz sonuç, bekleyen iş, AI token'ı ve maliyeti.
 
 **Neden:** Tek container, hızlı açılış ve hazır dashboard şartlarının üçünü de dokümanı doğrulanan tek seçenektir. Grafana açılışın 5 saniyenin altında olduğunu belirtir.
 
-**Elenen seçenekler:**
-- Jaeger: metrik saklamaz ve dashboard sunmaz.
-- SigNoz: beş container başlatır.
-- OpenObserve: tek container'dır, ancak dashboard'un açılışta dosyadan yüklenebildiği doğrulanamadı.
-
 **Bilinen sınır:** Üreticisi bu imajı geliştirme, demo ve test için önerir. Üretimde uygulama değişmeden başka bir OTLP hedefine yönlendirilir.
+
+**Elenen seçenekler:** [ADR 0013](docs/adr/0013-ek-container-eklenmez.md)
 
 ### D34. Health check'ler
 **Karar:** `/livez` yalnızca sürecin ayakta olduğunu söyler. `/readyz` Postgres'i şart koşar. Claude kontrol edilmez.

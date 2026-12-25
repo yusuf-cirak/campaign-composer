@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-Kararların nedenleri [DECISIONS.md](../DECISIONS.md) dosyasındadır. Bu dosya ne yapılacağını anlatır. `D` numaraları oradaki kararlara işaret eder.
+Kararlar [DECISIONS.md](../DECISIONS.md) dosyasında, elenen seçenekler [adr/](adr/) altındadır. Bu dosya ne yapılacağını anlatır. `D` numaraları oradaki kararlara işaret eder.
 
 ## 1. Akış
 
