@@ -33,20 +33,18 @@ Kararlar [DECISIONS.md](../DECISIONS.md) dosyasında, elenen seçenekler [adr/](
 
 **Düzgün kapanma:** Servis kapanma sinyali alınca hazır olmadığını bildirir. `worker` yeni iş almaz ve süren 100 kişilik işi bitirir; zincirin sonraki işini başka worker alır. Süren AI üretimini de bitirir. Compose bekleme süresi, AI üretiminin 2 dakikalık sınırından uzundur.
 
-### Modüller
+### Sorumluluk alanları
 
-Klasör yapısı ve kurallar [CLAUDE.md](../CLAUDE.md) dosyasındadır.
+Kod yapısı henüz seçilmedi (D38). Aşağıdaki tablo klasörleri değil, hangi işin nereye ait olduğunu gösterir.
 
-| Modül | Tablolar | `contracts` ile sunduğu |
+| Alan | Tablolar | Sorumluluğu |
 |---|---|---|
 | `audience` | `customers`, `customer_behaviors` | Katalog, kural doğrulama, sayma, ID listesi, son kontrol, izin kapatma |
 | `composer` | `ai_calls`, `ai_budget` | Kural üretme, içerik üretme, içerik doğrulama |
-| `campaign` | `campaigns` | - (`campaign.launched` olayını yayınlar) |
-| `delivery` | `jobs`, `campaign_channels`, `campaign_stats`, `deliveries`, `channel_state` | Sayaç okuma; `delivery.expanded`, `delivery.completed`, `delivery.failed` olayları |
+| `campaign` | `campaigns` | Kampanya durumu, düzenleme, başlatma |
+| `delivery` | `jobs`, `campaign_channels`, `campaign_stats`, `deliveries`, `channel_state` | Hazırlama, gönderim, sayaçlar |
 
-Bağımlılık yönü: `composer` → `audience`; `campaign` → `audience`, `composer`, `delivery`; `delivery` → `audience`. `delivery`, `campaign` modülünü import etmez; başlatma olayının tipi `delivery/contracts` içindedir.
-
-River tabloları `platform` katmanına ait `river` şemasındadır. Her olay, yayınlayan modülün transaction'ında bir River işi olarak yazılır; dinleyen modül işi yürütür. Modüller River'ı doğrudan değil, `platform` içindeki küçük bir interface ile kullanır.
+River tabloları ayrı `river` şemasındadır. Durum olayları (`campaign.launched`, `delivery.expanded`, `delivery.completed`, `delivery.failed`), durumu değiştiren transaction'da River işi olarak yazılır.
 
 `campaign` durumu, `delivery` olaylarıyla koşullu olarak ilerler; tekrar gelen olay durumu geri almaz.
 
@@ -200,7 +198,7 @@ Sonuç yalnızca `generation_id` ve `runs` hâlâ bu çalıştırmaya aitse yaz�
 
 1. River işi bir worker'a verir. Aynı kampanya için ikinci bir iş açılmaz.
 2. Worker, işteki kural, metin ve kanalları `delivery.jobs` tablosuna kopyalar.
-3. Her kanal için `audience` modülünden kurala uyan ve izni olan kişilerin ID'lerini 5.000'erlik sayfalarla alır, `ON CONFLICT DO NOTHING` ile `deliveries` tablosuna yazar.
+3. Her kanal için kurala uyan ve izni olan kişilerin ID'lerini 5.000'erlik sayfalarla alır, `ON CONFLICT DO NOTHING` ile `deliveries` tablosuna yazar.
 4. Son sayfadan sonra tek transaction'da `target_count`, `pending` sayacı, `expanded_at` `delivery.expanded` işi ve kanalın gönderim işi yazılır. Gönderim ancak bundan sonra başlar.
 5. `expanded_at` doluysa iş tekrar yapılmaz. Yarıda kalırsa baştan çalışması zararsızdır.
 6. İş zaman aşımı 5 dakika, deneme sayısı 5'tir; çöken iş en geç 6 dakikada yeniden başlar. Hakkı biten işin kampanyasını dakikada bir çalışan kontrol `failed` yapar; böylece son denemede çöken worker kampanyayı askıda bırakmaz.
@@ -213,7 +211,7 @@ Her kanalın kendi River kuyruğu ve aynı anda en fazla bir gönderim işi vard
 2. **Yarım kalanlar:** Kanalda `sending` kalmış satır varsa önceki iş yarıda kesilmiştir. Satırların `batch_id` değeriyle Valkey'deki sonuç kopyasına bakılır; kopya varsa sonuçlar 7. adımdaki gibi yazılır. Kopyası olmayanlar `unknown` olur. Zamanı gelen `unknown` satırlar provider'a sorulur.
 3. **Seçim:** Bekleyeni olan kampanyalar `campaign_stats` tablosundan bulunur. Zamanı gelmiş 100 satır bu kampanyalardan eşit pay alınarak seçilir. Payını dolduramayan kampanyanın yeri diğerlerine verilir. Kampanya sayısı 100'ü aşarsa `last_served_at` değeri en eski olanlar önce gelir.
 4. **Sıra:** `channel_state.next_send_at` tek `UPDATE` ile 1,05 saniye ileri alınır. Kalan bekleme DB saatine göre döner, worker yerel monotonik saatle bekler.
-5. **Son kontrol:** `audience` modülü 100 ID için izni ve kuralı tek sorguda kontrol eder, uygun olanların adres ve adını döner. Uymayanlar `skipped`, kalanlar yeni bir `batch_id` ile `sending` olur. Bu, göndermeden önce toplu olarak kaydedilir.
+5. **Son kontrol:** 100 ID için izni ve kuralı tek sorguda kontrol edilir, uygun olanların adres ve adı alınır. Uymayanlar `skipped`, kalanlar yeni bir `batch_id` ile `sending` olur. Bu, göndermeden önce toplu olarak kaydedilir.
 6. **Çağrı:** Worker sırasına 50 ms'den fazla geç kaldıysa göndermez, satırları `pending` yapar ve yeni sıra alır. Zaman aşımı 10 saniyedir.
 7. **Yazma:** Tek transaction'da ve toplu `UPDATE` ile sonuçlar, kampanyaya göre gruplanmış sayaçlar, sonraki gönderim işi ve bu işin tamamlandığı yazılır. Sonuç yalnızca satır hâlâ `sending` ve `batch_id` aynıysa yazılır; sayaçlar gerçekten değişen satır kadar artar. DB hatasında 5 kez artan beklemeyle denenir.
 

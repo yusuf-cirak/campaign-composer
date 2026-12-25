@@ -15,7 +15,7 @@ Pazarlamacı Başlat'a basar. Kampanya sıraya girer, alıcılar hazırlanır ve
 ## Dikkat
 
 - Bu ticket'ta mesaj gönderilmez; gönderimler `pending` kalır.
-- Alıcılar `audience` modülünden sayfa sayfa alınır.
+- Alıcılar sayfa sayfa hazırlanır.
 
 ## Kabul kriterleri
 

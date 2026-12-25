@@ -42,28 +42,20 @@ Bu komutlar case'in şartıdır; adları ve davranışları korunur.
 - **Mesajlar yalnızca mock provider'a gider,** canlı modda da.
 - **Anahtarlar `.env` dosyasındadır.** `AI_API_KEY` varsa canlı, yoksa test modu. Repoya yalnızca `.env.example` girer.
 
-## Mimari: modular monolith
+## Mimari
 
-```
-cmd/{api,worker,mockprovider}     yalnızca bağlantıları kurar, iş kuralı içermez
-internal/platform/                DB, River, Valkey, telemetri, HTTP altyapısı; iş terimi içermez
-internal/modules/<modül>/
-  contracts/                      diğer modüllerin görebildiği tek paket
-  internal/                       modülün kendi kodu, dışarıdan import edilemez
-  module.go                       kayıt noktası
-web/                              React
-```
+Tek Go projesi, sade servis katmanları (D38). Modular monolith kullanılmaz. Klasör ve katman yapısı henüz seçilmedi; seçilmeden backend kodu yazma.
 
-| Modül | Sahibi olduğu |
+- `api`, `worker` ve mock provider ayrı süreçlerdir. `cmd/` altı yalnızca bağlantıları kurar, iş kuralı içermez.
+- Durum değişikliği ve onu izleyen River işi aynı transaction'da yazılır.
+- Design pattern yalnızca somut bir sorunu çözüyorsa kullanılır.
+
+| Sorumluluk alanı | Kapsadığı |
 |---|---|
 | `audience` | Müşteriler, davranışlar, izinler, katalog, kural doğrulama ve SQL |
 | `composer` | LLM çağrıları, prompt'lar, çıktı kontrolü, AI bütçesi |
 | `campaign` | Kampanya durumu, düzenleme, başlatma, ekrana sunum |
 | `delivery` | Gönderim kayıtları, limit, retry, provider istemcisi, sayaçlar |
-
-- Her modülün kendi Postgres şeması ve migration'ları vardır; başka modülün tablosunu okumaz.
-- Modüller `contracts` interface'leriyle süreç içinde, durum değişikliklerini aynı transaction'da yazılan River işleriyle konuşur.
-- Import yönü derlemede (`internal/`) ve `make test` içindeki sınır testinde kontrol edilir.
 
 ## Kullanılacak skill'ler
 
@@ -75,7 +67,7 @@ web/                              React
 |---|---|
 | Her backend işi | `yusufcirak-skills:backend-engineering` ve işe uyan bütün `references/` dosyaları |
 | Her Go işi | `golang-how-to` (diğerlerini seçer), `golang-code-style`, `golang-naming`, `golang-error-handling`, `golang-safety`, `golang-security` |
-| Paket ve modül yapısı | `golang-project-layout`, `golang-design-patterns`, `golang-structs-interfaces`, `golang-dependency-injection` |
+| Paket ve katman yapısı | `golang-project-layout`, `golang-design-patterns`, `golang-structs-interfaces`, `golang-dependency-injection` |
 | Worker, limit, kapanma | `golang-concurrency`, `golang-context` |
 | Postgres | `golang-database` |
 | Test | `golang-testing` |

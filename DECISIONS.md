@@ -338,10 +338,12 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Neden:** Uzun süren işler HTTP isteklerini etkilemez ve worker sayısı ayrı artırılabilir. AI üretimi ile gönderim ayrı River kuyruklarındadır, biri diğerini bekletmez.
 
-### D38. Kod modular monolith olarak düzenlenir
-**Karar:** Dört modül vardır: `audience`, `composer`, `campaign`, `delivery`. Her modülün kendi Postgres şeması ve migration'ları vardır. Modüller birbirini yalnızca `contracts` paketinden ve River işi olarak taşınan olaylardan tanır. Gizli kod Go'nun `internal/` kuralıyla, import yönü ayrıca testle korunur.
+### D38. Kod tek projedir, sade servis katmanları kullanır
+**Karar:** Modular monolith yapılmaz. Kod temiz servis katmanlarına ayrılır; design pattern'ler çözdükleri somut bir sorun varsa kullanılır. `api` ve `worker` ayrı süreç olarak kalır.
 
-**Neden:** Kod büyüdükçe parçalar bağımsız değiştirilebilmeli ve test edilebilmelidir. Sınırı derleyici korursa gözden kaçmaz. Bir modülü sonradan ayrı servise çıkarmak yeniden yazmak gerektirmez.
+**Neden:** Uygulama büyük değildir. Ayrı şemalar, `contracts` paketleri ve sınır testleri bu ölçekte faydasından çok iş çıkarır.
+
+**Henüz seçilmedi:** Klasör yapısı, katmanlar arası bağımlılık yönü ve Postgres şema düzeni.
 
 **Elenen seçenekler:** [ADR 0012](docs/adr/0012-modular-monolith.md)
 

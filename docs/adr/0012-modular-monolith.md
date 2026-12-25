@@ -1,15 +1,14 @@
-# Kod modular monolith olarak düzenlenir
+# Modular monolith kullanılmaz
 
-Dört modül tek kod tabanında çalışır. Sınırları Go derleyicisi ve test korur.
+Kod önce dört modüllü bir modular monolith olarak planlandı. Uygulama büyük olmadığı için vazgeçildi; tek projede sade servis katmanları kullanılır.
 
 Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D38.
 
 ## Elenen seçenekler
 
+- Modular monolith (ilk karar): her modüle ayrı şema, ayrı migration, `contracts` paketi ve sınır testi gerekir. `delivery` alıcıları doğrudan sorgulayamaz, `audience` üzerinden sayfa sayfa alır. Bu ölçekte bedeli faydasından büyüktür.
 - Mikroservisler: ağ hataları ve dağıtık işlemler getirir, bu ölçekte faydası yoktur.
-- Modülsüz tek proje: tablolar ve kurallar zamanla birbirine bağlanır.
-- Her modüle ayrı çalıştırılabilir host: ayırma ihtiyacı doğana kadar gereksizdir. `api` ve `worker` bütün modülleri birleştirir.
 
 ## Bedeli
 
-`delivery` müşteri tablosuna doğrudan bakamaz. Alıcıları `audience` üzerinden sayfa sayfa alır; tek bir `INSERT ... SELECT` kadar hızlı değildir.
+Parçaların birbirine bağlanmasını artık derleyici engellemez. Bir parçayı sonradan ayrı servise çıkarmak daha çok iş ister.
