@@ -93,6 +93,25 @@ Terimler [GLOSSARY.md](GLOSSARY.md) dosyasındadır.
 
 **Neden:** Her fazladan çağrı doğrudan maliyettir.
 
+### D40. Tekrarı satırın kendi durumu önler
+**Karar:** AI çağrısı başlatan her niyet için ekran bir UUIDv7 üretir ve `Idempotency-Key` olarak yollar. Backend bu değeri açtığı satırın ID'si yapar. Ne yapılacağını satırın durumu belirler:
+
+| Gelen istek | Durum | Sonuç |
+|---|---|---|
+| Aynı key | Üretim sürüyor | Reddedilir, yeni çağrı yok |
+| Aynı key | Üretim bitti | Kayıtlı sonuç döner, yeni çağrı yok |
+| Yeni key | Üretim sürüyor | Reddedilir |
+| Yeni key | Üretim bitti | Niyet yenidir, kabul edilir |
+| Herhangi biri | Kampanya başlatıldı | Reddedilir; kampanya bir daha değişmez ve gönderilmez |
+
+Üretim sürerken elle düzenleme, kanal değiştirme ve başlatma da reddedilir. Butonun kapanması yalnızca görsel kolaylıktır.
+
+**Neden:** ID ile kayıt aynı satırda olduğu için ayrışamaz; tekilliği primary key garanti eder. Pazarlamacı aynı talimatı bilerek yeniden isteyebilir. Üretim sırasında düzenlemeye izin verilseydi AI sonucu elle yazılanı ezebilir veya eski metin gönderilebilirdi.
+
+**Diğer katmanlar:** Elle düzenleme `version`, başlatma `status`, River işleri satır durumu, mesajlar `deliveries` satırı ile korunur. Ek key saklanmaz.
+
+**Elenen seçenekler:** [ADR 0014](docs/adr/0014-idempotency-satir-durumu.md)
+
 ### D12. Prompt injection'a karşı katmanlı savunma
 **Karar:** Backend uzunluk ve biçimi kontrol eder, ilk AI çağrısı kampanya dışı istekleri reddeder. AI'ın veritabanına, araçlara ve kişisel veriye erişimi yoktur. Çıktı yalnızca izinli alanları ve izinli domain'leri içerebilir. Gönderim insan onayı ister.
 

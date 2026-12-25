@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §4, §5, §8; D2, D3, D4, D9, D10, D12, D23, D37
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §4, §5, §8; D2, D3, D4, D9, D10, D12, D23, D37, D40
 
 ## Ne yapılacak
 
@@ -29,5 +29,8 @@ Pazarlamacı örnek bir istek yazar. Ekranda segment kuralının Türkçe açık
 - [ ] Desteklenmeyen koşul ekranda uyarı olarak görünür ve onay ister
 - [ ] Sayı 0 ise bu açıkça yazılır ve başlatma kapalıdır
 - [ ] Test modunda örnek dışı istek, yalnızca örneklerin çalıştığını açıklar
-- [ ] Aynı `Idempotency-Key` ikinci kampanya veya AI çağrısı oluşturmaz
+- [ ] Aynı `Idempotency-Key` ile gelen 20 eşzamanlı istek tek kampanya ve tek AI üretimi oluşturur
+- [ ] Kampanyanın ID'si gelen key'dir; UUIDv7 olmayan key reddedilir
+- [ ] Başka kimliğin key'i kullanılınca kampanya hakkında bilgi dönmez
+- [ ] Cevabı kaybolan istek aynı key ile tekrarlanınca aynı kampanya açılır
 - [ ] Başka kimliğin kampanyası 404 döner

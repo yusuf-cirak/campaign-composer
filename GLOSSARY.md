@@ -56,6 +56,12 @@ Her mesaja sistemin eklediği, mesaj almayı bırakma bilgisi.
 **Başlatma** (`launch`):
 Pazarlamacının kampanyayı onaylayıp gönderime vermesi. Geri alınamaz.
 
+**Üretim** (`generation`):
+Bir niyet için AI'ın kural veya metin yazması. Bir kampanyada aynı anda tek üretim çalışır.
+
+**Niyet** (`intent`):
+Pazarlamacının tek bir isteği. Bağlantı kopunca yapılan tekrar aynı niyettir; aynı talimatı bilerek yeniden istemek yeni niyettir.
+
 ## Gönderim
 
 **Gönderim** (`delivery`):

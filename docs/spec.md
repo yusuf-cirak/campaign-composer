@@ -55,13 +55,13 @@ River tabloları `platform` katmanına ait `river` şemasındadır. Her olay, ya
 |---|---|
 | `customers` | `id`, `first_name`, `last_name`, `email`, `phone`, `city`, `birth_date`, `gender`, `registered_at`, `sms_consent`, `email_consent` |
 | `customer_behaviors` | `event_id`, `customer_id`, `behavior_type`, `behavior_key`, `value_text`, `value_numeric`, `occurred_at`. PK: `event_id + behavior_key`. Değer kolonlarından tam olarak biri doludur |
-| `campaigns` | `id`, `owner_id`, `prompt`, `status`, `version`, `brief`, `rule`, `unsupported`, `unsupported_ack_at`, `sms_text`, `email_subject`, `email_body`, `launched_at`, `finished_at` |
+| `campaigns` | `id`, `owner_id`, `prompt`, `status`, `version`, `generation_id`, `generation_expires_at`, `brief`, `rule`, `unsupported`, `unsupported_ack_at`, `sms_text`, `email_subject`, `email_body`, `launched_at`, `finished_at` |
 | `jobs` | `campaign_id` (PK), kural, metin ve kanalların başlatma anındaki kopyası, `launched_at`, `expanded_at`, `finished_at` |
 | `campaign_channels` | `campaign_id`, `channel`, `target_count`, `last_served_at` |
 | `campaign_stats` | `campaign_id`, `channel`, `status`, `reason`, `count`. PK: ilk dört kolon |
 | `deliveries` | `id` (provider'a giden `message_id`), `campaign_id`, `customer_id`, `channel`, `status`, `reason`, `attempts`, `ambiguous_attempts`, `next_attempt_at`, `batch_id`. Unique: `campaign_id + customer_id + channel` |
 | `channel_state` | `channel`, `next_send_at`, `paused_until`, `pause_reason`, `consecutive_failures` |
-| `ai_calls` | `id`, `campaign_id`, `kind`, `request_key` (unique), `model`, `status`, token sayıları, `cost_usd` |
+| `ai_calls` | `id`, `campaign_id`, `kind`, `instruction`, `model`, `status`, token sayıları, `cost_usd`. Bir satır bir üretimdir; otomatik düzeltme ve retry aynı satıra eklenir |
 | `ai_budget` | `day`, `reserved_usd`, `spent_usd` |
 
 - Her davranış olayı, özelliklerine ek olarak `behavior_key = 'event'`, `value_numeric = 1` satırı yazar. Özelliksiz koşullar bu satırı sayar.
@@ -76,7 +76,7 @@ River tabloları `platform` katmanına ait `river` şemasındadır. Her olay, ya
 - `generating` → `failed`: AI çağrısı başarısızdır. Pazarlamacı yeniden dener.
 - `queued` → `failed`: alıcı hazırlama 5 denemede başarılamadı. Hiç mesaj gitmemiştir, neden ekranda gösterilir.
 - `ready` durumunda düzenleme yapılabilir; `queued` ve sonrası değiştirilemez.
-- `api` açılırken yarım kalmış `generating` kampanyaları `failed` yapar. Kendiliğinden yeni AI çağrısı yapmaz.
+- `api` açılırken ve dakikada bir, süresi dolmuş üretimleri (`generation_expires_at`) `failed` yapar ve kilidi açar. Kampanya hâlâ `generating` ise o da `failed` olur. Kendiliğinden yeni AI çağrısı yapmaz.
 
 ### Gönderim durumları
 
@@ -148,7 +148,7 @@ Elle düzenleme de 3. maddeden geçer. Elle değiştirilen indirim yüzdesi enge
 - Kitle talimatı kural çağrısını mevcut kuralla birlikte yeniden çalıştırır. İçerik talimatı yalnızca ilgili kanalın metnini, `brief`'i ve talimatı yollar.
 - Talimat, ilk istekle aynı güvenlik düzeyindedir: uzunluğu sınırlıdır, çıktısı aynı kontrollerden geçer.
 - Başarısız talimat kampanyayı bozmaz; önceki kural ve metin kalır.
-- Kampanyada aynı anda tek üretim çalışır, ikincisi 409 alır.
+- Kampanyada aynı anda tek üretim çalışır (Tekrarlanan istekler).
 - Desteklenmeyen koşul varsa içerik çağrısı pazarlamacının onayından sonra yapılır.
 - Kitle 0 olduğu için içerik üretilmediyse, kitle düzeltilip sayı 0'dan büyük olunca içerik üretilir.
 - Kitle 0 iken veya günlük tavan dolunca ekranda nedeni yazılır.
@@ -158,8 +158,19 @@ Elle düzenleme de 3. maddeden geçer. Elle değiştirilen indirim yüzdesi enge
 - Çağrıdan önce en yüksek olası maliyet `ai_budget` içinde tek bir koşullu `UPDATE` ile ayrılır. Yer yoksa çağrı yapılmaz. Sonuçta gerçek maliyet yazılır.
 - Fiyatı bilinmeyen model ile uygulama açılmaz; bedava sayılmaz.
 - Bifrost retry'ı kapalıdır. 429 ve 5xx için 1 kez tekrar edilir, `Retry-After` uygulanır. Timeout ve ekrana metin akmaya başladıktan sonraki hatalar tekrar edilmez.
-- Her istek `request_key` taşır; aynı anahtar ikinci çağrı başlatmaz.
 - İstek limiti: kimlik başına dakikada 10, IP başına dakikada 30. IP yalnızca kendi nginx'imizin başlığından okunur.
+
+### Tekrarlanan istekler
+
+AI çağrısı başlatabilen istekler `Idempotency-Key` başlığında UUIDv7 taşır. Kampanya oluştururken bu değer `campaigns.id`, diğerlerinde `ai_calls.id` olur. İsteğin kendi açmadığı ek üretimlerin ID'sini backend üretir.
+
+1. **Key kontrolü `version`'dan önce yapılır.** Satır varsa ve aynı kimliğe aitse: üretim sürüyorsa 409 `generation_in_progress`, bittiyse kayıtlı sonuç döner. Satır başka kimliğe aitse 409 `invalid_key` döner, başka bilgi verilmez.
+2. **Kilit:** Tek transaction'da `UPDATE campaigns SET generation_id = key, generation_expires_at = ...` yalnızca `status = 'ready'`, `version` uyuyor ve kilit boş veya süresi dolmuşsa çalışır; ardından `ai_calls` satırı yazılır. Yeni kampanya kilitli oluşur. AI çağrısı bu transaction'dan sonra başlar.
+3. **Sonuç** yalnızca `generation_id` hâlâ bu üretime aitse yazılır, `version` artar ve kilit açılır. Başarısız üretim de kilidi açar.
+4. Kilit süresi, bir üretimin toplam zaman aşımından 30 saniye uzundur.
+5. Elle düzenleme, kanal değiştirme ve başlatma, kilit doluyken 409 alır. Koşul, `campaigns` satırını değiştiren `UPDATE` içindedir.
+
+Ekran key'i niyet başına üretir. Bağlantı hatasında aynı key ile tekrar dener. Kullanıcı yeni bir talimat verir veya başarısız üretimi yeniden başlatırsa yeni key üretir.
 
 ### Akış
 
@@ -169,7 +180,7 @@ Elle düzenleme de 3. maddeden geçer. Elle değiştirilen indirim yüzdesi enge
 
 ### Başlatma
 
-Tek transaction: `UPDATE campaigns SET status = 'queued' ... WHERE id, owner_id, status = 'ready' ve version uyuyorsa`, ardından `campaign.launched` River işi. Hiç satır değişmezse 409 döner. Başlatma öncesinde içerik geçerli, desteklenmeyen koşullar onaylı ve sayı 0'dan büyük olmalıdır.
+Tek transaction: `UPDATE campaigns SET status = 'queued' ... WHERE id, owner_id, status = 'ready', version uyuyor ve üretim kilidi boşsa`, ardından `campaign.launched` River işi. Hiç satır değişmezse 409 döner. Başlatma öncesinde içerik geçerli, desteklenmeyen koşullar onaylı ve sayı 0'dan büyük olmalıdır.
 
 ### Hazırlama
 
@@ -228,7 +239,7 @@ D21'deki tabloya ek olarak:
 
 | Yöntem | Yol | İş |
 |---|---|---|
-| POST | `/api/campaigns` | İstekten kampanya oluşturur. `Idempotency-Key` ister |
+| POST | `/api/campaigns` | İstekten kampanya oluşturur |
 | GET | `/api/meta` | Çalışma modu ve model |
 | GET | `/api/campaigns`, `/api/campaigns/:id` | Yalnızca kendi kampanyaları |
 | GET | `/api/campaigns/:id/events` | SSE |
@@ -239,7 +250,8 @@ D21'deki tabloya ek olarak:
 | POST | `/api/campaigns/:id/acknowledge-unsupported` | Desteklenmeyen koşulları onaylar |
 | POST | `/api/campaigns/:id/launch` | Başlatır |
 
-- Değiştiren her istek `version` taşır, eskiyse 409 döner.
+- Kampanya oluşturma, iki `revise` ve `acknowledge-unsupported` AI çağrısı başlatabildiği için `Idempotency-Key` ister (§5).
+- Var olan kampanyayı değiştiren her istek `version` taşır, eskiyse 409 döner.
 - Kitle değişirse desteklenmeyen koşul onayı sıfırlanır.
 - Başkasının kampanyası 404 döner.
 - Cookie `HttpOnly` ve `SameSite=Strict`; değiştiren isteklerde `Origin` kontrol edilir.
