@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §4, §5, §8; D2, D3, D4, D9, D10, D12, D23, D37, D40
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §4, §5, §8; D2, D3, D4, D9, D10, D12, D23, D27, D37, D40
 
 ## Ne yapılacak
 
@@ -14,6 +14,7 @@ Pazarlamacı örnek bir istek yazar. Ekranda segment kuralının Türkçe açık
 
 ## Dikkat
 
+- AI üretimi ilk kez burada River işi olarak kurulur: üretim satırı, kilit ve ham yanıtın saklanması. Canlı akış 05'tedir.
 - LLM interface'i ve mock hali bu ticket'ta kurulur; gerçek LLM 07'dedir.
 - Kuralın Türkçe açıklamasını AI değil backend üretir.
 
@@ -33,4 +34,8 @@ Pazarlamacı örnek bir istek yazar. Ekranda segment kuralının Türkçe açık
 - [ ] Kampanyanın ID'si gelen key'dir; UUIDv7 olmayan key reddedilir
 - [ ] Başka kimliğin key'i kullanılınca kampanya hakkında bilgi dönmez
 - [ ] Cevabı kaybolan istek aynı key ile tekrarlanınca aynı kampanya açılır
+- [ ] Üretim satırı veya River işi yazılamazsa ikisi de oluşmaz
+- [ ] `api` üretim sırasında öldürülünce üretim tamamlanır ve ikinci AI çağrısı yapılmaz
+- [ ] `worker` ham yanıt kaydedildikten sonra öldürülünce sonuç yeni AI çağrısı olmadan yazılır
+- [ ] `worker` AI yazarken öldürülünce AI yalnızca bir kez daha çağrılır; o da yarıda kalırsa üretim `failed` olur
 - [ ] Başka kimliğin kampanyası 404 döner

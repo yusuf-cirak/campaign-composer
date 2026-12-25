@@ -59,6 +59,9 @@ Pazarlamacının kampanyayı onaylayıp gönderime vermesi. Geri alınamaz.
 **Üretim** (`generation`):
 Bir niyet için AI'ın kural veya metin yazması. Bir kampanyada aynı anda tek üretim çalışır.
 
+**Taslak akışı** (`draft stream`):
+AI yazarken ekrana gelen, henüz doğrulanmamış metin parçaları. Kaybolması sonucu etkilemez.
+
 **Niyet** (`intent`):
 Pazarlamacının tek bir isteği. Bağlantı kopunca yapılan tekrar aynı niyettir; aynı talimatı bilerek yeniden istemek yeni niyettir.
 

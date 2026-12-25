@@ -15,3 +15,13 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D40.
 ## Ekranın ID üretmesinin riski
 
 Kullanıcı bir ID'yi kendisi seçebilir. Bu yüzden backend UUIDv7 biçimini doğrular, çakışmada satırın sahibini kontrol eder ve ID içindeki zamana güvenmez. ID yetki vermez; başkasının kampanyası yine 404 döner.
+
+## Ölçüm
+
+Postgres 17, 20 eşzamanlı bağlantı, senaryo başına 500 kampanya ve kampanya başına 20 istek. Yalnızca SQL denendi, uygulama kodu yoktu.
+
+| 20 istek | Kazanan |
+|---|---|
+| Aynı key ile yeni kampanya | Her kampanyada tam 1 |
+| Aynı kampanyaya farklı key'ler | Her kampanyada tam 1 |
+| Yarısı üretim, yarısı başlatma | Her kampanyada tam 1 |

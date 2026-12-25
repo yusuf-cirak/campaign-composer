@@ -18,19 +18,20 @@ Kararlar [DECISIONS.md](../DECISIONS.md) dosyasında, elenen seçenekler [adr/](
 | Servis | Görev |
 |---|---|
 | `web` | React arayüzü. nginx sunar ve `/api` isteklerini iletir. SSE için buffering kapalıdır |
-| `api` | HTTP API, AI çağrıları, SSE. Tek kopya çalışır |
-| `worker` | River işleri (alıcı hazırlama, gönderim zinciri, durum olayları, izin değiştirici, temizlik). Birden çok kopya çalışabilir |
+| `api` | HTTP API ve SSE. AI'ı kendisi çağırmaz. Tek kopya çalışır |
+| `worker` | River işleri (AI üretimi, alıcı hazırlama, gönderim zinciri, durum olayları, izin değiştirici, temizlik). Birden çok kopya çalışabilir |
 | `mock-provider` | Sahte SMS ve email servisi |
 | `postgres` | Veri ve River işleri |
+| `redis` | Süren AI üretiminin canlı metni. Kalıcı kayıt kapalıdır |
 | `otel-lgtm` | İz, metrik, log ve hazır dashboard |
 
-**Teknolojiler:** Go 1.27.4+, Fiber v3, pgx, goose, River, Bifrost; React, TypeScript, Vite, TanStack Router ve Query, shadcn.
+**Teknolojiler:** Go 1.27.4+, Fiber v3, pgx, goose, River, go-redis, Bifrost; React, TypeScript, Vite, TanStack Router ve Query, shadcn.
 
 `api` ve `worker` aynı Go modülündedir. İkisi de açılırken Postgres kilidi altında migration'ı ve tablo boşsa seed'i çalıştırır.
 
 `.env` içinde `AI_API_KEY` varsa canlı mod, yoksa test modu (mock LLM) çalışır. `GET /api/meta` modu ve modeli döner, key'i asla dönmez; arayüz bunu rozet olarak gösterir. `.env` git'e girmez, `.env.example` girer.
 
-**Düzgün kapanma:** Servis kapanma sinyali alınca hazır olmadığını bildirir. `worker` yeni iş almaz ve süren 100 kişilik işi bitirir; zincirin sonraki işini başka worker alır. `api` süren AI üretimlerini bitirir; 30 saniyede bitmeyenler `failed` olur. Compose bekleme süresi buna göre ayarlanır.
+**Düzgün kapanma:** Servis kapanma sinyali alınca hazır olmadığını bildirir. `worker` yeni iş almaz ve süren 100 kişilik işi bitirir; zincirin sonraki işini başka worker alır. Süren AI üretimini de bitirir. Compose bekleme süresi, AI üretiminin 2 dakikalık sınırından uzundur.
 
 ### Modüller
 
@@ -55,13 +56,13 @@ River tabloları `platform` katmanına ait `river` şemasındadır. Her olay, ya
 |---|---|
 | `customers` | `id`, `first_name`, `last_name`, `email`, `phone`, `city`, `birth_date`, `gender`, `registered_at`, `sms_consent`, `email_consent` |
 | `customer_behaviors` | `event_id`, `customer_id`, `behavior_type`, `behavior_key`, `value_text`, `value_numeric`, `occurred_at`. PK: `event_id + behavior_key`. Değer kolonlarından tam olarak biri doludur |
-| `campaigns` | `id`, `owner_id`, `prompt`, `status`, `version`, `generation_id`, `generation_expires_at`, `brief`, `rule`, `unsupported`, `unsupported_ack_at`, `sms_text`, `email_subject`, `email_body`, `launched_at`, `finished_at` |
+| `campaigns` | `id`, `owner_id`, `prompt`, `status`, `version`, `generation_id`, `brief`, `rule`, `unsupported`, `unsupported_ack_at`, `sms_text`, `email_subject`, `email_body`, `launched_at`, `finished_at` |
 | `jobs` | `campaign_id` (PK), kural, metin ve kanalların başlatma anındaki kopyası, `launched_at`, `expanded_at`, `finished_at` |
 | `campaign_channels` | `campaign_id`, `channel`, `target_count`, `last_served_at` |
 | `campaign_stats` | `campaign_id`, `channel`, `status`, `reason`, `count`. PK: ilk dört kolon |
 | `deliveries` | `id` (provider'a giden `message_id`), `campaign_id`, `customer_id`, `channel`, `status`, `reason`, `attempts`, `ambiguous_attempts`, `next_attempt_at`, `batch_id`. Unique: `campaign_id + customer_id + channel` |
 | `channel_state` | `channel`, `next_send_at`, `paused_until`, `pause_reason`, `consecutive_failures` |
-| `ai_calls` | `id`, `campaign_id`, `kind`, `instruction`, `model`, `status`, token sayıları, `cost_usd`. Bir satır bir üretimdir; otomatik düzeltme ve retry aynı satıra eklenir |
+| `ai_calls` | `id`, `campaign_id`, `kind`, `instruction`, `model`, `status` (`queued`, `running`, `succeeded`, `failed`), `runs`, `raw_response`, `error`, token sayıları, `cost_usd`. Bir satır bir üretimdir; otomatik düzeltme ve retry aynı satıra eklenir |
 | `ai_budget` | `day`, `reserved_usd`, `spent_usd` |
 
 - Her davranış olayı, özelliklerine ek olarak `behavior_key = 'event'`, `value_numeric = 1` satırı yazar. Özelliksiz koşullar bu satırı sayar.
@@ -76,7 +77,7 @@ River tabloları `platform` katmanına ait `river` şemasındadır. Her olay, ya
 - `generating` → `failed`: AI çağrısı başarısızdır. Pazarlamacı yeniden dener.
 - `queued` → `failed`: alıcı hazırlama 5 denemede başarılamadı. Hiç mesaj gitmemiştir, neden ekranda gösterilir.
 - `ready` durumunda düzenleme yapılabilir; `queued` ve sonrası değiştirilemez.
-- `api` açılırken ve dakikada bir, süresi dolmuş üretimleri (`generation_expires_at`) `failed` yapar ve kilidi açar. Kampanya hâlâ `generating` ise o da `failed` olur. Kendiliğinden yeni AI çağrısı yapmaz.
+- Dakikada bir çalışan kontrol, `queued` veya `running` görünen ama yaşayan River işi kalmamış üretimi `failed` yapar ve kilidi açar. Kampanya hâlâ `generating` ise o da `failed` olur.
 
 ### Gönderim durumları
 
@@ -157,6 +158,7 @@ Elle düzenleme de 3. maddeden geçer. Elle değiştirilen indirim yüzdesi enge
 
 - Çağrıdan önce en yüksek olası maliyet `ai_budget` içinde tek bir koşullu `UPDATE` ile ayrılır. Yer yoksa çağrı yapılmaz. Sonuçta gerçek maliyet yazılır.
 - Fiyatı bilinmeyen model ile uygulama açılmaz; bedava sayılmaz.
+- Yarıda kesilen çağrının gerçek maliyeti bilinmediği için ayrılan tutar harcanmış sayılır.
 - Bifrost retry'ı kapalıdır. 429 ve 5xx için 1 kez tekrar edilir, `Retry-After` uygulanır. Timeout ve ekrana metin akmaya başladıktan sonraki hatalar tekrar edilmez.
 - İstek limiti: kimlik başına dakikada 10, IP başına dakikada 30. IP yalnızca kendi nginx'imizin başlığından okunur.
 
@@ -165,22 +167,34 @@ Elle düzenleme de 3. maddeden geçer. Elle değiştirilen indirim yüzdesi enge
 AI çağrısı başlatabilen istekler `Idempotency-Key` başlığında UUIDv7 taşır. Kampanya oluştururken bu değer `campaigns.id`, diğerlerinde `ai_calls.id` olur. İsteğin kendi açmadığı ek üretimlerin ID'sini backend üretir.
 
 1. **Key kontrolü `version`'dan önce yapılır.** Satır varsa ve aynı kimliğe aitse: üretim sürüyorsa 409 `generation_in_progress`, bittiyse kayıtlı sonuç döner. Satır başka kimliğe aitse 409 `invalid_key` döner, başka bilgi verilmez.
-2. **Kilit:** Tek transaction'da `UPDATE campaigns SET generation_id = key, generation_expires_at = ...` yalnızca `status = 'ready'`, `version` uyuyor ve kilit boş veya süresi dolmuşsa çalışır; ardından `ai_calls` satırı yazılır. Yeni kampanya kilitli oluşur. AI çağrısı bu transaction'dan sonra başlar.
+2. **Kilit:** Tek transaction'da `UPDATE campaigns SET generation_id = key` yalnızca `status = 'ready'`, `version` uyuyor ve kilit boşsa çalışır; ardından `ai_calls` satırı ve `ai.generate` River işi yazılır. Yeni kampanya kilitli oluşur. Hiç satır değişmezse iş eklenmez, 409 döner.
 3. **Sonuç** yalnızca `generation_id` hâlâ bu üretime aitse yazılır, `version` artar ve kilit açılır. Başarısız üretim de kilidi açar.
-4. Kilit süresi, bir üretimin toplam zaman aşımından 30 saniye uzundur.
+4. **Tekrar dene:** Tek transaction'da `failed` olan satır `queued` yapılır, `runs` sıfırlanır, kilit alınır ve yeni River işi yazılır. Sorun yanıtın kendisindeyse `raw_response` silinir. Satır değişmezse 409 döner.
 5. Elle düzenleme, kanal değiştirme ve başlatma, kilit doluyken 409 alır. Koşul, `campaigns` satırını değiştiren `UPDATE` içindedir.
 
-Ekran key'i niyet başına üretir. Bağlantı hatasında aynı key ile tekrar dener. Kullanıcı yeni bir talimat verir veya başarısız üretimi yeniden başlatırsa yeni key üretir.
+Ekran key'i niyet başına üretir. Bağlantı hatasında aynı key ile tekrar dener. Kullanıcı yeni bir talimat verirse, metni öncekiyle aynı olsa bile yeni key üretir.
 
-### Akış
+### Üretim işi ve akış
 
-Üretim, HTTP isteğinden bağımsız çalışır. Backend gelen JSON'dan metin alanlarını ayıklayıp SSE ile yollar. Yeniden bağlanan ekran o ana kadarki metni alır.
+`ai.generate` işi ayrı bir River kuyruğundadır. İşin içinde yalnızca üretim ID'si bulunur. Zaman aşımı 2 dakikadır.
+
+1. **Kayıtlı yanıt:** `raw_response` doluysa 5. adıma geçilir. Boşsa ve Redis'te bu üretimin `done` kaydı varsa oradaki yanıt Postgres'e yazılır ve 5. adıma geçilir.
+2. **Çağrı hakkı:** Koşullu `UPDATE` ile `runs` artırılır. 2'yi aşacaksa üretim `failed` olur. Bu sayı River'ın deneme sayısından bağımsızdır.
+3. **Akış:** AI çağrılır. Gelen JSON'dan ayıklanan metin parçaları `gen:{id}:{run}` Redis Stream'ine yazılır. Yanıt tamamlanınca ham hali `done` kaydı olarak eklenir. Stream 1 saat sonra silinir.
+4. **Ham yanıt** doğrulanmadan önce Postgres'e yazılır.
+5. **Sonuç** doğrulanır. Kampanya, üretim satırı ve kilit tek transaction'da güncellenir. İçerik üretimi gerekiyorsa sonraki `ai.generate` işi aynı transaction'da eklenir ve kilit korunur.
+
+Sonuç yalnızca `generation_id` ve `runs` hâlâ bu çalıştırmaya aitse yazılır; takılıp sonradan uyanan iş bir şey değiştirmez. AI'ın döndürdüğü hatalar River tekrarı başlatmaz, işin içinde ele alınır.
+
+**Ekran:** `api` stream'i okuyup SSE ile iletir. SSE olay kimliği, çalıştırma numarası ile Redis kayıt ID'sidir; tarayıcı kopunca `Last-Event-ID` ile kaldığı yerden devam eder. AI yeniden çağrılırsa ekrana önceki taslağı temizleyen bir olay gider. `api` ayrıca üretimin durumunu saniyede bir Postgres'ten okur; bitişi ve son metni oradan alır.
+
+**Redis kapalıysa** yazma ve okuma hataları loglanır, üretim sürer ve sonuç bitince Postgres'ten gösterilir.
 
 ## 6. Gönderim
 
 ### Başlatma
 
-Tek transaction: `UPDATE campaigns SET status = 'queued' ... WHERE id, owner_id, status = 'ready', version uyuyor ve üretim kilidi boşsa`, ardından `campaign.launched` River işi. Hiç satır değişmezse 409 döner. Başlatma öncesinde içerik geçerli, desteklenmeyen koşullar onaylı ve sayı 0'dan büyük olmalıdır.
+Önce kampanya okunur ve kontroller bellekte yapılır (optimistic concurrency). Sonra tek transaction: `UPDATE campaigns SET status = 'queued', version = version + 1 ... WHERE id, owner_id, status = 'ready', version uyuyor ve üretim kilidi boşsa`, ardından `campaign.launched` River işi. Hiç satır değişmezse iş eklenmez ve 409 döner. Başlatma öncesinde içerik geçerli, desteklenmeyen koşullar onaylı ve sayı 0'dan büyük olmalıdır.
 
 ### Hazırlama
 
@@ -245,6 +259,7 @@ D21'deki tabloya ek olarak:
 | GET | `/api/campaigns/:id/events` | SSE |
 | POST | `/api/campaigns/:id/audience/revise` | Kitleyi talimatla değiştirir |
 | POST | `/api/campaigns/:id/content/:channel/revise` | Metni talimatla değiştirir |
+| POST | `/api/campaigns/:id/generations/:generationId/retry` | Başarısız üretimi yeniden kuyruğa koyar |
 | PATCH | `/api/campaigns/:id/content/:channel` | Elle düzenler |
 | PATCH | `/api/campaigns/:id/channels` | Kanalları değiştirir |
 | POST | `/api/campaigns/:id/acknowledge-unsupported` | Desteklenmeyen koşulları onaylar |
@@ -282,8 +297,8 @@ D21'deki tabloya ek olarak:
 
 ## 11. Gözlemlenebilirlik
 
-- İz: istek → AI çağrısı; başlatma → River işi → hazırlama → batch → provider. River işi iz bilgisini taşır.
-- Metrikler: kanal ve nedene göre gönderim, retry, 429, belirsiz sonuç, kurtarılan iş, yeniden başlatılan zincir, bekleyen satır, en eski bekleyen River işinin yaşı, provider süresi, AI çağrısı, token ve maliyet.
+- İz: istek → River işi → AI çağrısı; başlatma → River işi → hazırlama → batch → provider. River işi iz bilgisini taşır.
+- Metrikler: kanal ve nedene göre gönderim, retry, 429, belirsiz sonuç, kurtarılan iş, yeniden başlatılan zincir, bekleyen satır, en eski bekleyen River işinin yaşı, provider süresi, AI çağrısı, token ve maliyet, çökme sonrası yeniden çağrılan veya kayıtlı yanıttan kurtarılan üretim, Redis hatası.
 - Loglara prompt, telefon ve email yazılmaz.
 
 ## 12. Testler

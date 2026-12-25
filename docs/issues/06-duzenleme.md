@@ -26,5 +26,5 @@ Pazarlamacı metni elle değiştirir veya kitle, SMS ve email kartlarına ayrı 
 - [ ] Üretim sürerken gelen istek, key aynı da olsa farklı da olsa 409 alır ve AI çağrısı yapmaz
 - [ ] Üretim bittikten sonra aynı key kayıtlı sonucu döner, yeni key aynı talimatla bile yeniden üretir
 - [ ] Üretim sürerken elle düzenleme ve kanal değişikliği 409 alır
-- [ ] `api` üretim ortasında öldürülünce kilit süresi dolunca açılır; geç gelen sonuç yazılmaz
+- [ ] River işi kalmamış üretimin kilidi en geç 2 dakikada açılır; geç gelen sonuç yazılmaz
 - [ ] Eski `version` ile gelen değişiklik 409 alır ve ekran güncel hali gösterir

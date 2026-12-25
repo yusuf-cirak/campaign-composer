@@ -100,9 +100,12 @@ Terimler [GLOSSARY.md](GLOSSARY.md) dosyasındadır.
 |---|---|---|
 | Aynı key | Üretim sürüyor | Reddedilir, yeni çağrı yok |
 | Aynı key | Üretim bitti | Kayıtlı sonuç döner, yeni çağrı yok |
+| Tekrar dene | Üretim başarısız | Aynı satır yeniden kuyruğa girer |
 | Yeni key | Üretim sürüyor | Reddedilir |
 | Yeni key | Üretim bitti | Niyet yenidir, kabul edilir |
 | Herhangi biri | Kampanya başlatıldı | Reddedilir; kampanya bir daha değişmez ve gönderilmez |
+
+Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte yapılır, sonra tek transaction'da `version` koşullu `UPDATE` ve River işi yazılır. Hiç satır değişmezse iş eklenmez.
 
 Üretim sürerken elle düzenleme, kanal değiştirme ve başlatma da reddedilir. Butonun kapanması yalnızca görsel kolaylıktır.
 
@@ -149,13 +152,13 @@ Terimler [GLOSSARY.md](GLOSSARY.md) dosyasındadır.
 **Neden:** Bir kanaldaki sorun diğerini durdurmamalıdır. İki kanalı da sunan provider'larda bile limitler ve hatalar farklıdır.
 
 ### D15. Arka plan işleri River ile Postgres'te çalışır
-**Karar:** Kampanya durumu ve "alıcıları hazırla" işi aynı transaction'da yazılır. İşleri [River](https://github.com/riverqueue/river) yürütür. Hangfire gibi, uygulamanın kendi veritabanını kullanan açık kaynaklı bir Go kütüphanesidir. Şu işler River'dadır: alıcı hazırlama, gönderim zinciri (D19), modüller arası durum olayları, temizlik ve izin değiştirici.
+**Karar:** Kampanya durumu ve "alıcıları hazırla" işi aynı transaction'da yazılır. İşleri [River](https://github.com/riverqueue/river) yürütür. Hangfire gibi, uygulamanın kendi veritabanını kullanan açık kaynaklı bir Go kütüphanesidir. Şu işler River'dadır: AI üretimi (D27), alıcı hazırlama, gönderim zinciri (D19), modüller arası durum olayları, temizlik ve izin değiştirici.
 
 **Neden:** İş ile durum [birlikte kaydedilir veya birlikte iptal olur](https://riverqueue.com/docs/transactional-enqueueing). Başlatılan kampanya kaybolmaz. Kendi kuyruğumuzu, outbox tablomuzu ve zamanlayıcımızı yazmayız.
 
 **Kurallar:**
 - River bir işi [birden çok kez çalıştırabilir](https://riverqueue.com/docs/reliable-workers). Bütün işler tekrar çalışmaya dayanıklı yazılır.
-- River yarıda kalan **işi** tekrar başlatır. Hangi **mesajın** tekrar gönderileceğine D21 ve D22'ye göre bizim kodumuz karar verir. AI çağrıları River'da çalışmaz, çünkü otomatik tekrar para yakar.
+- River yarıda kalan **işi** tekrar başlatır. Hangi **mesajın** tekrar gönderileceğine D21 ve D22'ye göre bizim kodumuz karar verir. AI'ın yeniden çağrılıp çağrılmayacağına da bizim kodumuz karar verir (D27).
 - River çöken bir işi varsayılan olarak [1 saat sonra](https://riverqueue.com/docs/maintenance-services) kurtarır. Bizde gönderim işinin zaman aşımı 30 saniye, kurtarma süresi 60 saniyedir. Alıcı hazırlama işinin zaman aşımı 5 dakikadır.
 
 **Bilinen sınır:** River henüz 1.0 değildir (v0.51.3, 18 Aralık 2026). Sürüm sabitlenir. Karar dokümana dayanır, deneme yapılmadı.
@@ -211,7 +214,7 @@ Terimler [GLOSSARY.md](GLOSSARY.md) dosyasındadır.
 
 **Neden:** Worker sayısını artırmak limiti değiştirmemelidir. Limit, alma (claim) anında değil gönderme anında uygulanır, çünkü provider gönderme hızını ölçer. 1 milyon kişilik kampanya kanalı yaklaşık 3 saat doldurur; küçük kampanya bunu beklememelidir.
 
-Limit küçük bir interface'in arkasındadır; trafik çok artarsa yalnızca bu parça Redis'e taşınır.
+Limit küçük bir interface'in arkasındadır; trafik çok artarsa yalnızca bu parça değiştirilir.
 
 **Bilinen sınır:** Ağ gecikmesindeki oynama provider'a varış aralığını değiştirebilir. Provider bu durumda 429 döner ve D21 uygulanır.
 
@@ -275,7 +278,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 ## Canlı takip
 
 ### D26. Ekrana akış SSE ile yapılır
-**Karar:** AI metni ve gönderim durumu SSE ile gider. Başlatma ve talimatlar normal HTTP isteğidir. Ekran yeniden bağlanınca güncel durumu veritabanından alır. İzlenen kampanyanın sayılarını `api` saniyede bir veritabanından okur.
+**Karar:** AI metni ve gönderim durumu SSE ile gider. Başlatma ve talimatlar normal HTTP isteğidir. Ekran yeniden bağlanınca gönderim durumunu veritabanından, süren AI metnini Redis'ten kaldığı yerden alır. İzlenen kampanyanın sayılarını `api` saniyede bir veritabanından okur.
 
 **Neden:** Akış yalnızca sunucudan ekranadır. SSE, Fiber v3 içinde yerleşiktir ve tarayıcı kopunca kendisi yeniden bağlanır.
 
@@ -283,10 +286,20 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Elenen seçenekler:** [ADR 0011](docs/adr/0011-canli-ekran-sse.md)
 
-### D27. AI üretimi tarayıcı bağlantısına bağlı değildir
-**Karar:** Sekme kapansa bile üretim tamamlanır ve kaydedilir.
+### D27. AI üretimi River işidir, canlı metin Redis'ten akar
+**Karar:** AI'ı `worker` çağırır. Üretim satırı, kampanya kilidi ve River işi aynı transaction'da yazılır. `worker` gelen metni bir Redis Stream'ine, tamamlanan ham yanıtı doğrulamadan önce Postgres'e yazar. `api` yalnızca Redis'ten okuyup ekrana iletir.
 
-**Neden:** Aynı metin için ikinci kez para harcanmaz.
+**Neden:** Sekme kapansa veya `api` çökse de üretim sürer; pazarlamacı döndüğünde sonucu hazır bulur. Parası ödenmiş yanıt kaybolmaz.
+
+**Çökmeden sonra sıra:** Postgres'te ham yanıt varsa oradan, yoksa Redis'te tamamlanmış yanıt varsa oradan devam edilir. İkisi de yoksa AI otomatik olarak en fazla bir kez daha çağrılır.
+
+**Tekrar dene:** Başarısız üretimi aynı satırla yeniden kuyruğa koyar. Yanıt kayıtlıysa ve sorun yanıtta değilse AI çağrılmaz.
+
+**Redis kapalıysa:** Üretim durmaz. Canlı metin görünmez, sonuç bitince Postgres'ten gelir.
+
+**Bilinen sınır:** `worker`, AI yazarken çökerse yarım yanıt kullanılamaz ve ikinci çağrının parası ödenir. Claude'un kopan akışına [yeniden bağlanma yolu bulunamadı](https://platform.claude.com/docs/en/build-with-claude/streaming).
+
+**Elenen seçenekler:** [ADR 0015](docs/adr/0015-ai-uretimi-river-redis.md)
 
 ## Test
 
@@ -295,7 +308,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Neden:** Testler ücretsiz ve tekrarlanabilir olmalıdır. Aynı kitle farklı JSON'larla yazılabildiği için metin karşılaştırması yanlış hata verirdi.
 
-**Test ortamı:** `make test` gerçek Postgres'i geçici container'da açar. Testler bitince container, ağ ve volume'lar silinir; test süreci çökse bile temizlik ayrı bir yardımcı container (Ryuk) tarafından yapılır.
+**Test ortamı:** `make test` gerçek Postgres ve Redis'i geçici container'da açar. Testler bitince container, ağ ve volume'lar silinir; test süreci çökse bile temizlik ayrı bir yardımcı container (Ryuk) tarafından yapılır.
 
 **Kanıtlanacak durumlar:**
 - Worker gönderim ortasında ölünce kimse kaybolmaz; mock'un tekilleştirmesi açıkken kimse iki mesaj almaz.
@@ -303,15 +316,16 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 - `Retry-After` iki formatta da uygulanır.
 - İzni gönderimden önce kapanan kişiye mesaj gitmez.
 - Hazırlama işi iki kez çalışınca kampanya iki kez başlamaz.
+- `api` veya `worker` AI üretimi sırasında ölünce sonuç kaybolmaz; AI en fazla iki kez çağrılır.
 
 **Neden gerçek servisler:** Bu hataların çoğu sahte veritabanında görünmez.
 
 ## Platform
 
 ### D31. Servisler
-**Karar:** `web`, `api`, `worker`, `mock-provider`, `postgres`, `otel-lgtm`. `api` ve `worker` aynı Go kodundan iki ayrı süreçtir.
+**Karar:** `web`, `api`, `worker`, `mock-provider`, `postgres`, `redis`, `otel-lgtm`. `api` ve `worker` aynı Go kodundan iki ayrı süreçtir.
 
-**Neden:** AI trafiği gönderimi yavaşlatmaz ve worker sayısı ayrı artırılabilir.
+**Neden:** Uzun süren işler HTTP isteklerini etkilemez ve worker sayısı ayrı artırılabilir. AI üretimi ile gönderim ayrı River kuyruklarındadır, biri diğerini bekletmez.
 
 ### D38. Kod modular monolith olarak düzenlenir
 **Karar:** Dört modül vardır: `audience`, `composer`, `campaign`, `delivery`. Her modülün kendi Postgres şeması ve migration'ları vardır. Modüller birbirini yalnızca `contracts` paketinden ve River işi olarak taşınan olaylardan tanır. Gizli kod Go'nun `internal/` kuralıyla, import yönü ayrıca testle korunur.
@@ -337,9 +351,9 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 **Elenen seçenekler:** [ADR 0013](docs/adr/0013-ek-container-eklenmez.md)
 
 ### D34. Health check'ler
-**Karar:** `/livez` yalnızca sürecin ayakta olduğunu söyler. `/readyz` Postgres'i şart koşar. Claude kontrol edilmez.
+**Karar:** `/livez` yalnızca sürecin ayakta olduğunu söyler. `/readyz` Postgres'i şart koşar. Redis ve Claude kontrol edilmez.
 
-**Neden:** `/livez` veritabanına baksaydı bir DB kesintisi bütün servisleri yeniden başlatırdı. Claude kesintisi, süren kampanyaların izlenmesini engellememelidir.
+**Neden:** `/livez` veritabanına baksaydı bir DB kesintisi bütün servisleri yeniden başlatırdı. Claude veya Redis kesintisi, süren kampanyaların gönderimini ve izlenmesini engellememelidir.
 
 ## Kapsam dışı
 
