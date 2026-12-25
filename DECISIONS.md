@@ -152,7 +152,7 @@ Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte
 **Neden:** Bir kanaldaki sorun diğerini durdurmamalıdır. İki kanalı da sunan provider'larda bile limitler ve hatalar farklıdır.
 
 ### D15. Arka plan işleri River ile Postgres'te çalışır
-**Karar:** Kampanya durumu ve "alıcıları hazırla" işi aynı transaction'da yazılır. İşleri [River](https://github.com/riverqueue/river) yürütür. Hangfire gibi, uygulamanın kendi veritabanını kullanan açık kaynaklı bir Go kütüphanesidir. Şu işler River'dadır: AI üretimi (D27), alıcı hazırlama, gönderim zinciri (D19), modüller arası durum olayları, temizlik ve izin değiştirici.
+**Karar:** Kampanya durumu ve "alıcıları hazırla" işi aynı transaction'da yazılır. İşleri [River](https://github.com/riverqueue/river) yürütür. Hangfire gibi, uygulamanın kendi veritabanını kullanan açık kaynaklı bir Go kütüphanesidir. Şu işler River'dadır: AI üretimi (D27), alıcı hazırlama, gönderim zinciri (D19), durum olayları, temizlik ve izin değiştirici.
 
 **Neden:** İş ile durum [birlikte kaydedilir veya birlikte iptal olur](https://riverqueue.com/docs/transactional-enqueueing). Başlatılan kampanya kaybolmaz. Kendi kuyruğumuzu, outbox tablomuzu ve zamanlayıcımızı yazmayız.
 
