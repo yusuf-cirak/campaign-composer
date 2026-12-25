@@ -19,7 +19,7 @@ Provider hata verdiğinde yalnızca işe yarayacak tekrarlar yapılır. 429'da k
 
 ## Kabul kriterleri
 
-- [ ] `Retry-After` iki formatta da uygulanır; süre dolmadan o kanala hiçbir worker istek göndermez
+- [ ] `Retry-After` iki formatta da uygulanır; süre dolmadan o kanala hiçbir kampanyadan istek gitmez
 - [ ] Eksik, bozuk veya geçmiş tarihli `Retry-After` varsayılan beklemeye düşer
 - [ ] 429 deneme hakkını azaltmaz
 - [ ] Kısmen başarılı batch'te yalnızca hatalı kişiler tekrar denenir

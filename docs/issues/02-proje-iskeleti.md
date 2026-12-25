@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §2, §8, §12; D31, D32, D34, D37, D38
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §2, §8, §12; D15, D31, D32, D34, D37, D38
 
 ## Ne yapılacak
 
@@ -23,7 +23,7 @@ Yok, hemen başlanabilir.
 - [ ] Temiz kopyada tek komutla bütün servisler sağlıklı duruma gelir
 - [ ] `api` ve iki `worker` aynı anda açılınca migration bir kez çalışır
 - [ ] `/livez` DB kapalıyken 200, `/readyz` DB kapalıyken 503 döner
-- [ ] NATS kapalıyken `/readyz` 200 döner ve NATS'ın koptuğunu bildirir
+- [ ] River kendi şemasında kurulur; örnek bir iş, transaction geri alınınca çalışmaz, kaydedilince çalışır
 - [ ] `AI_API_KEY` yokken sayfada test modu, varken canlı mod rozeti görünür; key hiçbir yanıtta yer almaz
 - [ ] Bilerek eklenen yasak import ve başka şemaya giden SQL sınır testini düşürür
 - [ ] `make test` sonrasında, testler yarıda kesilse bile, testin açtığı container, ağ ve volume kalmaz

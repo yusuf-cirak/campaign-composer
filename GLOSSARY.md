@@ -68,8 +68,8 @@ Kitledeki her müşteri için gönderim oluşturulması.
 **Batch** (`batch`):
 Provider'a tek istekte giden, aynı kanala ait en fazla 100 gönderim.
 
-**Sahiplenme** (`claim`):
-Bir worker'ın gönderimleri belirli bir süre için kendine ayırması.
+**Gönderim zinciri** (`send chain`):
+Bir kanalda art arda çalışan ve her biri bir batch gönderen işler. Her kanalda tek zincir vardır.
 
 **Sıra** (`slot`):
 Bir kanalda bir batch'in gönderilebileceği an.

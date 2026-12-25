@@ -150,15 +150,51 @@ Olay başına tek özellik olduğunda key-value tablosu daha küçüktür (74 MB
 
 **Neden:** Bir kanaldaki sorun diğerini durdurmamalıdır. İki kanalı da sunan provider'larda bile limitler ve hatalar farklıdır.
 
-### D15. Kampanya outbox üzerinden başlatılır
-**Karar:** Kampanya durumu ve outbox kaydı aynı transaction'da yazılır, sonra NATS'a yollanır.
+### D15. Arka plan işleri River ile Postgres'te çalışır
+**Karar:** Kampanya durumu ve "alıcıları hazırla" işi aynı transaction'da yazılır. İşleri [River](https://github.com/riverqueue/river) yürütür. Hangfire gibi, uygulamanın kendi veritabanını kullanan açık kaynaklı bir Go kütüphanesidir. Şu işler River'dadır: alıcı hazırlama, gönderim zinciri (D19), modüller arası durum olayları, temizlik ve izin değiştirici.
 
-**Neden:** NATS aşırı yük altında veya kapalı olabilir. Başlatılan işin kaybolmaması gerekir.
+**Neden:** İş ile durum [birlikte kaydedilir veya birlikte iptal olur](https://riverqueue.com/docs/transactional-enqueueing). Başlatılan kampanya kaybolmaz. Kendi kuyruğumuzu, outbox tablomuzu ve zamanlayıcımızı yazmayız.
 
-### D16. NATS iş başlatır, kişi bazlı sıra `deliveries` tablosudur
-**Karar:** NATS "kampanya başladı" işini ve canlı durum olaylarını taşır. Kişiler NATS'a yazılmaz.
+**Kurallar:**
+- River bir işi [birden çok kez çalıştırabilir](https://riverqueue.com/docs/reliable-workers). Bütün işler tekrar çalışmaya dayanıklı yazılır.
+- River yarıda kalan **işi** tekrar başlatır. Hangi **mesajın** tekrar gönderileceğine D21 ve D22'ye göre bizim kodumuz karar verir. AI çağrıları River'da çalışmaz, çünkü otomatik tekrar para yakar.
+- River çöken bir işi varsayılan olarak [1 saat sonra](https://riverqueue.com/docs/maintenance-services) kurtarır. Bizde gönderim işinin zaman aşımı 30 saniye, kurtarma süresi 60 saniyedir. Alıcı hazırlama işinin zaman aşımı 5 dakikadır.
 
-**Neden:** Aynı bilginin iki kaynağı olursa ayrışabilirler.
+**Elenen seçenekler:**
+- Kendi outbox'ımız: River'ın hazır verdiğini yeniden yazmak olurdu.
+- asynq: Redis ister ve iş, kampanya durumuyla aynı transaction'da yazılamaz.
+
+**Bilinen sınır:** River henüz 1.0 değildir (v0.51.3, 18 Aralık 2026). Sürüm sabitlenir. Karar dokümana dayanır, deneme yapılmadı.
+
+### D16. Kişi kaydı `deliveries` tablosudur, NATS kullanılmaz
+**Karar:** Her kişi ve kanal için `deliveries` tablosunda bir satır vardır. Bu tablo kime ne olduğunun kaydıdır; işi worker'lara River dağıtır. NATS projeden çıkarıldı.
+
+**NATS neden çıkarıldı:**
+- Yalnızca üç haber taşıyordu: kampanya başladı, durum değişti, sayılar değişti. Kişiler zaten `deliveries` tablosundaydı.
+- Postgres'e yazıp sonra NATS'a yollamak arada çökmeye açıktır. Bunu önlemek için outbox yine gerekirdi.
+- Olayları tek bir uygulama dinliyor. Bir servis, iletici kodu ve "NATS kapalı" senaryosu karşılığında kazanç yoktu.
+
+**Neden her kişi ayrı bir River işi değil:** 5.000 mesaj 5.000 iş yerine yaklaşık 50 iş olur. Limit 100 mesajda bir sorguyla korunur ve provider'ın toplu gönderimi kullanılır.
+
+**Elenen seçenekler:**
+- NATS'ta kanal başına kuyruk: tekrar teslim ve gecikmeli deneme hazır gelirdi. Ama mesaj sayısına göre hız limiti bulunamadı (D20), izin ve tekillik için Postgres'e yine gidilirdi ve iki kuyruğu eşit tutmak ek iş olurdu.
+- `deliveries` tablosunu kaldırıp kişi kaydını River işinde tutmak: mümkündür, çünkü biten işlerin [saklama süresi ayarlanabilir](https://riverqueue.com/docs/maintenance-services). Ama her kişi yine ayrı iş olur ve toplu gönderim ile eşit pay kaybedilir.
+- Kendi kuyruğumuzu `deliveries` üzerinde yazmak: sahiplenme, süre takibi ve çökeni kurtarma kodunu biz yazardık. Bunları River hazır verir.
+
+**Yeniden değerlendirilir:** Olayları başka bağımsız servisler de dinlemeye başlarsa veya hacim Postgres'i zorlarsa.
+
+### D39. Temporal kullanılmaz
+**Karar:** Gönderim akışı Temporal ile değil, River ve `deliveries` tablosuyla yürür.
+
+**Neden:** Akışta az adım vardır. Temporal çökme sonrası devamı ve adım geçmişini hazır verir, ama işin zor kısımları yine bizde kalır:
+- [Hız limiti](https://docs.temporal.io/develop/worker-tuning-reference) mesajı değil, başlatılan görevi sayar.
+- Worker gönderip bildirmeden çökerse [görev tekrar çalışır](https://docs.temporal.io/activity-definition). `message_id` ve sorgu yine gerekir.
+- Tamamlanan adımın sonucu saklanır. İzin kontrolü ayrı adım olursa, gönderme tekrarlanırken eski "evet" geçerli kalır ve izinsiz mesaj gider. Kontrol ile gönderme aynı adımda olmalıdır; River'da da aynısı yapılır.
+- İşi kampanya durumuyla aynı transaction'da başlatma, izin kontrolü, tekillik ve sayaçlar yine bizde kalır.
+
+**Bedeli olurdu:** Ek sunucu ve veritabanları, [workflow başına 51.200 olay sınırı](https://docs.temporal.io/self-hosted-guide/defaults), workflow kodunda sürümleme ve ikinci bir retry katmanı.
+
+**Yeniden değerlendirilir:** Zamanlanmış gönderim, durdurup sürdürme veya çok adımlı müşteri akışları kapsama girerse. Karar dokümana dayanır, deneme yapılmadı.
 
 ### D17. Kişi bazlı kayıt tutulur, ekran sayaçlardan beslenir
 **Karar:** `deliveries` kişi durumunu, `campaign_stats` kanal, sonuç ve neden bazında sayıları tutar. İkisi aynı transaction'da güncellenir. `deliveries` satırları kampanya bittikten 7 gün sonra silinir.
@@ -168,25 +204,57 @@ Olay başına tek özellik olduğunda key-value tablosu daha küçüktür (74 MB
 **Elenen seçenekler:**
 - Yalnızca batch aralıkları ve sayaçlar: yarım kalan batch'te çift gönderime yol açar.
 - Cache'te günlük: sayaçla aynı transaction'da yazılamaz ve silinirse bilgi kaybolur. Bu yüzden Redis yoktur.
+- Ekran bildirimini River işiyle yollamak: işi `worker` çalıştırır, tarayıcının açık bağlantısı ise `api` sürecindedir. Sayaçları `api` okur (D26).
 
 ### D18. Kişileri hazırlama işi tekrar çalışabilir
 **Karar:** Kurala uyanlar `deliveries` tablosuna yazılır, var olanlar atlanır, bitince `expanded_at` yazılır.
 
 **Neden:** "Bu kampanyanın bir kaydı varsa iş yapılmıştır" kontrolü, yazma yarıda kesilirse kalan kişileri sessizce kaybeder.
 
-### D19. Worker'lar kayıtları süreli olarak alır ve batch gönderir
-**Karar:** Worker en fazla 100 kaydı kendi ID'si ve bitiş süresiyle alır. Provider çağrısından hemen önce kayıtları `sending` yapar. Sonucu yalnızca kayıt hâlâ kendisindeyse yazar. DB yazımı başarısızsa 5 kez artan beklemeyle dener.
+### D19. Kanal başına tek gönderim zinciri vardır
+**Karar:** Her kanalda aynı anda tek bir River işi çalışır. İş 100 kişi alır, sırasını bekler, izinleri kontrol eder, tek istekle gönderir. Sonuçları, kampanya sayaçlarını ve sonraki işi aynı transaction'da yazar. Böylece kanalın gönderim sonuçlarını aynı anda tek bir iş yazar (single writer). 100 kişi, bekleyeni olan kampanyalardan eşit pay alınarak seçilir.
 
-**Neden:** Süre, çöken worker'ın işini başkasının devralmasını sağlar. `sending`, "hiç gönderilmedi" ile "belki gönderildi" durumlarını ayırır.
+**Neden:**
+- Worker'lar aynı satır için yarışmaz, kendi sahiplenme kodumuz gerekmez.
+- Bir milyon kişilik kampanya, 50 kişilik kampanyayı saatlerce bekletmez.
+- Farklı kampanyaların kişileri aynı istekte gider, sıra boşa harcanmaz.
+- Sonuç ile sayaç ayrışamaz.
+- Veritabanına batch başına iki toplu yazma yapılır: göndermeden önce `sending`, gönderdikten sonra sonuç.
+
+**Elenen seçenekler:**
+- Kampanya başına zincir: 10 kişilik 10 kampanya 10 sıra harcar.
+- Hiç kapanmayan döngü: zaman aşımına takılır ve worker'ın düzgün kapanmasını zorlaştırır.
+- Sayaçları ayrı River işiyle artırmak: iş iki kez çalışırsa sayaç iki kez artar.
+- Sırayı kampanyaya göre değil geliş zamanına göre vermek: bir milyon kişilik kampanya kanalı yaklaşık 3 saat tutar.
+- Birkaç batch'in sonucunu bellekte biriktirip yazmak: 10 batch biriktirip çökülürse 100 yerine 1.000 kişi "belki gitti" durumuna düşer. Azalttığı yük zaten küçüktür. `sending` yazımı da ertelenemez, yoksa çökmeden sonra mesajın gitmiş olabileceği bilinemez.
+
+**Ölçüm:** Postgres 17, 1 milyon satır, tek bağlantı, 10-15 saniyelik tek çalıştırma, başka yük yok. Süreye `sending`, sonuç ve sayaç yazımı dahildir; eşit paylı seçim ve izin sorgusu dahil değildir.
+
+| Yazma | Süre | Kapasite |
+|---|---|---|
+| 100 kişi birlikte | 100 mesaj için 6,9 ms | yaklaşık 14.500 mesaj/sn |
+| Tek tek | 1 mesaj için 5,4 ms | yaklaşık 186 mesaj/sn |
+
+Limit nedeniyle kanal başına saniyede yaklaşık bir batch yazılır. İki kanal birlikte saniyede yaklaşık 14 ms yazma eder.
+
+**Zincir koparsa:** 5 saniyede bir çalışan periyodik iş, bekleyen kişi varsa zinciri yeniden başlatır.
+
+**Bilinen sınırlar:**
+- Aynı kanalda paralel gönderim yoktur. Provider yaklaşık 1 saniyeden yavaşsa hız düşer; 3 saniyede yaklaşık 33 mesaj/sn (hesap).
+- Worker çökerse o kanal, iş kurtarılana kadar yaklaşık 1 dakika durur.
 
 ### D20. Kanal başına saniyede en fazla 100 mesaj, worker sayısından bağımsızdır
-**Karar:** Bütün worker'lar her kanal için veritabanındaki tek satırdan sıra alır. Sıralar 1,05 saniye aralıklıdır ve bir sırada en fazla 100 mesaj gider. Sırasına 50 ms'den fazla geç kalan worker göndermez, yeni sıra alır. Aktif kampanyalar sırayla işlenir.
+**Karar:** Bütün worker'lar her kanal için veritabanındaki tek satırdan sıra alır. Sıralar 1,05 saniye aralıklıdır ve bir sırada en fazla 100 mesaj gider. Sırasına 50 ms'den fazla geç kalan worker göndermez, yeni sıra alır. Aktif kampanyalar 100 kişilik payı eşit bölüşür.
 
 **Neden:** Worker sayısını artırmak limiti değiştirmemelidir. Limit, alma (claim) anında değil gönderme anında uygulanır, çünkü provider gönderme hızını ölçer. 1 milyon kişilik kampanya kanalı yaklaşık 3 saat doldurur; küçük kampanya bunu beklememelidir.
 
 **Elenen seçenekler:**
 - Limiti Redis'te tutmak: aynı algoritma gerekir. Kanal başına saniyede yaklaşık 1 sorgu olduğu için Redis'in hızı fayda sağlamaz. Ek bir servis ve hata noktasıdır; kalıcı kayıt açılmazsa yeniden başlayınca sıra bilgisi silinir.
 - Claim anında saymak: worker aldığı mesajları geç gönderirse iki batch aynı saniyeye denk gelir.
+- Her işin kendi zamanlayıcısını bellekte tutması: iki iş aynı kanala gönderirse saniyede 200 mesaj çıkar.
+- NATS'ın ayarları: [`RateLimit`](https://pkg.go.dev/github.com/nats-io/nats.go/jetstream) saniyedeki biti, [`MaxAckPending`](https://docs.nats.io/learn/jetstream/worker-pool) aynı anda işlenen mesajı sınırlar. İkisi de saniyedeki mesaj sayısı değildir.
+- River'ın ayarları: `MaxWorkers` aynı anda çalışan işi sınırlar. Dokümanında saniyelik limit bulunamadı.
+- Temporal'ın kuyruk limiti: işin worker'a verildiği anı sınırlar, mesajın gönderildiği anı değil (D39).
 
 Limit küçük bir interface'in arkasındadır; trafik çok artarsa yalnızca bu parça Redis'e taşınır.
 
@@ -204,7 +272,7 @@ Limit küçük bir interface'in arkasındadır; trafik çok artarsa yalnızca bu
 | Durum | Davranış | Neden |
 |---|---|---|
 | Bağlantı kurulamadı, 503, geçici alıcı hatası | Artan bekleme ve jitter ile en fazla 5 deneme | Mesajın gitmediği biliniyor, sorun geçici |
-| 429 | Kanala `paused_until` yazılır, kayıtlar bırakılır, deneme hakkı yanmaz | Sorun kişide değil kanalda; worker uyursa süresi dolar |
+| 429 | Kanala `paused_until` yazılır, sonraki iş o ana açılır, deneme hakkı yanmaz | Sorun kişide değil kanalda; beklerken worker meşgul edilmez |
 | Belirsiz: timeout, 504, çökme | D22 | Gidip gitmediği bilinmiyor |
 | Geçersiz numara, hard bounce | Tekrar yok, `failed` | Tekrar sonucu değiştirmez |
 | STOP, spam şikâyeti | `skipped`, o kanalın izni kapatılır | Alıcı mesaj istemiyor |
@@ -215,10 +283,20 @@ Limit küçük bir interface'in arkasındadır; trafik çok artarsa yalnızca bu
 
 `Retry-After` saniye ve HTTP tarihi formatlarında okunur.
 
+**Değerlendirilip eklenmeyenler ve sonuçları:**
+- Provider kesintisini deneme hakkı yakmadan beklemek: eklenmedi. Uzun kesintide kişiler 5 denemeyi tüketip `failed` olabilir.
+- Mesaja 24 saatlik son kullanma süresi: eklenmedi. Kanal uzun süre duraklarsa mesaj geç gidebilir.
+- Art arda gelen 400 yanıtlarında kanalı durdurmak: eklenmedi. Bozuk istek üretirsek birçok kişi `failed` olabilir.
+
 ### D22. Belirsiz sonuç önce provider'a sorulur, bulunamazsa tekrar gönderilir
-**Karar:** Her mesajın kendi `message_id` değeri vardır. Provider'a bu ID ile iki kez sorulur; bulunamazsa aynı ID ile en fazla 2 kez tekrar gönderilir. Mock provider'da sorgu ve tekilleştirme ayrı ayrı kapatılabilir, varsayılan açıktır.
+**Karar:** Sıra şöyledir: önce kendi kaydımıza bakılır, `sent` ise iş biter. `sending` kaldıysa provider'a sorulur. Ancak orada da yoksa yeniden gönderilir. Her mesajın kendi `message_id` değeri vardır. Provider'a bu ID ile iki kez sorulur; bulunamazsa aynı ID ile en fazla 2 kez tekrar gönderilir. Mock provider'da sorgu ve tekilleştirme ayrı ayrı kapatılabilir, varsayılan açıktır.
 
 **Neden:** Nadir durumda çift mesaj, hiç gitmeyen mesajdan iyidir. Sorgu, çift gönderim ihtimalini azaltır. Anahtar batch'e değil kişiye aittir, çünkü çökme sonrası batch'in üyeleri değişir.
+
+**Elenen seçenek:** Tekrar göndermemek için cache. İlk kontrolü `deliveries` zaten yapar.
+- Provider mesajı alıp worker sonucu yazamadan ölürse sonuç cache'e de yazılmamıştır. Cevabı yalnızca provider bilir.
+- Cache silinirse gitmiş mesaj "gitmedi" görünür.
+- Hız kazandırmaz, çünkü kontrol 100 mesajda bir sorgudur.
 
 **Bilinen sınır:** Sorgu ve tekilleştirme desteği olmayan provider'da çift gönderim tamamen önlenemez.
 
@@ -253,7 +331,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 ## Canlı takip
 
 ### D26. Ekrana akış SSE ile yapılır
-**Karar:** AI metni ve gönderim durumu SSE ile gider. Başlatma ve talimatlar normal HTTP isteğidir. Ekran yeniden bağlanınca güncel durumu veritabanından alır.
+**Karar:** AI metni ve gönderim durumu SSE ile gider. Başlatma ve talimatlar normal HTTP isteğidir. Ekran yeniden bağlanınca güncel durumu veritabanından alır. İzlenen kampanyanın sayılarını `api` saniyede bir veritabanından okur.
 
 **Neden:** Akış yalnızca sunucudan ekranadır. SSE, Fiber v3 içinde yerleşiktir ve tarayıcı kopunca kendisi yeniden bağlanır.
 
@@ -273,26 +351,26 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Neden:** Testler ücretsiz ve tekrarlanabilir olmalıdır. Aynı kitle farklı JSON'larla yazılabildiği için metin karşılaştırması yanlış hata verirdi.
 
-**Test ortamı:** `make test` gerçek Postgres ve NATS'ı geçici container'larda açar. Testler bitince container, ağ ve volume'lar silinir; test süreci çökse bile temizlik ayrı bir yardımcı container (Ryuk) tarafından yapılır.
+**Test ortamı:** `make test` gerçek Postgres'i geçici container'da açar. Testler bitince container, ağ ve volume'lar silinir; test süreci çökse bile temizlik ayrı bir yardımcı container (Ryuk) tarafından yapılır.
 
 **Kanıtlanacak durumlar:**
 - Worker gönderim ortasında ölünce kimse kaybolmaz; mock'un tekilleştirmesi açıkken kimse iki mesaj almaz.
 - 5 worker birlikte çalışırken kanal saniyede 100 mesajı aşmaz.
 - `Retry-After` iki formatta da uygulanır.
 - İzni gönderimden önce kapanan kişiye mesaj gitmez.
-- Outbox işi iki kez teslim edilince kampanya iki kez başlamaz.
+- Hazırlama işi iki kez çalışınca kampanya iki kez başlamaz.
 
 **Neden gerçek servisler:** Bu hataların çoğu sahte veritabanında görünmez.
 
 ## Platform
 
 ### D31. Servisler
-**Karar:** `web`, `api`, `worker`, `mock-provider`, `postgres`, `nats`, `otel-lgtm`. `api` ve `worker` aynı Go kodundan iki ayrı süreçtir.
+**Karar:** `web`, `api`, `worker`, `mock-provider`, `postgres`, `otel-lgtm`. `api` ve `worker` aynı Go kodundan iki ayrı süreçtir.
 
 **Neden:** AI trafiği gönderimi yavaşlatmaz ve worker sayısı ayrı artırılabilir.
 
 ### D38. Kod modular monolith olarak düzenlenir
-**Karar:** Dört modül vardır: `audience`, `composer`, `campaign`, `delivery`. Her modülün kendi Postgres şeması ve migration'ları vardır. Modüller birbirini yalnızca `contracts` paketinden ve outbox olaylarından tanır. Gizli kod Go'nun `internal/` kuralıyla, import yönü ayrıca testle korunur.
+**Karar:** Dört modül vardır: `audience`, `composer`, `campaign`, `delivery`. Her modülün kendi Postgres şeması ve migration'ları vardır. Modüller birbirini yalnızca `contracts` paketinden ve River işi olarak taşınan olaylardan tanır. Gizli kod Go'nun `internal/` kuralıyla, import yönü ayrıca testle korunur.
 
 **Neden:** Kod büyüdükçe parçalar bağımsız değiştirilebilmeli ve test edilebilmelidir. Sınırı derleyici korursa gözden kaçmaz. Bir modülü sonradan ayrı servise çıkarmak yeniden yazmak gerektirmez.
 
@@ -323,9 +401,9 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 **Bilinen sınır:** Üreticisi bu imajı geliştirme, demo ve test için önerir. Üretimde uygulama değişmeden başka bir OTLP hedefine yönlendirilir.
 
 ### D34. Health check'ler
-**Karar:** `/livez` yalnızca sürecin ayakta olduğunu söyler. `/readyz` Postgres'i şart koşar; NATS kopuksa bunu bildirir ama hazır kalır. Claude kontrol edilmez.
+**Karar:** `/livez` yalnızca sürecin ayakta olduğunu söyler. `/readyz` Postgres'i şart koşar. Claude kontrol edilmez.
 
-**Neden:** `/livez` veritabanına baksaydı bir DB kesintisi bütün servisleri yeniden başlatırdı. NATS kapalıyken işi outbox saklar. Claude kesintisi, süren kampanyaların izlenmesini engellememelidir.
+**Neden:** `/livez` veritabanına baksaydı bir DB kesintisi bütün servisleri yeniden başlatırdı. Claude kesintisi, süren kampanyaların izlenmesini engellememelidir.
 
 ## Kapsam dışı
 

@@ -21,9 +21,9 @@ Pazarlamacı Başlat'a basar. Kampanya sıraya girer, alıcılar hazırlanır ve
 
 - [ ] 20 eşzamanlı başlatma isteğinden tam biri başarılı olur, diğerleri 409 alır
 - [ ] Geçersiz metin, onaysız desteklenmeyen koşul veya 0 kişi varken API de başlatmayı reddeder
-- [ ] NATS kapalıyken başlatılan kampanya, NATS açılınca kendiliğinden ilerler
-- [ ] Aynı başlatma olayı iki kez gelince gönderim sayısı değişmez
-- [ ] Hazırlama yarıda öldürülüp tekrarlanınca kimse eksik veya çift olmaz
+- [ ] Hiç worker yokken başlatılan kampanya, worker açılınca kendiliğinden ilerler
+- [ ] Hazırlama işi iki kez çalışınca gönderim sayısı değişmez
+- [ ] Hazırlama yarıda öldürülünce en geç 6 dakikada yeniden başlar; kimse eksik veya çift olmaz
 - [ ] Yalnızca o kanala izni olan müşteriler için gönderim oluşur
-- [ ] Hazırlama 5 kez başarısız olursa kampanya nedeniyle birlikte `failed` olur
+- [ ] Hazırlama 5 kez başarısız olursa kampanya nedeniyle birlikte `failed` olur; son denemede worker ölse bile
 - [ ] Başlatılmış kampanya düzenlenemez

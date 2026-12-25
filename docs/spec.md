@@ -19,18 +19,18 @@ Kararların nedenleri [DECISIONS.md](../DECISIONS.md) dosyasındadır. Bu dosya 
 |---|---|
 | `web` | React arayüzü. nginx sunar ve `/api` isteklerini iletir. SSE için buffering kapalıdır |
 | `api` | HTTP API, AI çağrıları, SSE. Tek kopya çalışır |
-| `worker` | Outbox iletimi, alıcı hazırlama, gönderim, belirsiz sonuç sorgusu, izin değiştirici, temizlik. Birden çok kopya çalışabilir |
+| `worker` | River işleri (alıcı hazırlama, gönderim zinciri, durum olayları, izin değiştirici, temizlik). Birden çok kopya çalışabilir |
 | `mock-provider` | Sahte SMS ve email servisi |
-| `postgres`, `nats` | Veri ve JetStream |
+| `postgres` | Veri ve River işleri |
 | `otel-lgtm` | İz, metrik, log ve hazır dashboard |
 
-**Teknolojiler:** Go 1.27.4+, Fiber v3, pgx, goose, Bifrost; React, TypeScript, Vite, TanStack Router ve Query, shadcn.
+**Teknolojiler:** Go 1.27.4+, Fiber v3, pgx, goose, River, Bifrost; React, TypeScript, Vite, TanStack Router ve Query, shadcn.
 
 `api` ve `worker` aynı Go modülündedir. İkisi de açılırken Postgres kilidi altında migration'ı ve tablo boşsa seed'i çalıştırır.
 
 `.env` içinde `AI_API_KEY` varsa canlı mod, yoksa test modu (mock LLM) çalışır. `GET /api/meta` modu ve modeli döner, key'i asla dönmez; arayüz bunu rozet olarak gösterir. `.env` git'e girmez, `.env.example` girer.
 
-**Düzgün kapanma:** Servis kapanma sinyali alınca hazır olmadığını bildirir. `worker` yeni satır almaz, süren provider çağrılarının sonucunu yazar ve göndermediği satırları bırakır. `api` süren AI üretimlerini bitirir; 30 saniyede bitmeyenler `failed` olur. Compose bekleme süresi buna göre ayarlanır.
+**Düzgün kapanma:** Servis kapanma sinyali alınca hazır olmadığını bildirir. `worker` yeni iş almaz ve süren 100 kişilik işi bitirir; zincirin sonraki işini başka worker alır. `api` süren AI üretimlerini bitirir; 30 saniyede bitmeyenler `failed` olur. Compose bekleme süresi buna göre ayarlanır.
 
 ### Modüller
 
@@ -40,10 +40,12 @@ Klasör yapısı ve kurallar [CLAUDE.md](../CLAUDE.md) dosyasındadır.
 |---|---|---|
 | `audience` | `customers`, `customer_behaviors` | Katalog, kural doğrulama, sayma, ID listesi, son kontrol, izin kapatma |
 | `composer` | `ai_calls`, `ai_budget` | Kural üretme, içerik üretme, içerik doğrulama |
-| `campaign` | `campaigns`, `outbox` | - (`campaign.launched` olayını yayınlar) |
-| `delivery` | `jobs`, `campaign_channels`, `campaign_stats`, `deliveries`, `channel_state`, `outbox` | Sayaç okuma; `delivery.expanded`, `delivery.completed`, `delivery.failed` olayları |
+| `campaign` | `campaigns` | - (`campaign.launched` olayını yayınlar) |
+| `delivery` | `jobs`, `campaign_channels`, `campaign_stats`, `deliveries`, `channel_state` | Sayaç okuma; `delivery.expanded`, `delivery.completed`, `delivery.failed` olayları |
 
 Bağımlılık yönü: `composer` → `audience`; `campaign` → `audience`, `composer`, `delivery`; `delivery` → `audience`. `delivery`, `campaign` modülünü import etmez; başlatma olayının tipi `delivery/contracts` içindedir.
+
+River tabloları `platform` katmanına ait `river` şemasındadır. Her olay, yayınlayan modülün transaction'ında bir River işi olarak yazılır; dinleyen modül işi yürütür. Modüller River'ı doğrudan değil, `platform` içindeki küçük bir interface ile kullanır.
 
 `campaign` durumu, `delivery` olaylarıyla koşullu olarak ilerler; tekrar gelen olay durumu geri almaz.
 
@@ -55,17 +57,16 @@ Bağımlılık yönü: `composer` → `audience`; `campaign` → `audience`, `co
 | `customer_behaviors` | `event_id`, `customer_id`, `behavior_type`, `behavior_key`, `value_text`, `value_numeric`, `occurred_at`. PK: `event_id + behavior_key`. Değer kolonlarından tam olarak biri doludur |
 | `campaigns` | `id`, `owner_id`, `prompt`, `status`, `version`, `brief`, `rule`, `unsupported`, `unsupported_ack_at`, `sms_text`, `email_subject`, `email_body`, `launched_at`, `finished_at` |
 | `jobs` | `campaign_id` (PK), kural, metin ve kanalların başlatma anındaki kopyası, `launched_at`, `expanded_at`, `finished_at` |
-| `campaign_channels` | `campaign_id`, `channel`, `target_count`, `last_claimed_at` |
+| `campaign_channels` | `campaign_id`, `channel`, `target_count`, `last_served_at` |
 | `campaign_stats` | `campaign_id`, `channel`, `status`, `reason`, `count`. PK: ilk dört kolon |
-| `deliveries` | `id` (provider'a giden `message_id`), `campaign_id`, `customer_id`, `channel`, `status`, `reason`, `attempts`, `ambiguous_attempts`, `next_attempt_at`, `lease_token`, `lease_expires_at`. Unique: `campaign_id + customer_id + channel` |
+| `deliveries` | `id` (provider'a giden `message_id`), `campaign_id`, `customer_id`, `channel`, `status`, `reason`, `attempts`, `ambiguous_attempts`, `next_attempt_at`, `batch_id`. Unique: `campaign_id + customer_id + channel` |
 | `channel_state` | `channel`, `next_send_at`, `paused_until`, `pause_reason`, `consecutive_failures` |
-| `outbox` | `id`, `topic`, `payload`, `trace_context`, `created_at`, `published_at` |
 | `ai_calls` | `id`, `campaign_id`, `kind`, `request_key` (unique), `model`, `status`, token sayıları, `cost_usd` |
 | `ai_budget` | `day`, `reserved_usd`, `spent_usd` |
 
 - Her davranış olayı, özelliklerine ek olarak `behavior_key = 'event'`, `value_numeric = 1` satırı yazar. Özelliksiz koşullar bu satırı sayar.
 - `customer_behaviors` index'leri: `(behavior_type, behavior_key, value_text, occurred_at, customer_id)` ve aynı sırayla `value_numeric`. İkisi de yalnızca dolu değerleri kapsar.
-- Claim için `deliveries` üzerinde yalnızca `pending` satırları kapsayan index vardır.
+- Sıradaki kişileri seçmek için `deliveries` üzerinde yalnızca `pending` satırları kapsayan `(channel, campaign_id, next_attempt_at)` index'i vardır.
 
 ### Kampanya durumları
 
@@ -168,25 +169,32 @@ Elle düzenleme de 3. maddeden geçer. Elle değiştirilen indirim yüzdesi enge
 
 ### Başlatma
 
-Tek transaction: `UPDATE campaigns SET status = 'queued' ... WHERE id, owner_id, status = 'ready' ve version uyuyorsa`, ardından outbox kaydı. Hiç satır değişmezse 409 döner. Başlatma öncesinde içerik geçerli, desteklenmeyen koşullar onaylı ve sayı 0'dan büyük olmalıdır.
+Tek transaction: `UPDATE campaigns SET status = 'queued' ... WHERE id, owner_id, status = 'ready' ve version uyuyorsa`, ardından `campaign.launched` River işi. Hiç satır değişmezse 409 döner. Başlatma öncesinde içerik geçerli, desteklenmeyen koşullar onaylı ve sayı 0'dan büyük olmalıdır.
 
 ### Hazırlama
 
-1. Worker outbox kaydını JetStream'e yollar, onay gelince `published_at` yazar.
-2. Tüketici, olaydaki kural, metin ve kanalları `delivery.jobs` tablosuna kopyalar.
+1. River işi bir worker'a verir. Aynı kampanya için ikinci bir iş açılmaz.
+2. Worker, işteki kural, metin ve kanalları `delivery.jobs` tablosuna kopyalar.
 3. Her kanal için `audience` modülünden kurala uyan ve izni olan kişilerin ID'lerini 5.000'erlik sayfalarla alır, `ON CONFLICT DO NOTHING` ile `deliveries` tablosuna yazar.
-4. Son sayfadan sonra tek transaction'da `target_count`, `pending` sayacı, `expanded_at` ve "hazır" olayı yazılır. Sonra JetStream'e onay verilir. Gönderim ancak bundan sonra başlar.
+4. Son sayfadan sonra tek transaction'da `target_count`, `pending` sayacı, `expanded_at` `delivery.expanded` işi ve kanalın gönderim işi yazılır. Gönderim ancak bundan sonra başlar.
 5. `expanded_at` doluysa iş tekrar yapılmaz. Yarıda kalırsa baştan çalışması zararsızdır.
+6. İş zaman aşımı 5 dakika, deneme sayısı 5'tir; çöken iş en geç 6 dakikada yeniden başlar. Hakkı biten işin kampanyasını dakikada bir çalışan kontrol `failed` yapar; böylece son denemede çöken worker kampanyayı askıda bırakmaz.
 
-### Gönderim döngüsü
+### Gönderim zinciri
 
-Her worker her kanal için birden çok gönderici çalıştırır.
+Her kanalın kendi River kuyruğu ve aynı anda en fazla bir gönderim işi vardır. Bunu River'ın kanal bazlı unique işi sağlar. Bir iş şu adımları izler:
 
-1. **Claim:** `last_claimed_at` değeri en eski kampanyadan en fazla 100 satır, `FOR UPDATE SKIP LOCKED` ile alınır; yeni `lease_token` ve 60 saniyelik süre yazılır.
-2. **Sıra:** `channel_state.next_send_at` tek `UPDATE` ile 1,05 saniye ileri alınır. Kalan bekleme DB saatine göre döner, worker yerel monotonik saatle bekler; böylece makineler arası saat farkı önemsizdir.
-3. **Son kontrol:** Sıradan yaklaşık 200 ms önce yapılır. `audience` modülü 100 ID için izni ve kuralı tek sorguda kontrol eder, uygun olanların adres ve adını döner; `delivery` sonucu tek transaction'da yazar. Kanal duraklatıldıysa satırlar bırakılır. İzni kalkan veya kurala uymayan `skipped`, kalan `sending` olur.
-4. **Çağrı:** Worker sırasına 50 ms'den fazla geç kaldıysa göndermez, satırları `pending` yapar ve yeni sıra alır. Zaman aşımı 10 saniyedir ve lease bitişini aşamaz.
-5. **Yazma:** Sonuç yalnızca `lease_token` hâlâ eşleşiyorsa yazılır; sayaçlar aynı transaction'da değişen satır kadar güncellenir. DB hatasında 5 kez artan beklemeyle denenir. Yazılamazsa satır `sending` kalır.
+1. **Durum:** Kanal duraklatıldıysa sonraki işi `paused_until` anına açar ve biter.
+2. **Yarım kalanlar:** Kanalda `sending` kalmış satır varsa önceki iş yarıda kesilmiştir. Bu satırlar `unknown` olur. Zamanı gelen `unknown` satırlar provider'a sorulur.
+3. **Seçim:** Bekleyeni olan kampanyalar `campaign_stats` tablosundan bulunur. Zamanı gelmiş 100 satır bu kampanyalardan eşit pay alınarak seçilir. Payını dolduramayan kampanyanın yeri diğerlerine verilir. Kampanya sayısı 100'ü aşarsa `last_served_at` değeri en eski olanlar önce gelir.
+4. **Sıra:** `channel_state.next_send_at` tek `UPDATE` ile 1,05 saniye ileri alınır. Kalan bekleme DB saatine göre döner, worker yerel monotonik saatle bekler.
+5. **Son kontrol:** `audience` modülü 100 ID için izni ve kuralı tek sorguda kontrol eder, uygun olanların adres ve adını döner. Uymayanlar `skipped`, kalanlar yeni bir `batch_id` ile `sending` olur. Bu, göndermeden önce toplu olarak kaydedilir.
+6. **Çağrı:** Worker sırasına 50 ms'den fazla geç kaldıysa göndermez, satırları `pending` yapar ve yeni sıra alır. Zaman aşımı 10 saniyedir.
+7. **Yazma:** Tek transaction'da ve toplu `UPDATE` ile sonuçlar, kampanyaya göre gruplanmış sayaçlar, sonraki gönderim işi ve bu işin tamamlandığı yazılır. Sonuç yalnızca satır hâlâ `sending` ve `batch_id` aynıysa yazılır; sayaçlar gerçekten değişen satır kadar artar. DB hatasında 5 kez artan beklemeyle denenir.
+
+Gönderilecek kimse yoksa sonraki iş en yakın `next_attempt_at` anına açılır. Bekleyen hiç kalmadıysa zincir biter. 5 saniyede bir çalışan periyodik iş, bekleyeni olan ama işi olmayan kanalın zincirini yeniden başlatır.
+
+Gönderim işinin zaman aşımı 30 saniye, kurtarma süresi 60 saniyedir. İş hata alırsa River onu yeniden başlatır; 2. adım çift gönderimi önler.
 
 ### Hata sınıfları
 
@@ -199,22 +207,21 @@ D21'deki tabloya ek olarak:
 
 ### Belirsiz sonuç
 
-1. Timeout alan veya lease süresi `sending` iken dolan satır `unknown` olur.
+1. Timeout alan veya `sending` durumunda kalan satır `unknown` olur.
 2. En az 10 saniye sonra provider'a `message_id` ile sorulur, bulunamazsa 10 saniye sonra bir kez daha.
 3. Bulunursa provider'ın sonucu yazılır. Sorgunun kendisi hata alırsa "bulunamadı" sayılmaz, beklenip yeniden sorulur.
-4. Bulunamazsa satır `pending` olur ve izin kontrolü dahil normal döngüye girer. İki tekrardan sonra hâlâ belirsizse `failed`, neden `unknown_outcome`.
+4. Bulunamazsa satır `pending` olur ve izin kontrolü dahil zincire yeniden girer. İki tekrardan sonra hâlâ belirsizse `failed`, neden `unknown_outcome`.
 
-`pending` iken lease süresi dolan satır hiç gönderilmemiştir ve doğrudan yeniden alınabilir.
+`pending` satır hiç gönderilmemiştir ve doğrudan seçilebilir. `sent` satır bir daha seçilmez.
 
 ### Bitiş ve temizlik
 
-`expanded_at` dolu ve kesinleşmemiş satır yoksa kampanya `completed` olur. `deliveries` satırları bitişten 7 gün sonra silinir, sayaçlar kalır.
+`expanded_at` dolu ve kesinleşmemiş satır yoksa sonuçlarla aynı transaction'da `delivery.completed` işi yazılır ve kampanya `completed` olur. `deliveries` satırları bitişten 7 gün sonra silinir, sayaçlar kalır.
 
 ## 7. Canlı takip
 
-- Worker sonuç yazdıktan sonra NATS'a "kampanya X değişti" bildirimi yollar. Bildirim sayı taşımaz.
-- `api` bildirimi alınca sayıları DB'den okur ve en fazla saniyede 4 kez SSE ile yollar.
-- NATS kapalıysa `api` 2 saniyede bir DB'ye bakar.
+- `api`, ekranı açık olan her kampanyanın sayılarını `campaign_stats` tablosundan saniyede bir okur ve değiştiyse SSE ile yollar.
+- Aynı kampanyayı izleyen bütün sekmeler tek okumayı paylaşır. İzleyen yoksa okuma yapılmaz.
 - Ekran: hedef, gönderilen, bekleyen, atlanan ve başarısız sayıları; nedenler; kanalın duraklama nedeni ve bitiş anı.
 
 ## 8. HTTP API
@@ -259,12 +266,12 @@ D21'deki tabloya ek olarak:
 - 10.000 müşteri, sabit rastgelelik anahtarı, kurulum anına göre tarihler.
 - D25'teki kitleler tam sayıyla üretilir; örnek prompt'lar arayüzde tıklanabilir.
 - Pencereli kurallar için olaylar pencere sınırından en az 7 gün uzağa yerleştirilir; kitleler kurulumdan sonraki hafta boyunca değişmez.
-- İzin değiştirici varsayılan olarak 5 saniyede 10 rastgele müşterinin iznini tersine çevirir ve 2 dakika sonra eski haline döndürür. Aynı anda en fazla yaklaşık 240 müşteri değişiktir. Geri dönüş bilgisi DB'de tutulur. Ayarla kapanır. Birden çok worker'da yalnızca biri çalıştırır.
+- İzin değiştirici varsayılan olarak 5 saniyede 10 rastgele müşterinin iznini tersine çevirir ve 2 dakika sonra eski haline döndürür. Aynı anda en fazla yaklaşık 240 müşteri değişiktir. Geri dönüş bilgisi DB'de tutulur. Ayarla kapanır. River'ın periyodik işi olduğu için birden çok worker'da tek kopya çalışır.
 
 ## 11. Gözlemlenebilirlik
 
-- İz: istek → AI çağrısı; başlatma → outbox → hazırlama → batch → provider. Outbox kaydı iz bilgisini taşır.
-- Metrikler: kanal ve nedene göre gönderim, retry, 429, belirsiz sonuç, lease kaybı, bekleyen satır, outbox yaşı, provider süresi, AI çağrısı, token ve maliyet.
+- İz: istek → AI çağrısı; başlatma → River işi → hazırlama → batch → provider. River işi iz bilgisini taşır.
+- Metrikler: kanal ve nedene göre gönderim, retry, 429, belirsiz sonuç, kurtarılan iş, yeniden başlatılan zincir, bekleyen satır, en eski bekleyen River işinin yaşı, provider süresi, AI çağrısı, token ve maliyet.
 - Loglara prompt, telefon ve email yazılmaz.
 
 ## 12. Testler

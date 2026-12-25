@@ -15,14 +15,14 @@ Pazarlamacı başlattığı kampanyanın hedef, gönderilen, bekleyen, atlanan v
 
 ## Dikkat
 
-- NATS bildirimi sayı taşımaz; sayılar her zaman DB'den okunur.
+- Sayılar her zaman DB'den okunur; worker'dan `api`'ye bildirim yoktur.
 
 ## Kabul kriterleri
 
 - [ ] 3.000 SMS ve 5.000 email'lik kampanyada sayılar yenileme yapmadan ilerler
 - [ ] Ekrandaki son sayılar DB ile aynıdır
 - [ ] Sekme yenilenince veya bağlantı kopunca güncel sayılar görünür
-- [ ] NATS kapalıyken sayılar en geç 2 saniyede güncellenir
+- [ ] Sayılar en geç 2 saniyede güncellenir
 - [ ] Atlanan ve başarısız sayıları nedenlerine göre ayrılır
 - [ ] 429'da kanalın durduğu ve kalan süre görünür
-- [ ] Bir kampanyaya saniyede en fazla 4 güncelleme gider
+- [ ] Aynı kampanyayı 5 sekme izlerken DB'ye saniyede en fazla 1 sayaç sorgusu gider

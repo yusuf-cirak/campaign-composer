@@ -20,7 +20,7 @@ Uygulama açılınca Grafana'da dolu bir dashboard bulunur. Bir kampanyanın ba�
 ## Kabul kriterleri
 
 - [ ] Dashboard elle işlem yapmadan yüklenir
-- [ ] Başlatma, outbox, hazırlama, batch ve provider çağrısı tek izde görünür
+- [ ] Başlatma, River işi, hazırlama, batch ve provider çağrısı tek izde görünür
 - [ ] `/metrics` spec §11'deki bütün metrikleri verir
 - [ ] Metrik etiketlerinde kampanya veya müşteri ID'si bulunmaz
 - [ ] Loglarda ve izlerde istek metni, telefon ve email bulunmadığı testle kanıtlanır

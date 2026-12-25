@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §2 (Düzgün kapanma), §6 (Belirsiz sonuç, Bitiş ve temizlik); D19, D22
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §2 (Düzgün kapanma), §6 (Belirsiz sonuç, Bitiş ve temizlik); D15, D19, D22
 
 ## Ne yapılacak
 
@@ -18,7 +18,9 @@ Provider yanıt vermezse veya worker gönderirken ölürse sistem mesajın akıb
 
 ## Kabul kriterleri
 
-- [ ] Worker provider çağrısı sırasında öldürülünce kampanya yine tamamlanır, herkes tam bir mesaj alır
+- [ ] Worker şu anların her birinde öldürülür: seçimden sonra, `sending` yazıldıktan sonra, provider kabul ettikten sonra, sonuç yazılırken. Hepsinde kampanya tamamlanır ve herkes tam bir mesaj alır
+- [ ] Yeniden başlayan iş `sent` kişiler için provider'a hiç istek atmaz
+- [ ] Çökmeden sonra kanal en geç 2 dakikada gönderime devam eder
 - [ ] Provider kabul edip yanıt vermezse sorguyla `sent` olur ve ikinci mesaj gitmez
 - [ ] Sorgu kapalı, tekilleştirme açıkken tekrar gönderim ikinci teslimat oluşturmaz
 - [ ] İkisi de kapalıyken olası çift gönderim metrikte sayılır ve en fazla 2 tekrar yapılır

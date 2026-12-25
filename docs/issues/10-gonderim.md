@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Gönderim döngüsü, Bitiş); D14, D17, D19, D20
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Gönderim zinciri, Bitiş); D14, D15, D17, D19, D20
 
 ## Ne yapılacak
 
@@ -16,6 +16,7 @@ Hazırlanan gönderimler mock provider'a gider ve kampanya tamamlanır. Kaç wor
 ## Dikkat
 
 - Sıra alma ölçümü D20'dedir: geç kalan worker sırasını bırakmazsa limit iki katına çıkar.
+- Önce küçük bir denemeyle River doğrulanır: kanal başına tek iş, işi tamamlarken sonrakini açma, çöken işin kurtarılması ve takılan işin sonradan uyanması. Biri çalışmazsa kullanıcıya dönülür.
 - Bu ticket hatasız provider'ı kapsar; hatalar 12 ve 13'tedir.
 
 ## Kabul kriterleri
@@ -23,9 +24,12 @@ Hazırlanan gönderimler mock provider'a gider ve kampanya tamamlanır. Kaç wor
 - [ ] 5.000 email'lik kampanya tamamlanır ve provider tam 5.000 farklı mesaj alır
 - [ ] 5 worker ile herhangi bir 1 saniyede kanal başına en fazla 100 mesaj gönderilir
 - [ ] Sırasına geç kalan worker'ın göndermediği testle gösterilir
-- [ ] Aynı gönderimi iki worker sahiplenemez
-- [ ] Süresi dolmuş sahiplikle yazılan sonuç kabul edilmez
+- [ ] 3 worker açıkken bir kanalda aynı anda tek gönderim işi çalışır
+- [ ] Yerine başka iş başlamış, sonradan uyanan işin sonucu yazılmaz ve sayaç iki kez artmaz
+- [ ] Zincir tam biterken başlatılan kampanya en geç 10 saniyede gönderilmeye başlar
 - [ ] SMS duraklatıldığında email devam eder
-- [ ] Büyük kampanya sürerken başlatılan küçük kampanya onun bitmesini beklemez
+- [ ] 1 milyon satırda bir batch'in bütün veritabanı süresi ölçülür (eşit paylı seçim ve izin sorgusu dahil) ve D19'a yazılır
+- [ ] 5.000 kişilik kampanya sürerken başlatılan 50 kişilik kampanya 10 saniyede biter
+- [ ] İki büyük kampanya aynı kanalı eşit paylaşır; 100 kişilik pay boş kalmaz
 - [ ] Sayaçların toplamı her an gönderim satırı sayısına eşittir
 - [ ] İsmi boş müşteriye "Değerli Müşterimiz" yazılır; işlenmemiş değişken içeren mesaj gitmez
