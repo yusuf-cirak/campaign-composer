@@ -20,10 +20,22 @@ export function requestError(error: Error): string {
   if (answerLost(error)) return 'Sunucudan yanıt alınamadı. Tekrar deneyebilirsin, işlem iki kez yapılmaz.'
   if (error instanceof ApiError && error.status === 429)
     return 'Kısa sürede çok fazla istek gönderdin. Bir dakika sonra tekrar dene.'
+  if (error instanceof ApiError && error.code === 'generation_in_progress')
+    return 'AI başka bir sekmede yazmaya başladı. Bitince tekrar dene.'
+  if (error instanceof ApiError && error.code === 'test_mode_example_only')
+    return 'Test modunda yalnızca örnekler çalışır. Yazdığın metin duruyor; aşağıdaki örneklerden birini seçebilirsin.'
   if (error instanceof ApiError && error.status === 409)
     return 'Kampanya bu arada değişti. Güncel hali ekranda.'
   return 'İşlem yapılamadı. Sayfayı yenileyip tekrar dene.'
 }
+
+const blockReasons: Record<string, string> = {
+  landline: 'Sabit hat, SMS alamaz',
+  invalid_format: 'Geçersiz numara biçimi',
+  unknown_number: 'Numara bilinmiyor, iki kampanyada ulaşılamadı',
+  mailbox_not_found: 'Var olmayan email adresi',
+}
+export const blockReason = (code: string) => blockReasons[code] ?? 'Ulaşılamayan adres'
 
 const number = new Intl.NumberFormat('tr-TR')
 export const formatNumber = (n: number) => number.format(n)

@@ -3,7 +3,7 @@ import { createFileRoute, Link, notFound } from '@tanstack/react-router'
 import { ApiError } from '@/api/client'
 import { campaignQuery } from '@/api/queries'
 import type { Campaign } from '@/api/schema'
-import { LiveWriting } from '@/components/campaign/live-writing'
+import { Preparation } from '@/components/campaign/preparation'
 import { Stopped } from '@/components/campaign/stopped'
 import { ConnectionNotice } from '@/components/connection-notice'
 import { PageMessage } from '@/components/page-message'
@@ -62,7 +62,7 @@ function Screen({ campaign, draft }: { campaign: Campaign; draft: CampaignDraft 
   switch (campaign.status) {
     case 'generating':
     case 'ready':
-      return <LiveWriting campaign={campaign} draft={draft} />
+      return <Preparation campaign={campaign} draft={draft} />
     case 'rejected':
     case 'failed':
       return <Stopped campaign={campaign} />

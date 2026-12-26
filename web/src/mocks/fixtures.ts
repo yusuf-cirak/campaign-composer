@@ -14,7 +14,7 @@ export const PROMPT =
 
 export const smsContent: NonNullable<Sms['content']> = {
   text: "Sepetindeki ürünler seni bekliyor! Bu hafta %15 indirimle tamamla: magaza.example/sepet",
-  opt_out_text: ' Ret: RET 4607',
+  opt_out_text: ' RET yaz 1234',
   issues: [],
 }
 

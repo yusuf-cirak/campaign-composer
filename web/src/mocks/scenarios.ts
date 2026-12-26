@@ -11,15 +11,7 @@ import {
   sms,
   smsContent,
 } from './fixtures'
-
-/** One thing the pretend server does. `wait` counts from the previous step. */
-export type Step = { wait?: number } & (
-  | { do: 'state'; state: Campaign }
-  | { do: 'draft'; run: number; field: string; delta: string }
-  | { do: 'reset'; run: number }
-  /** drop: streams close once. refuse: streams close, new ones get 502. mute: nothing is sent. */
-  | { do: 'drop' | 'refuse' | 'mute' | 'recover' }
-)
+import { type Step, state, writeEmail, writeSms } from './steps'
 
 export type ActionName = 'create' | 'acknowledge-unsupported' | 'retry'
 
@@ -30,28 +22,14 @@ export type Scenario = {
   list?: () => CampaignList
   /** What each kind of request sets in motion. Requests without an entry change nothing. */
   on?: Partial<Record<ActionName, () => Step[]>>
-  /** The first request to create a campaign gets no answer, though the server did its work. */
-  losesFirstAnswer?: boolean
-  /** Answer to every request that changes the campaign. */
-  mutationError?: { status: number; code: string }
+  /** The first request of this kind gets no answer, though the server did its work. */
+  losesFirstAnswer?: 'create' | 'launch'
+  /** Another tab changes the campaign just before this tab's first change arrives. */
+  otherTab?: Partial<Campaign>
 }
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
-const state = (state: Campaign, wait = 0): Step => ({ do: 'state', state, wait })
-
-function write(run: number, field: string, text: string): Step[] {
-  const chunks = text.match(/.{1,14}/gsu) ?? []
-  return chunks.map((delta) => ({ do: 'draft', run, field, delta, wait: 90 }))
-}
-
-const writeSms = (run: number) => write(run, 'sms.text', smsContent.text)
-const writeEmail = (run: number) => [
-  ...write(run, 'email.subject', emailContent.subject),
-  ...write(run, 'email.heading', emailContent.heading),
-  ...emailContent.paragraphs.flatMap((p, i) => write(run, `email.paragraphs.${i}`, p)),
-  ...write(run, 'email.button_text', emailContent.button_text),
-]
 
 const thinking = () =>
   campaign('generating', {
@@ -162,6 +140,79 @@ export const scenarios = {
         }),
       ),
     ],
+  },
+  'kapali-adresler': {
+    label: 'Kapalı adresler',
+    group: 'Hazırlık',
+    steps: () => [
+      state(
+        ready({
+          channels: [
+            sms({
+              blocked: [
+                { reason: 'landline', count: 96 },
+                { reason: 'invalid_format', count: 21 },
+                { reason: 'unknown_number', count: 67 },
+              ],
+            }),
+            email({ blocked: [{ reason: 'mailbox_not_found', count: 128 }] }),
+          ],
+        }),
+      ),
+    ],
+  },
+  'eksik-metin': {
+    label: 'Eksik metin',
+    group: 'Hazırlık',
+    steps: () => [state(ready({ channels: [sms({ content: null }), email()] }))],
+  },
+  uyarilar: {
+    label: 'Bütün uyarılar',
+    group: 'Hazırlık',
+    steps: () => [
+      state(
+        ready({
+          audience: {
+            ...audience,
+            everyone: true,
+            description: 'İzin veren bütün müşteriler.',
+            include_blocked: true,
+            unsupported: ['Kedisi olan müşteriler'],
+            unsupported_acknowledged: true,
+          },
+          channels: [
+            sms({
+              content: {
+                ...smsContent,
+                text: smsContent.text.replace('%15', '%20'),
+                issues: [{ field: 'text', code: 'discount_changed', severity: 'warning' }],
+              },
+            }),
+            email({
+              content: {
+                ...emailContent,
+                paragraphs: [
+                  '<img src=x onerror="document.title=1"><b>Merhaba</b> {{first_name}}',
+                  ...Array.from({ length: 8 }, () => emailContent.paragraphs[0] ?? ''),
+                ],
+              },
+            }),
+          ],
+        }),
+      ),
+    ],
+  },
+  'talimat-basarisiz': {
+    label: 'Talimat başarısız',
+    group: 'Hazırlık',
+    steps: () => [
+      state(
+        ready({
+          generation: generation('sms_revision', { status: 'failed', error: 'truncated' }),
+        }),
+      ),
+    ],
+    on: { retry: () => [state(ready({ version: 4, generation: generation('sms_revision') }), 500)] },
   },
   'uzun-sms': {
     label: 'Uzun SMS',
@@ -403,13 +454,32 @@ export const scenarios = {
   'yanit-kayboldu': {
     label: 'İstek gitti, yanıt kayboldu',
     group: 'Ortak',
-    losesFirstAnswer: true,
+    losesFirstAnswer: 'create',
+    steps: () => [state(ready())],
+  },
+  'baslatma-yaniti-kayboldu': {
+    label: 'Başladı, yanıt kayboldu',
+    group: 'Ortak',
+    losesFirstAnswer: 'launch',
     steps: () => [state(ready())],
   },
   'eski-version': {
-    label: 'Eski version: 409',
+    label: 'Eski version: email değişmiş',
     group: 'Ortak',
-    mutationError: { status: 409, code: 'stale_version' },
+    otherTab: {
+      channels: [
+        sms(),
+        email({ content: { ...emailContent, subject: 'Diğer sekmede yazılan konu' } }),
+      ],
+    },
+    steps: () => [state(ready())],
+  },
+  'ayni-metin': {
+    label: 'Eski version: SMS değişmiş',
+    group: 'Ortak',
+    otherTab: {
+      channels: [sms({ content: { ...smsContent, text: 'Diğer sekmede yazılan SMS' } }), email()],
+    },
     steps: () => [state(ready())],
   },
   'baska-sekme': {

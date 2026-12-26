@@ -1,4 +1,5 @@
 import { useRef } from 'react'
+import { answerLost } from './messages'
 
 export function uuidv7(now = Date.now()): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16))
@@ -11,18 +12,21 @@ export function uuidv7(now = Date.now()): string {
 }
 
 /**
- * One Idempotency-Key per intent (spec §5). Repeating the same intent after a lost answer keeps
- * the key, so the server cannot run it twice. Call `finish` once the server has answered.
+ * Runs a request with one Idempotency-Key per intent (spec §5). Repeating the same intent after a
+ * lost answer keeps the key, so the server cannot run it twice. Any real answer ends the intent.
  */
 export function useIntentKey() {
   const current = useRef<{ intent: string; key: string } | null>(null)
-  return {
-    keyFor(intent: string) {
-      if (current.current?.intent !== intent) current.current = { intent, key: uuidv7() }
-      return current.current.key
-    },
-    finish() {
+  return async <T,>(intent: string, send: (key: string) => Promise<T>): Promise<T> => {
+    if (current.current?.intent !== intent) current.current = { intent, key: uuidv7() }
+    const { key } = current.current
+    try {
+      const answer = await send(key)
       current.current = null
-    },
+      return answer
+    } catch (error) {
+      if (error instanceof Error && !answerLost(error)) current.current = null
+      throw error
+    }
   }
 }

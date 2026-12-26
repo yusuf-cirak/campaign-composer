@@ -2,7 +2,9 @@ import { http, HttpResponse } from 'msw'
 import { sse } from 'msw/sse'
 import * as z from 'zod'
 import { campaignList, meta } from './fixtures'
-import { type ActionName, prepare, type Scenario, type Step } from './scenarios'
+import { Change, isExample, respond } from './respond'
+import { type ActionName, prepare, type Scenario } from './scenarios'
+import type { Step } from './steps'
 
 type StreamEvents = { state: string; draft: string; draft_reset: string; ping: string }
 type Message = { id?: string; event: keyof StreamEvents; data: string }
@@ -13,9 +15,10 @@ const DEMO_ID = 'demo'
 
 /** One request that moved the scenario on. Replaying the log rebuilds the server after a reload. */
 export const LoggedAction = z.object({
-  name: z.enum(['create', 'acknowledge-unsupported', 'retry']),
+  name: z.enum(['create', 'acknowledge-unsupported', 'retry', 'change', 'other-tab']),
   at: z.number(),
   created: z.object({ id: z.string(), prompt: z.string() }).optional(),
+  change: Change.optional(),
 })
 export type LoggedAction = z.infer<typeof LoggedAction>
 
@@ -38,6 +41,7 @@ export function playScenario(
   let refusing = false
   let muted = false
   let answersLost = 0
+  let otherTabWrote = false
   let created: { id: string; prompt: string; at: string } | null = null
 
   const broadcast = (message: Message) => {
@@ -117,6 +121,19 @@ export function playScenario(
       play((scenario.on?.create ?? own)(), action.at)
       return
     }
+    if (action.name === 'other-tab') {
+      // Changed without telling the open page yet, as when the request is already on its way.
+      otherTabWrote = true
+      if (current) current = { ...current, ...scenario.otherTab, version: current.version + 1 }
+      return
+    }
+    if (action.name === 'change') {
+      if (current && action.change) {
+        draft = []
+        play(respond(current, action.change), action.at)
+      }
+      return
+    }
     const steps = scenario.on?.[action.name]
     if (steps) play(steps(), action.at)
   }
@@ -136,12 +153,38 @@ export function playScenario(
   const answer = () => HttpResponse.json(JSON.parse(snapshot()))
   const exists = (id: unknown) => id === created?.id || String(id).startsWith(DEMO_ID)
 
-  const change = (name?: ActionName) => () => {
+  /** The checks every change to a campaign goes through. Returns the refusal, or null. */
+  function refusal(version?: number) {
     if (refusing) return badGateway()
-    if (scenario.mutationError) return refuse(scenario.mutationError.status, scenario.mutationError.code)
-    if (name) act({ name })
+    if (scenario.otherTab && !otherTabWrote) act({ name: 'other-tab' })
+    if (current?.status !== 'ready' && version !== undefined) return refuse(409, 'already_launched')
+    if (generating()) return refuse(409, 'generation_in_progress')
+    if (version !== undefined && version !== current?.version) return refuse(409, 'stale_version')
+    return null
+  }
+
+  const follow = (name: Exclude<ActionName, 'create'>) => () => {
+    const refused = refusal()
+    if (refused) return refused
+    act({ name })
     return answer()
   }
+
+  const Body = z.looseObject({ version: z.int() })
+  const change =
+    (read: (body: z.output<typeof Body>, params: Record<string, unknown>) => unknown) =>
+    async ({ request, params }: { request: Request; params: Record<string, unknown> }) => {
+      const { version, ...body } = Body.parse(await request.json())
+      const parsed = Change.parse(read({ version, ...body }, params))
+      if (parsed.name === 'revise' && !isExample(parsed.part, parsed.instruction))
+        return refuse(422, 'test_mode_example_only')
+      const refused = refusal(version)
+      if (refused) return refused
+      act({ name: 'change', change: parsed })
+      if (parsed.name === 'launch' && scenario.losesFirstAnswer === 'launch' && answersLost++ === 0)
+        return HttpResponse.error()
+      return answer()
+    }
 
   const handlers = [
     http.get('/api/meta', () => HttpResponse.json(meta)),
@@ -174,7 +217,7 @@ export function playScenario(
         return refuse(422, 'test_mode_example_only')
       }
       act({ name: 'create', created: { id, prompt } })
-      if (scenario.losesFirstAnswer && answersLost++ === 0) return HttpResponse.error()
+      if (scenario.losesFirstAnswer === 'create' && answersLost++ === 0) return HttpResponse.error()
       return answer()
     }),
     // Any id starting with "demo" exists, so the 404 page can be opened with any other id.
@@ -195,10 +238,24 @@ export function playScenario(
       if (known === -1) client.send({ event: 'draft_reset', data: JSON.stringify({ run }) })
       for (const entry of draft.slice(known + 1)) client.send(draftMessage(entry, true))
     }),
-    http.post('/api/campaigns/:id/acknowledge-unsupported', change('acknowledge-unsupported')),
-    http.post('/api/campaigns/:id/generations/:generationId/retry', change('retry')),
-    http.post('/api/campaigns/*', change()),
-    http.patch('/api/campaigns/*', change()),
+    http.post('/api/campaigns/:id/acknowledge-unsupported', follow('acknowledge-unsupported')),
+    http.post('/api/campaigns/:id/generations/:generationId/retry', follow('retry')),
+    http.patch(
+      '/api/campaigns/:id/content/:channel',
+      change(({ version: _, ...content }, { channel }) => ({ name: 'content', channel, content })),
+    ),
+    http.patch('/api/campaigns/:id/channels', change((body) => ({ name: 'channels', ...body }))),
+    http.patch('/api/campaigns/:id/audience', change((body) => ({ name: 'audience', ...body }))),
+    http.post(
+      '/api/campaigns/:id/audience/revise',
+      change((body) => ({ name: 'revise', part: 'audience', ...body })),
+    ),
+    http.post(
+      '/api/campaigns/:id/content/:channel/revise',
+      change((body, { channel }) => ({ name: 'revise', part: channel, ...body })),
+    ),
+    http.post('/api/campaigns/:id/content/generate', change(() => ({ name: 'generate' }))),
+    http.post('/api/campaigns/:id/launch', change(() => ({ name: 'launch' }))),
   ]
 
   return {

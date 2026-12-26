@@ -53,7 +53,7 @@ test('test mode keeps text that is not an example and explains why', async () =>
   const { screen } = await open('/', 'sorunsuz-yazim')
   await screen.getByRole('textbox').fill('Herkese merhaba de')
   await screen.getByRole('button', { name: 'Kampanyayı hazırla' }).click()
-  await expect.element(screen.getByRole('alert')).toMatchTextContent(/yalnızca örnek istekler/)
+  await expect.element(screen.getByRole('alert')).toMatchTextContent(/yalnızca örnekler/)
   await expect.element(screen.getByRole('textbox')).toHaveValue('Herkese merhaba de')
 })
 

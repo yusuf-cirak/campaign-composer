@@ -44,14 +44,24 @@ async function request<T extends z.ZodType>(
   return parse(schema, body, path)
 }
 
-export const get = <T extends z.ZodType>(schema: T, path: string, signal: AbortSignal) =>
-  request(schema, path, { signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]) })
+export const hasCode = (error: unknown, code: string) =>
+  error instanceof ApiError && error.code === code
+
+export function get<T extends z.ZodType>(schema: T, path: string, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(TIMEOUT_MS)
+  return request(schema, path, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
+}
 
 /** `key` makes a repeated request safe: the server runs it once (spec §5). */
-export const post = <T extends z.ZodType>(schema: T, path: string, body: object, key?: string) =>
-  request(schema, path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(key && { 'Idempotency-Key': key }) },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  })
+const write =
+  (method: 'POST' | 'PATCH') =>
+  <T extends z.ZodType>(schema: T, path: string, body: object, key?: string) =>
+    request(schema, path, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...(key && { 'Idempotency-Key': key }) },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    })
+
+export const post = write('POST')
+export const patch = write('PATCH')

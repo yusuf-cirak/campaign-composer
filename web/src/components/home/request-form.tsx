@@ -2,14 +2,11 @@ import { useMutation } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { useRef, useState } from 'react'
 import { createCampaign } from '@/api/actions'
-import { ApiError } from '@/api/client'
+import { hasCode } from '@/api/client'
 import type { Meta } from '@/api/schema'
 import { Button } from '@/components/ui/button'
 import { useIntentKey } from '@/lib/intent-key'
-import { answerLost, requestError } from '@/lib/messages'
-
-const hasCode = (error: Error | null, code: string) =>
-  error instanceof ApiError && error.code === code
+import { requestError } from '@/lib/messages'
 
 type Props = { examples: Meta['example_prompts']; initialPrompt: string }
 
@@ -18,23 +15,20 @@ export function RequestForm({ examples, initialPrompt }: Props) {
   const [prompt, setPrompt] = useState(initialPrompt)
   const textarea = useRef<HTMLTextAreaElement>(null)
   const sending = useRef(false)
-  const { keyFor, finish } = useIntentKey()
+  const withKey = useIntentKey()
 
   const create = useMutation({
-    async mutationFn(text: string) {
-      // The key becomes the campaign's id (spec §5).
-      const key = keyFor(text)
-      try {
-        await createCampaign(text, key)
-      } catch (error) {
-        // An earlier try with this key did reach the server: the campaign exists.
-        if (!(error instanceof Error) || !hasCode(error, 'generation_in_progress')) {
-          if (error instanceof Error && !answerLost(error)) finish()
-          throw error
+    // The key becomes the campaign's id (spec §5).
+    mutationFn: (text: string) =>
+      withKey(text, async (key) => {
+        try {
+          await createCampaign(text, key)
+        } catch (error) {
+          // An earlier try with this key did reach the server: the campaign exists.
+          if (!hasCode(error, 'generation_in_progress')) throw error
         }
-      }
-      return key
-    },
+        return key
+      }),
     onSuccess: (id) => navigate({ to: '/campaigns/$id', params: { id } }),
     onError: () => textarea.current?.focus(),
     onSettled() {
@@ -80,9 +74,7 @@ export function RequestForm({ examples, initialPrompt }: Props) {
       />
       {create.error ? (
         <p id="prompt-error" role="alert" className="mt-2 text-sm text-destructive">
-          {hasCode(create.error, 'test_mode_example_only')
-            ? 'Test modunda yalnızca örnek istekler çalışır. Yazdığın metin duruyor; aşağıdaki örneklerden birini seçebilirsin.'
-            : requestError(create.error)}
+          {requestError(create.error)}
         </p>
       ) : null}
       <div className="mt-3 flex flex-col gap-3 md:flex-row md:items-end md:justify-between md:gap-6">

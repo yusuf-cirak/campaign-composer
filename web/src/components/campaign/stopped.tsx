@@ -49,7 +49,7 @@ function RuleFailed({ campaign }: { campaign: Campaign }) {
           {requestError(retry.error)}
         </p>
       ) : null}
-      <Button disabled={retry.isPending || !generation} onClick={() => retry.mutate()}>
+      <Button disabled={retry.isPending || !generation} onClick={() => retry.run()}>
         Tekrar dene
       </Button>
     </PageMessage>

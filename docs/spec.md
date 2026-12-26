@@ -406,6 +406,7 @@ D21'deki tabloya ek olarak:
 - `failure`: `{"stage": "rule" | "expansion", "code": "…"}`. `wait`: `{"reason": "rate_limited" | "unavailable" | "auth", "until": "…"}`.
 - `delivery` başlatmadan önce, `content` metin yokken `null`'dır. `failure`, `wait` ve `pause` yalnızca geçerliyken doludur. `pause.by`: `system` veya `user`.
 - Email'in `content` alanları: `subject`, `heading`, `paragraphs`, `button_text`, `button_url`, `opt_out_text`, `issues`. `issues[].severity`: `error` başlatmayı engeller, `warning` engellemez.
+- `issues[].code`: `too_long`, `empty`, `unknown_variable`, `link_not_allowed` hatadır; `discount_changed` uyarıdır. `blocked[].reason`: `landline`, `invalid_format`, `unknown_number`, `mailbox_not_found`. Ekran bilmediği kodda genel bir açıklama gösterir.
 - Yedi sayıyı backend hazır verir; ekran gönderim durumlarını toplamaz. Neden kodlarının Türkçesi ekrandadır.
 - `unsupported`, desteklenmeyen koşulların Türkçe metinlerinin listesidir.
 - `server_time`, geri sayımı bilgisayarın yanlış saatinden korur. Tek başına değişmesi `state` olayı yollatmaz.
