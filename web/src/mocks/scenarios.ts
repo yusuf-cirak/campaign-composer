@@ -11,7 +11,7 @@ import {
   sms,
   smsContent,
 } from './fixtures'
-import { pausedByUser, send } from './sending'
+import { send } from './sending'
 import { type Step, state, writeEmail, writeSms } from './steps'
 
 export type ActionName = 'create' | 'acknowledge-unsupported' | 'retry'
@@ -30,19 +30,18 @@ export type Scenario = {
 }
 
 const MINUTE = 60_000
-const HOUR = 60 * MINUTE
 
-const thinking = () =>
+const thinking = (over = generation('rule', { status: 'running' })) =>
   campaign('generating', {
-    generation: generation('rule', { status: 'running' }),
+    generation: over,
     audience: null,
     channels: [],
   })
 
-const writing = (run = 1, over: Partial<Campaign> = {}) =>
+const writing = (run = 1, over: Partial<Campaign> = {}, restarted = false) =>
   campaign('ready', {
     version: 2,
-    generation: generation('content', { status: 'running', run }),
+    generation: generation('content', { status: 'running', run, restarted }),
     channels: [sms({ content: null }), email({ content: null })],
     ...over,
   })
@@ -59,17 +58,22 @@ const sending = (
     channels: [sms({ delivery: smsDelivery }), email({ delivery: emailDelivery })],
   })
 
-const writeBoth = (over: Partial<Campaign> = {}): Step[] => [
-  state(writing(1, over)),
-  { do: 'reset', run: 1, wait: 900 },
-  ...writeSms(1),
-  ...writeEmail(1),
-  state(ready(over), 300),
+const writeBoth = (over: Partial<Campaign> = {}, run = 1): Step[] => [
+  state(writing(run, over)),
+  { do: 'reset', run, wait: 900 },
+  ...writeSms(run),
+  ...writeEmail(run),
+  state(ready({ generation: generation('content', { run }), ...over }), 300),
 ]
 
 export const prepare = (): Step[] => {
   const [first, ...rest] = writeBoth()
-  return [state(thinking()), ...(first ? [{ ...first, wait: 1_800 }] : []), ...rest]
+  return [
+    state(thinking(generation('rule', { status: 'queued', run: 0 }))),
+    state(thinking(), 300),
+    ...(first ? [{ ...first, wait: 1_500 }] : []),
+    ...rest,
+  ]
 }
 
 const unsupported = {
@@ -168,7 +172,7 @@ export const scenarios = {
     label: 'En kötü gerçekçi veri',
     group: 'Hazırlık',
     list: () =>
-      campaignList(200).map((item, i) => ({
+      campaignList(50).map((item, i) => ({
         ...item,
         prompt: [WORST_PROMPT, 'SMS at', `👟 ${WORST_URL}`][i % 3] ?? '',
         channels: item.channels.map((c, j) => ({ ...c, target: j === 0 ? 1 : 1_250_000 })),
@@ -274,12 +278,12 @@ export const scenarios = {
     steps: () => [
       state(
         ready({
-          generation: generation('content', { status: 'failed', error: 'provider_unavailable' }),
+          generation: generation('content', { status: 'failed', run: 2, error: 'provider_unavailable' }),
           channels: [sms({ content: null }), email({ content: null })],
         }),
       ),
     ],
-    on: { retry: () => writeBoth() },
+    on: { retry: () => writeBoth({}, 3) },
   },
   'kural-hatasi': {
     label: 'Kitle üretilemedi',
@@ -318,7 +322,7 @@ export const scenarios = {
       state(writing()),
       { do: 'reset', run: 1 },
       ...writeSms(1).slice(0, 4),
-      state(writing(2), 2_500),
+      state(writing(2, {}, true), 2_500),
       { do: 'reset', run: 2 },
       ...writeSms(2),
       ...writeEmail(2),
@@ -380,69 +384,64 @@ export const scenarios = {
         sending(delivery(3_000, partial, { wait: { reason: 'auth', until: fromNow(MINUTE) } })),
       ),
   },
-  'sistem-durdurdu': {
-    label: 'Sistem durdurdu',
+  'sistem-iptal': {
+    label: 'Sistem iptal etti',
     group: 'Takip',
     steps: () =>
       goesOn(
         sending(
           delivery(
             3_000,
-            { ...partial, failed: 214 },
+            { failed: 214, skipped: 2_786 },
             {
-              status: 'paused',
+              status: 'cancelled',
+              cancel_reason: 'content_rejected',
               reasons: [
                 { status: 'failed', reason: 'content_rejected', count: 200 },
                 { status: 'failed', reason: 'landline', count: 14 },
+                { status: 'skipped', reason: 'cancelled', count: 2_786 },
               ],
-              pause: {
-                by: 'system',
-                reason: 'content_rejected',
-                affected: 200,
-                paused_at: fromNow(-2 * HOUR),
-                decide_by: fromNow(22 * HOUR),
-              },
             },
           ),
         ),
       ),
   },
-  'kullanici-durdurdu': {
-    label: 'Pazarlamacı durdurdu',
+  'kullanici-iptal': {
+    label: 'Pazarlamacı iptal etti',
     group: 'Takip',
     steps: () =>
       goesOn(
         sending(
-          delivery(3_000, partial, {
-            status: 'paused',
-            pause: {
-              by: 'user',
-              reason: 'user',
-              affected: 0,
-              paused_at: fromNow(-5 * MINUTE),
-              decide_by: fromNow(24 * HOUR - 5 * MINUTE),
+          delivery(
+            3_000,
+            { delivered: 612, awaiting: 88, skipped: 2_300 },
+            {
+              status: 'cancelled',
+              cancel_reason: 'user',
+              reasons: [{ status: 'skipped', reason: 'cancelled', count: 2_300 }],
             },
-          }),
+          ),
         ),
       ),
   },
-  'eski-durdurma': {
-    label: 'Eski durdurma: başka sekme sürdürdü',
+  'iptal-yarisi': {
+    label: 'İptal ederken kanal bitti',
     group: 'Takip',
     otherTab: {
       channels: [
-        sms({ delivery: delivery(3_000, partial) }),
+        sms({ delivery: delivery(3_000, { delivered: 3_000 }, { status: 'completed' }) }),
         email({ delivery: delivery(5_000, { delivered: 1_850, awaiting: 240 }) }),
       ],
     },
-    steps: () => [
-      state(
-        sending(delivery(3_000, partial, { status: 'paused', pause: pausedByUser(Date.now() - HOUR) })),
-      ),
-    ],
+    steps: () => [state(sending(delivery(3_000, partial)))],
+  },
+  'sifir-hedef': {
+    label: 'SMS alacak kimse kalmadı',
+    group: 'Takip',
+    steps: () => goesOn(sending(delivery(0, {}, { status: 'completed' }))),
   },
   'butun-nedenler': {
-    label: 'Bütün nedenler, iki kanal durdu',
+    label: 'Bütün nedenler, iki kanal iptal',
     group: 'Takip',
     steps: () => [
       state(
@@ -451,32 +450,34 @@ export const scenarios = {
             1_250_000,
             { delivered: 1_000_001, awaiting: 1, retry: 1, skipped: 48_006, failed: 91_237, unconfirmed: 1_040 },
             {
-              status: 'paused',
-              pause: {
-                ...pausedByUser(Date.now() - 23.99 * HOUR),
-                by: 'system',
-                reason: 'request_rejected',
-              },
+              status: 'cancelling',
+              cancel_reason: 'request_rejected',
               reasons: [
                 { status: 'skipped', reason: 'consent_revoked', count: 33_000 },
-                { status: 'skipped', reason: 'rule_mismatch', count: 15_000 },
+                { status: 'skipped', reason: 'rule_mismatch', count: 14_000 },
+                { status: 'skipped', reason: 'cancelled', count: 1_000 },
                 { status: 'skipped', reason: 'address_blocked', count: 6 },
                 { status: 'failed', reason: 'unreachable', count: 41_000 },
                 { status: 'failed', reason: 'unknown_outcome', count: 29_000 },
-                { status: 'failed', reason: 'expired', count: 21_000 },
+                { status: 'failed', reason: 'expired', count: 20_900 },
                 { status: 'failed', reason: 'recipient_rejected', count: 230 },
+                { status: 'failed', reason: 'unrecognized_error', count: 60 },
+                { status: 'failed', reason: 'unresolved_variable', count: 40 },
                 { status: 'failed', reason: '63_new_provider_code', count: 7 },
                 { status: 'unconfirmed', reason: 'no_result', count: 1_040 },
               ],
             },
           ),
           delivery(
-            1,
-            { failed: 1 },
+            2,
+            { failed: 1, skipped: 1 },
             {
-              status: 'paused',
-              pause: { ...pausedByUser(Date.now() - 25 * HOUR), by: 'system', reason: 'content_rejected', affected: 1 },
-              reasons: [{ status: 'failed', reason: 'content_rejected', count: 1 }],
+              status: 'cancelled',
+              cancel_reason: 'content_rejected',
+              reasons: [
+                { status: 'failed', reason: 'content_rejected', count: 1 },
+                { status: 'skipped', reason: 'cancelled', count: 1 },
+              ],
             },
           ),
         ),
@@ -611,9 +612,9 @@ export const scenarios = {
     steps: () => [state(ready())],
   },
   'uzun-gecmis': {
-    label: '100 kampanya',
+    label: '50 kampanya',
     group: 'Ortak',
-    list: () => campaignList(100),
+    list: () => campaignList(50),
     steps: () => [state(ready())],
   },
 } satisfies Record<string, Scenario>

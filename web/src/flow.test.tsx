@@ -8,13 +8,13 @@ import { button, card, play, showApp } from '@/test/app'
 async function tabTo(user: UserEvent, name: string) {
   for (let i = 0; i < 40; i++) {
     const el = document.activeElement
-    if (el?.matches('button, a, textarea') && (el.textContent === name || el.id === name)) return
+    if (el?.matches('button, a, textarea') && [el.textContent, el.id, el.getAttribute('aria-label')].includes(name)) return
     await user.tab()
   }
   throw new Error(`Tab never reached "${name}"`)
 }
 
-test('from request to launch and stop with the keyboard alone', async () => {
+test('from request to launch and cancel with the keyboard alone', async () => {
   play('sorunsuz-yazim')
   const { user } = showApp('/')
   const press = async (name: string) => {
@@ -51,17 +51,13 @@ test('from request to launch and stop with the keyboard alone', async () => {
   await press('Gönder')
 
   await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus())
-  await button("SMS'i durdur")
-  await press("SMS'i durdur")
+  await button('İptal et: SMS')
+  await press('İptal et: SMS')
   await dialogOnCancel()
-  await press('Durdur')
-  await screen.findByText("SMS'i durdurdun.")
+  await press('İptal et')
+  await screen.findByText('SMS gönderimini iptal ettin.')
   await dialogCloses()
-  await press('Bitir')
-  await dialogOnCancel()
-  await press('Bitir')
-  await dialogCloses()
-  await screen.findByText('Sen bitirdin')
+  await screen.findByText('Gönderim iptal edildi')
 }, 60_000)
 
 test('codes and lengths the screen did not expect are shown, not dropped', async () => {

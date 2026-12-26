@@ -1,5 +1,6 @@
 *
 !web
+!internal/contract/testdata
 web/node_modules
 web/dist
 web/.tanstack

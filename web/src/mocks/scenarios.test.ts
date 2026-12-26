@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { Campaign, CampaignList, Meta } from '@/api/schema'
 import { campaign, campaignList, meta } from './fixtures'
-import { applies, type Change, respond } from './respond'
+import { type Change, respond } from './respond'
 import { type Scenario, scenarios } from './scenarios'
 import type { Step } from './steps'
 
@@ -23,7 +23,7 @@ test('list and meta match the contract', () => {
   Meta.parse(meta)
 })
 
-test('sending, stopping, continuing and finishing never lose a person', () => {
+test('sending and cancelling never lose a person', () => {
   const start = Date.now()
   const states = (steps: Step[]) => steps.flatMap((s) => (s.do === 'state' ? [s.state] : []))
   const all: Campaign[] = []
@@ -34,16 +34,12 @@ test('sending, stopping, continuing and finishing never lose a person', () => {
     now = next.at(-1) ?? now
   }
   go({ name: 'launch' }, 12)
-  go({ name: 'pause', channel: 'sms' }, 5)
-  const paused_at = now.channels[0]?.delivery?.pause?.paused_at ?? ''
-  expect(applies(now, { name: 'resume', channel: 'sms', paused_at: 'older' })).toBe(false)
-  go({ name: 'resume', channel: 'sms', paused_at }, 5)
-  go({ name: 'pause', channel: 'sms' }, 2)
-  go({ name: 'finish', channel: 'sms', paused_at })
+  go({ name: 'cancel', channel: 'sms' })
   for (const { channels } of all)
     for (const { delivery } of channels)
       if (delivery)
         expect(Object.values(delivery.counts).reduce((sum, n) => sum + n, 0)).toBe(delivery.target)
   expect(now.status).toBe('completed')
+  expect(now.channels.map((c) => c.delivery?.status)).toEqual(['cancelled', 'completed'])
   expect(now.channels.map((c) => c.delivery?.counts.awaiting)).toEqual([0, 0])
 })

@@ -32,7 +32,7 @@ const EmailContent = z.object({
 })
 
 const Delivery = z.object({
-  status: z.enum(['sending', 'paused', 'finishing', 'completed']),
+  status: z.enum(['sending', 'cancelling', 'cancelled', 'completed']),
   target: count,
   counts: z.object({
     delivered: count,
@@ -49,15 +49,8 @@ const Delivery = z.object({
   wait: z
     .object({ reason: z.enum(['rate_limited', 'unavailable', 'auth']), until: instant })
     .nullable(),
-  pause: z
-    .object({
-      by: z.enum(['system', 'user']),
-      reason: z.string(),
-      affected: count,
-      paused_at: instant,
-      decide_by: instant,
-    })
-    .nullable(),
+  /** user, content_rejected or request_rejected. */
+  cancel_reason: z.string().nullable(),
 })
 
 const channelBase = {
@@ -80,7 +73,10 @@ export const Campaign = z.object({
       id: z.string(),
       kind: z.enum(['rule', 'content', 'audience_revision', 'sms_revision', 'email_revision']),
       status: z.enum(['queued', 'running', 'succeeded', 'failed']),
-      run: z.int().positive(),
+      /** 0 until the first run starts. */
+      run: count,
+      /** The first run of the latest attempt was cut short, so the text is written again. */
+      restarted: z.boolean(),
       error: z.string().nullable(),
     })
     .nullable(),
@@ -109,7 +105,6 @@ export const CampaignList = z.array(
     status: CampaignStatus,
     created_at: instant,
     channels: z.array(z.object({ channel: Channel, target: count.nullable() })),
-    decide_by: instant.nullable(),
   }),
 )
 
@@ -130,7 +125,9 @@ export const Draft = z.object({
   /** Text written before this connection opened. It is shown at once, not typed out. */
   replay: z.boolean(),
 })
-export const DraftReset = z.object({ run: z.int().positive() })
+export const DraftReset = z.object({ run: z.int().positive(), restarted: z.boolean() })
+
+export const ErrorBody = z.object({ code: z.string(), trace_id: z.string().optional() })
 
 export type Campaign = z.infer<typeof Campaign>
 export type CampaignStatus = z.infer<typeof CampaignStatus>

@@ -3,10 +3,12 @@ import { http, HttpResponse } from 'msw'
 import { sse } from 'msw/sse'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { Campaign } from '@/api/schema'
+import { ApiError } from '@/api/client'
 import { deliveryStatuses, formatDuration, reasonLines } from '@/lib/delivery'
+import { generationError, requestError } from '@/lib/messages'
 import { campaign, delivery, email, sms } from '@/mocks/fixtures'
 import { type ScenarioName, scenarios } from '@/mocks/scenarios'
-import { button, card, changes, play, sent, showApp, sleep } from '@/test/app'
+import { button, card, changes, play, showApp, sleep } from '@/test/app'
 import { server } from '@/test/server'
 
 afterEach(() => {
@@ -48,13 +50,6 @@ function openWith(first: Campaign) {
   return { push }
 }
 
-const pause = (paused_at = '2026-01-01T10:00:00.123456Z') => ({
-  by: 'user' as const,
-  reason: 'user',
-  affected: 0,
-  paused_at,
-  decide_by: new Date(Date.now() + 3_600_000).toISOString(),
-})
 const inTime = (state: Campaign, ms: number): Campaign => ({
   ...state,
   server_time: new Date(Date.now() + ms).toISOString(),
@@ -105,138 +100,135 @@ test('every status has its own shape', async () => {
   expect(new Set(shapes).size).toBe(shapes.length)
 })
 
-test('the row of channels names the stopped one and leads to its card', async () => {
-  const { user } = open('kullanici-durdurdu')
+test('the row of channels names the cancelled one and leads to its card', async () => {
+  const { user } = open('kullanici-iptal')
   const row = within(await screen.findByRole('navigation', { name: 'Kanallar' }))
-  await user.click(row.getByRole('button', { name: /SMS\s*Karar bekliyor/ }))
+  await user.click(row.getByRole('button', { name: /SMS\s*İptal edildi/ }))
   expect(screen.getByRole('region', { name: 'SMS' })).toHaveFocus()
 })
 
-test('stop, continue and finish ask first and start on cancel', async () => {
+test('cancelling asks first, starts on cancel and cannot be taken back', async () => {
   const { user } = open('suruyor')
   const sms = await card('SMS')
-  const click = async (name: string) => user.click(await button(name))
-  await click("SMS'i durdur")
+  await user.click(await button('İptal et: SMS'))
+  const dialog = await screen.findByRole('alertdialog')
+  expect(dialog).toHaveTextContent(/Kalan [\d.]+ kişiye SMS gönderilmeyecek\. Bu karar geri alınamaz/)
   await dialogOnCancel()
   await user.keyboard('{Enter}')
   await dialogGone()
-  await waitFor(() => expect(sms.getByRole('button', { name: "SMS'i durdur" })).toHaveFocus())
+  await waitFor(() => expect(sms.getByRole('button', { name: 'İptal et: SMS' })).toHaveFocus())
   expect(changes()).toEqual([])
 
-  await click("SMS'i durdur")
-  const act = await button('Durdur')
+  await user.click(await button('İptal et: SMS'))
+  const act = await button('İptal et')
   act.click()
   act.click()
-  await sms.findByText("SMS'i durdurdun.")
+  await sms.findByText('SMS gönderimini iptal ettin.')
   await dialogGone()
   // The button is gone, but the keyboard goes on from the same card.
-  await waitFor(() =>
-    expect(screen.getByRole('region', { name: 'SMS' })).toContainElement(
-      document.activeElement as HTMLElement,
-    ),
-  )
-  expect(screen.getByText(/SMS durduruldu, kararın bekleniyor/)).toBeInTheDocument()
-
-  await click('Devam et')
-  await user.click((await dialogOnCancel()).getByRole('button', { name: 'Devam et' }))
-  await dialogGone()
-
-  await click("SMS'i durdur")
-  await click('Durdur')
-  await dialogGone()
-  await click('Bitir')
-  await user.click((await dialogOnCancel()).getByRole('button', { name: 'Bitir' }))
-  await sms.findByText('Sen bitirdin')
-  expect(changes()).toEqual(['pause', 'resume', 'pause', 'finish'].map((a) => `POST /channels/sms/${a}`))
+  await waitFor(() => expect(screen.getByRole('region', { name: 'SMS' })).toHaveFocus())
+  expect(screen.getByText('SMS iptal edildi.')).toBeInTheDocument()
+  expect(await sms.findByText('İptal edildi')).toBeVisible()
+  expect(sms.queryByRole('button')).not.toBeInTheDocument()
+  expect((await card('Email')).getByRole('button', { name: 'İptal et: Email' })).toBeVisible()
+  expect(changes()).toEqual(['POST /channels/sms/cancel'])
 })
 
-test('an expired decision offers no buttons', async () => {
-  open('butun-nedenler')
-  const mail = await card('Email')
-  expect(mail.getByText(/Karar süresi doldu, gönderim bitiriliyor/)).toBeVisible()
-  expect(mail.queryByRole('button')).not.toBeInTheDocument()
-  expect((await card('SMS')).getByRole('button', { name: 'Bitir' })).toBeVisible()
+test('a cancelled channel says why, offers nothing and has no countdown', async () => {
+  const cancelled = (cancel_reason: string) =>
+    campaign('sending', {
+      channels: [
+        sms({
+          delivery: delivery(3_000, { skipped: 3_000 }, { status: 'cancelled', cancel_reason }),
+        }),
+        email({ delivery: delivery(5_000, {}) }),
+      ],
+    })
+  const { push } = openWith(cancelled('user'))
+  showApp()
+  const text = await card('SMS')
+  expect(text.getByText('SMS gönderimini iptal ettin.')).toBeVisible()
+  const others = [
+    ['content_rejected', /spam filtresi metni herkeste reddetti/],
+    ['request_rejected', /gönderim servisi bu metinle gönderimi reddetti/],
+    ['reason_from_the_future', /^SMS gönderimi iptal edildi\.$/],
+  ] as const
+  for (const [i, [reason, why]] of others.entries()) {
+    push(inTime(cancelled(reason), (i + 1) * 1_000))
+    expect(await text.findByText(why)).toBeVisible()
+  }
+  expect(text.queryByRole('button')).not.toBeInTheDocument()
+  expect(document.body).not.toHaveTextContent(/Karar|karar ver|Devam et|Durdur|Bitir/)
 })
 
-test('409: the screen shows what another tab did and nothing is repeated', async () => {
-  const { user } = open('eski-durdurma')
-  await user.click(await button('Bitir'))
-  await user.click((await findDialog()).getByRole('button', { name: 'Bitir' }))
+test('a channel nobody is left for is completed and empty', async () => {
+  open('sifir-hedef')
+  const sms = await card('SMS')
+  expect(sms.getByText('Tamamlandı')).toBeVisible()
+  expect(sms.getByRole('img')).toHaveAccessibleName('SMS: 0 kişiden 0 kişiye teslim edildi')
+  expect(sms.getByRole('img')).toBeEmptyDOMElement()
+  expect(sms.queryByRole('button')).not.toBeInTheDocument()
+  expect(readSums()[0]).toBe(0)
+})
+
+test('409: the screen shows that the channel finished first and nothing is repeated', async () => {
+  const { user } = open('iptal-yarisi')
+  await user.click(await button('İptal et: SMS'))
+  await user.click((await findDialog()).getByRole('button', { name: 'İptal et' }))
   const sms = await card('SMS')
   expect(await sms.findByRole('alert')).toHaveTextContent(/bu arada değişti/)
-  expect(sms.getByRole('button', { name: "SMS'i durdur" })).toBeVisible()
-  expect(changes()).toEqual(['POST /channels/sms/finish'])
+  expect(sms.getByText('Tamamlandı')).toBeVisible()
+  expect(changes()).toEqual(['POST /channels/sms/cancel'])
 })
 
-test('the finish dialog follows the count, and closes when someone else decides', async () => {
+test('the dialog follows the count, and closes when the channel finishes', async () => {
   const state = (retry: number, over: object = {}) =>
     campaign('sending', {
       channels: [
         sms({
-          delivery: delivery(3_000, { delivered: 1_000 + 88 - retry, awaiting: 0, retry, failed: 1_912 }, {
-            status: 'paused',
-            pause: pause(),
-            ...over,
-          }),
+          delivery: delivery(3_000, { delivered: 1_088 - retry, retry, failed: 1_912 }, over),
         }),
         email({ delivery: delivery(5_000, { delivered: 1_000 }) }),
       ],
     })
   const { push } = openWith(state(9))
   const { user } = showApp()
-  await user.click(await button('Bitir'))
+  await user.click(await button('İptal et: SMS'))
   const dialog = await screen.findByRole('alertdialog')
   expect(dialog).toHaveTextContent(/Kalan 9 kişiye/)
   push(inTime(state(21), 1_000))
   await waitFor(() => expect(dialog).toHaveTextContent(/Kalan 21 kişiye/))
-  push(inTime(state(21, { status: 'sending', pause: null }), 2_000))
+  push(inTime(state(0, { status: 'completed' }), 2_000))
   await dialogGone()
   expect(await (await card('SMS')).findByRole('alert')).toHaveTextContent(/bu arada değişti/)
   expect(changes()).toEqual([])
 })
 
-test('paused_at goes back exactly as it came', async () => {
-  openWith(
-    campaign('sending', {
-      channels: [sms({ delivery: delivery(3_000, {}, { status: 'paused', pause: pause() }) }), email()],
-    }),
-  )
-  server.use(
-    http.post('/api/campaigns/:id/channels/:channel/resume', () =>
-      HttpResponse.json({ code: 'channel_state_changed' }, { status: 409 }),
-    ),
-  )
-  const { user } = showApp()
-  await user.click(await button('Devam et'))
-  await user.click((await findDialog()).getByRole('button', { name: 'Devam et' }))
-  await (await card('SMS')).findByRole('alert')
-  expect(sent.map(({ body }) => body)).toEqual([{ paused_at: '2026-01-01T10:00:00.123456Z' }])
-})
-
 test('a lost answer is reported and not repeated', async () => {
-  const { user } = open('kullanici-durdurdu')
-  server.use(http.post('/api/campaigns/:id/channels/:channel/finish', () => HttpResponse.error()))
-  await user.click(await button('Bitir'))
-  await user.click((await findDialog()).getByRole('button', { name: 'Bitir' }))
+  const { user } = open('suruyor')
+  server.use(http.post('/api/campaigns/:id/channels/:channel/cancel', () => HttpResponse.error()))
+  await user.click(await button('İptal et: SMS'))
+  await user.click((await findDialog()).getByRole('button', { name: 'İptal et' }))
   const sms = await card('SMS')
   expect(await sms.findByRole('alert')).toHaveTextContent(/yanıt alınamadı/)
-  expect(sms.getByRole('button', { name: 'Bitir' })).toBeEnabled()
-  expect(changes()).toEqual(['POST /channels/sms/finish'])
+  expect(sms.getByRole('button', { name: 'İptal et: SMS' })).toBeEnabled()
+  expect(changes()).toEqual(['POST /channels/sms/cancel'])
 })
 
-test('a state read before the pause does not undo it on screen', async () => {
-  const channels = (status: 'sending' | 'paused') => [
-    sms({ delivery: delivery(3_000, {}, { status, pause: status === 'paused' ? pause() : null }) }),
+test('a state read before the cancel does not undo it on screen', async () => {
+  const channels = (status: 'sending' | 'cancelling') => [
+    sms({ delivery: delivery(3_000, {}, { status }) }),
     email({ delivery: delivery(5_000, {}) }),
   ]
   const { push } = openWith(campaign('sending', { channels: channels('sending') }))
   showApp()
-  await screen.findByRole('heading', { name: 'Gönderiliyor' })
-  push(inTime(campaign('sending', { channels: channels('paused') }), 1_000))
-  await screen.findByRole('heading', { name: 'Karar bekliyor' })
+  const text = await card('SMS')
+  expect(text.getByText('Gönderiliyor')).toBeVisible()
+  push(inTime(campaign('sending', { channels: channels('cancelling') }), 1_000))
+  await text.findByText('İptal ediliyor')
   push(inTime(campaign('sending', { channels: channels('sending') }), 500))
   await sleep(300)
-  expect(screen.getByRole('heading', { name: 'Karar bekliyor' })).toBeVisible()
+  expect(text.getByText('İptal ediliyor')).toBeVisible()
 })
 
 test('countdowns use the server clock and are right after a hidden tab comes back', async () => {
@@ -250,7 +242,7 @@ test('countdowns use the server clock and are right after a hidden tab comes bac
           delivery: delivery(3_000, {}, { wait: { reason: 'rate_limited', until: at(50_500) } }),
         }),
         email({
-          delivery: delivery(5_000, {}, { status: 'paused', pause: { ...pause(), decide_by: at(7_320_000) } }),
+          delivery: delivery(5_000, {}, { wait: { reason: 'unavailable', until: at(125_500) } }),
         }),
       ],
     }),
@@ -259,7 +251,7 @@ test('countdowns use the server clock and are right after a hidden tab comes bac
   const smsCard = await screen.findByRole('region', { name: 'SMS' })
   expect(smsCard).toHaveTextContent(/(50|51|49) sn sonra SMS kendiliğinden sürer/)
   expect(screen.getByRole('region', { name: 'Email' })).toHaveTextContent(
-    /2 sa [12] dk içinde karar vermezsen/,
+    /2 dk [4-6] sn sonra Email kendiliğinden yeniden denenir/,
   )
   vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 30_000 })
   document.dispatchEvent(new Event('visibilitychange'))
@@ -325,5 +317,23 @@ test('reasons the screen does not know are added up, not lost', () => {
     '23 sa 54 dk',
     '2 dk 5 sn',
     '28 sn',
+  ])
+})
+
+test('every new code has its own Turkish text', () => {
+  const unknown = 'Beklenmeyen bir hata oldu.'
+  for (const code of ['refused', 'interrupted']) expect(generationError(code)).not.toBe(unknown)
+  const generic = requestError(new ApiError(409, 'channel_state_changed'))
+  expect(requestError(new ApiError(409, 'not_editable'))).toMatch(/artık değiştirilemez/)
+  expect(requestError(new ApiError(409, 'not_editable'))).not.toBe(generic)
+  expect(requestError(new ApiError(422, 'not_launchable'))).toMatch(/başlatılamaz/)
+  const reasons = ['unrecognized_error', 'unresolved_variable'].map((reason) => ({
+    status: 'failed' as const,
+    reason,
+    count: 1,
+  }))
+  expect(reasonLines(delivery(2, { failed: 2 }, { reasons }), 'failed')).toEqual([
+    { text: 'Gönderim servisi tanınmayan bir hata verdi', count: 1 },
+    { text: 'Kişiye özel alan doldurulamadı', count: 1 },
   ])
 })

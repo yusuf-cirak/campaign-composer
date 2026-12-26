@@ -7,7 +7,6 @@ type Counts = Delivery['counts']
 
 const SECOND = 1_000
 const LONGEST = 240
-const DAY = 24 * 60 * 60 * SECOND
 export const isoAt = (ms: number) => new Date(ms).toISOString()
 
 /** Changes one channel's delivery. */
@@ -52,12 +51,15 @@ function advance(name: Channel['channel'], before: Delivery, now: number): Deliv
     if (counts.pending > 0) move('pending', 'awaiting', 99)
     else move('retry', 'awaiting', 100)
   }
-  if (status === 'finishing') {
+  if (status === 'cancelling') {
     move('pending', 'skipped', 5_000, 'cancelled')
     move('retry', 'skipped', 5_000, 'cancelled')
   }
-  const left = counts.pending + counts.retry + (name === 'sms' ? counts.awaiting : 0)
-  if ((status === 'sending' || status === 'finishing') && left === 0) status = 'completed'
+  const unsent = counts.pending + counts.retry
+  // A cancelled channel does not wait for the results of what is already on its way.
+  if (status === 'cancelling' && unsent === 0) status = 'cancelled'
+  if (status === 'sending' && unsent + (name === 'sms' ? counts.awaiting : 0) === 0)
+    status = 'completed'
   return { ...before, status, wait, counts, reasons }
 }
 
@@ -72,7 +74,7 @@ export function send(campaign: Campaign, from: number): Step[] {
     )
     const waiting = channels.some((c) => c.delivery?.status === 'sending' && c.delivery.wait)
     if (!waiting && JSON.stringify(channels) === JSON.stringify(current.channels)) break
-    const done = channels.every((c) => !c.delivery || c.delivery.status === 'completed')
+    const done = channels.every((c) => !c.delivery || ['completed', 'cancelled'].includes(c.delivery.status))
     current = {
       ...current,
       channels,
@@ -106,18 +108,10 @@ export function launched(campaign: Campaign, at: number): Step[] {
             },
             reasons: [],
             wait: null,
-            pause: null,
+            cancel_reason: null,
           }
         : null,
     })),
   }
   return [state(queued), state(sending, 2 * SECOND), ...send(sending, at + 2 * SECOND)]
 }
-
-export const pausedByUser = (at: number): NonNullable<Delivery['pause']> => ({
-  by: 'user',
-  reason: 'user',
-  affected: 0,
-  paused_at: isoAt(at),
-  decide_by: isoAt(at + DAY),
-})

@@ -6,8 +6,10 @@ export const channelNames = { sms: 'SMS', email: 'Email' } as const
 const generationErrors: Record<string, string> = {
   provider_unavailable: 'AI servisi yanıt vermedi.',
   truncated: 'AI yanıtı yarıda kesildi.',
+  refused: 'AI bu metni yazmayı reddetti.',
   invalid_output: 'AI yanıtı kurallara uymadı.',
   budget_exhausted: 'Günlük AI bütçesi doldu. Yarın tekrar dene.',
+  interrupted: 'AI yazarken işlem yarıda kaldı.',
 }
 
 export const generationError = (code: string | null | undefined) =>
@@ -24,6 +26,10 @@ export function requestError(error: Error): string {
     return 'AI başka bir sekmede yazmaya başladı. Bitince tekrar dene.'
   if (error instanceof ApiError && error.code === 'test_mode_example_only')
     return 'Test modunda yalnızca örnekler çalışır. Yazdığın metin duruyor; aşağıdaki örneklerden birini seçebilirsin.'
+  if (error instanceof ApiError && error.code === 'not_editable')
+    return 'Bu kampanya artık değiştirilemez. Aynı istekle yeni bir kampanya hazırlayabilirsin.'
+  if (error instanceof ApiError && error.code === 'not_launchable')
+    return 'Kampanya bu haliyle başlatılamaz. Kitleyi ve metinleri yeniden kontrol et.'
   if (error instanceof ApiError && error.status === 409)
     return 'Kampanya bu arada değişti. Güncel hali ekranda.'
   return 'İşlem yapılamadı. Sayfayı yenileyip tekrar dene.'

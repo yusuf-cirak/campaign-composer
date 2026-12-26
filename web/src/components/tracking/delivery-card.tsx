@@ -10,21 +10,21 @@ import {
   deliveryStatusHelp,
   deliveryStatusNames,
   formatDuration,
+  isCancelled,
   reasonLines,
-  remaining,
 } from '@/lib/delivery'
 import { channelNames, formatNumber } from '@/lib/messages'
 import type { Channel, ChannelName } from '@/lib/preparation'
 import { cn } from '@/lib/utils'
 import { useTimeLeft } from '@/live/server-clock'
 import { StatusKey, StatusMark } from './status-mark'
-import { type Control, useChannelControl } from './use-channel-control'
+import { useCancelChannel } from './use-cancel-channel'
 
 export const channelIcons = { sms: MessageSquareIcon, email: MailIcon }
 
 export function DeliveryCard({ campaign, channel }: { campaign: Campaign; channel: Channel }) {
   const { channel: name, delivery } = channel
-  const { ask, card, dialog, message, disabled } = useChannelControl(campaign, channel)
+  const { ask, card, dialog, message, disabled } = useCancelChannel(campaign, channel)
   const Icon = channelIcons[name]
   return (
     <Card
@@ -33,8 +33,13 @@ export function DeliveryCard({ campaign, channel }: { campaign: Campaign; channe
       icon={<Icon />}
       action={
         delivery?.status === 'sending' ? (
-          <Button variant="outline" disabled={disabled} onClick={() => ask('pause')}>
-            {channelNames[name]}'i durdur
+          <Button
+            variant="outline"
+            aria-label={`İptal et: ${channelNames[name]}`}
+            disabled={disabled}
+            onClick={ask}
+          >
+            İptal et
           </Button>
         ) : null
       }
@@ -48,15 +53,7 @@ export function DeliveryCard({ campaign, channel }: { campaign: Campaign; channe
           {message.text}
         </p>
       ) : null}
-      {delivery?.pause && delivery.status === 'paused' ? (
-        <Decision
-          name={name}
-          delivery={delivery}
-          pause={delivery.pause}
-          disabled={disabled}
-          onAsk={ask}
-        />
-      ) : null}
+      {delivery && isCancelled(channel) ? <CancelledBand name={name} delivery={delivery} /> : null}
       {delivery?.wait && delivery.status === 'sending' ? (
         <WaitNotice name={name} wait={delivery.wait} />
       ) : null}
@@ -66,7 +63,7 @@ export function DeliveryCard({ campaign, channel }: { campaign: Campaign; channe
       ) : (
         <p className="text-muted-foreground">
           Gönderilecek kişiler yazılıyor, sayılar birkaç saniye içinde gelir. Gönderim başlayınca
-          durdurabilirsin.
+          iptal edebilirsin.
         </p>
       )}
       {dialog}
@@ -174,66 +171,27 @@ function WaitNotice({ name, wait }: { name: ChannelName; wait: Wait }) {
   )
 }
 
-type Pause = NonNullable<Delivery['pause']>
+const cancelReasons: Record<string, (channel: string) => string> = {
+  user: (channel) => `${channel} gönderimini iptal ettin.`,
+  content_rejected: (channel) => `${channel} iptal edildi: spam filtresi metni herkeste reddetti.`,
+  request_rejected: (channel) =>
+    `${channel} iptal edildi: gönderim servisi bu metinle gönderimi reddetti.`,
+}
 
-function pauseText(name: ChannelName, { by, reason, affected }: Pause) {
+/** Cancelling is the channel's state, not a person's, so it is a dark band and never a count (D49). */
+function CancelledBand({ name, delivery }: { name: ChannelName; delivery: Delivery }) {
+  const reason = delivery.cancel_reason ?? ''
   const channel = channelNames[name]
-  if (by === 'user')
-    return { why: `${channel}'i durdurdun.`, after: 'Devam edersen kaldığı yerden sürer.' }
-  const after = 'Devam edersen aynı metin gider ve bu neden kanalı yeniden durdurmaz.'
-  if (reason === 'content_rejected')
-    return {
-      why: `${channel} durduruldu: spam filtresi metni reddetti, ${formatNumber(affected)} kişiye ulaşmadı.`,
-      after,
-    }
-  if (reason === 'request_rejected')
-    return { why: `${channel} durduruldu: gönderim servisi bu metinle gönderimi reddetti.`, after }
-  return { why: `${channel} durduruldu: gönderim servisi bir sorun bildirdi.`, after }
-}
-
-type DecisionProps = {
-  name: ChannelName
-  delivery: Delivery
-  pause: Pause
-  disabled: boolean
-  onAsk: (control: Control) => void
-}
-
-/** The stop is the channel's state, not a person's, so it is a dark band and never a count (D49). */
-function Decision({ name, delivery, pause, disabled, onAsk }: DecisionProps) {
-  const left = useTimeLeft(pause.decide_by)
-  const { why, after } = pauseText(name, pause)
+  const why = Object.hasOwn(cancelReasons, reason) ? cancelReasons[reason]?.(channel) : undefined
   return (
-    <div className="grid gap-2 rounded-lg bg-primary p-3.5 text-primary-foreground [--ring:var(--primary-foreground)]">
-      <p>
-        <strong className="font-semibold">{why}</strong> {formatNumber(remaining(delivery))} kişi
-        bekliyor.
-      </p>
+    <div className="grid gap-2 rounded-lg bg-primary p-3.5 text-primary-foreground">
+      <p className="font-semibold">{why ?? `${channel} gönderimi iptal edildi.`}</p>
       <p className="text-sm">
-        {left > 0
-          ? `${formatDuration(left)} içinde karar vermezsen gönderim biter. ${after}`
-          : 'Karar süresi doldu, gönderim bitiriliyor.'}
+        {delivery.status === 'cancelling'
+          ? 'Kalan kişiler listeden çıkarılıyor, yeni mesaj gitmiyor.'
+          : 'Kalan kişilere mesaj gitmeyecek.'}
+        {delivery.counts.awaiting > 0 ? ' Yola çıkanların sonucu gelmeye devam ediyor.' : null}
       </p>
-      {left > 0 ? (
-        <div className="flex flex-wrap gap-2.5">
-          <Button
-            variant="outline"
-            className="text-foreground max-sm:flex-1"
-            disabled={disabled}
-            onClick={() => onAsk('resume')}
-          >
-            Devam et
-          </Button>
-          <Button
-            variant="ghost"
-            className="border-current hover:not-disabled:bg-primary-foreground/15 max-sm:flex-1"
-            disabled={disabled}
-            onClick={() => onAsk('finish')}
-          >
-            Bitir
-          </Button>
-        </div>
-      ) : null}
     </div>
   )
 }

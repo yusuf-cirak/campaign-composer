@@ -31,8 +31,9 @@ export function milestone(campaign: Campaign, writing: ChannelName | null): stri
   if (campaign.status === 'generating') return 'İstek okunuyor.'
   if (needsAcknowledgement(campaign)) return 'Uygulanamayan koşul için onayın bekleniyor.'
   if (writing) {
-    const restarted =
-      (campaign.generation?.run ?? 1) > 1 ? 'Yazım yarıda kaldı, baştan yazılıyor. ' : ''
+    const restarted = campaign.generation?.restarted
+      ? 'Yazım yarıda kaldı, baştan yazılıyor. '
+      : ''
     return `${restarted}${channelNames[writing]} yazılıyor.`
   }
   const busy = busyWith(campaign)

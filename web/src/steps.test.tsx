@@ -63,6 +63,20 @@ test('an instruction survives closing the box, moving between steps and a 422', 
   expect(await box()).toHaveValue('Emoji ekle')
 })
 
+test('an instruction longer than 500 letters cannot be sent', async () => {
+  const { user, clickIn } = await open('kapali-adresler', 2)
+  await clickIn('SMS', 'Düzenleme iste')
+  const sms = await card('SMS')
+  await user.paste('ş'.repeat(500))
+  expect(sms.getByText('500/500 karakter')).toBeVisible()
+  expect(sms.getByRole('button', { name: 'Gönder' })).toBeEnabled()
+  await user.paste('ş')
+  expect(sms.getByText('501/500 karakter. 1 karakter kısalt.')).toBeVisible()
+  expect(sms.getByRole('textbox')).toBeInvalid()
+  expect(sms.getByRole('button', { name: 'Gönder' })).toBeDisabled()
+  expect(changes()).toEqual([])
+})
+
 test('an instruction rewrites only its own message; others can be typed in but not saved', async () => {
   const { clickIn, fill } = await open('kapali-adresler', 2)
   await clickIn('Email', 'Elle düzelt')

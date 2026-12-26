@@ -69,6 +69,7 @@ export const generation = (
   kind,
   status: 'succeeded',
   run: 1,
+  restarted: false,
   error: null,
   ...over,
 })
@@ -112,7 +113,7 @@ export function delivery(
     },
     reasons: [],
     wait: null,
-    pause: null,
+    cancel_reason: null,
     ...over,
   }
 }
@@ -152,7 +153,6 @@ export function campaignList(length: number): CampaignList {
         { channel: 'sms', target: prepared ? 3_000 : null },
         { channel: 'email', target: prepared ? 5_000 : null },
       ],
-      decide_by: i === 0 ? fromNow(20 * 60 * MINUTE) : null,
     }
   })
 }

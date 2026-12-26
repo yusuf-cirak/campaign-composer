@@ -4,7 +4,7 @@ import {
   awaitedText,
   channelStatus,
   enabledChannels,
-  isPaused,
+  isCancelled,
   targetText,
   trackingMilestone,
   trackingTitle,
@@ -85,7 +85,7 @@ function ChannelJump({ channel, onJump }: { channel: Channel; onJump: () => void
       onClick={onJump}
       className={cn(
         'flex min-h-13 cursor-pointer items-center gap-2 rounded-lg border bg-background px-2.5 py-1.5 text-start leading-tight focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
-        isPaused(channel)
+        isCancelled(channel)
           ? 'border-primary bg-primary text-primary-foreground hover:bg-primary/85'
           : 'hover:bg-card',
       )}

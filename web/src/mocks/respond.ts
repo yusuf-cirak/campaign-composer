@@ -2,7 +2,7 @@ import * as z from 'zod'
 import type { Campaign } from '@/api/schema'
 import { missingTexts } from '@/lib/preparation'
 import { audience, emailContent, generation, meta, smsContent } from './fixtures'
-import { launched, pausedByUser, send, withDelivery } from './sending'
+import { launched, send, withDelivery } from './sending'
 import { type Step, state, write, writeEmail, writeSms } from './steps'
 
 /** What the pretend server understands. Each change also carries the campaign's version. */
@@ -13,22 +13,9 @@ export const Change = z.discriminatedUnion('name', [
   z.object({ name: z.literal('revise'), part: z.enum(['audience', 'sms', 'email']), instruction: z.string() }),
   z.object({ name: z.literal('generate') }),
   z.object({ name: z.literal('launch') }),
-  z.object({ name: z.literal('pause'), channel: z.enum(['sms', 'email']) }),
-  z.object({
-    name: z.enum(['resume', 'finish']),
-    channel: z.enum(['sms', 'email']),
-    paused_at: z.string(),
-  }),
+  z.object({ name: z.literal('cancel'), channel: z.enum(['sms', 'email']) }),
 ])
 export type Change = z.infer<typeof Change>
-
-/** Whether the channel is in the state this request is about, as the server's UPDATE checks it. */
-export function applies(now: Campaign, change: Change): boolean {
-  if (change.name !== 'pause' && change.name !== 'resume' && change.name !== 'finish') return true
-  const delivery = now.channels.find((c) => c.channel === change.channel)?.delivery
-  if (change.name === 'pause') return delivery?.status === 'sending'
-  return delivery?.status === 'paused' && delivery.pause?.paused_at === change.paused_at
-}
 
 export const isExample = (part: 'audience' | 'sms' | 'email', instruction: string) =>
   meta.example_instructions[part].includes(instruction.trim())
@@ -124,14 +111,12 @@ export function respond(now: Campaign, change: Change, at: number): Step[] {
       return revise(now, next, change.part)
     case 'launch':
       return launched(next, at)
-    case 'pause':
-    case 'resume':
-    case 'finish': {
-      const status = { pause: 'paused', resume: 'sending', finish: 'finishing' } as const
+    case 'cancel': {
       const changed = withDelivery(now, change.channel, (delivery) => ({
         ...delivery,
-        status: status[change.name],
-        pause: change.name === 'pause' ? pausedByUser(at) : null,
+        status: 'cancelling',
+        wait: null,
+        cancel_reason: 'user',
       }))
       return [state(changed), ...send(changed, at)]
     }

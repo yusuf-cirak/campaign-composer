@@ -10,7 +10,6 @@ const describeChannels = (channels: CampaignList[number]['channels']) =>
     )
     .join(', ')
 
-/** The server already puts campaigns that wait for a decision first. */
 export function History({ campaigns }: { campaigns: CampaignList }) {
   return (
     <section aria-labelledby="history-title">
@@ -23,14 +22,12 @@ export function History({ campaigns }: { campaigns: CampaignList }) {
         </p>
       ) : (
         <ul className="mt-2">
-          {campaigns.map(({ id, prompt, status, created_at, channels, decide_by }) => (
+          {campaigns.map(({ id, prompt, status, created_at, channels }) => (
             <li
               key={id}
               className="relative grid grid-cols-[1fr_auto] items-baseline gap-x-5 gap-y-1 border-t py-3 hover:bg-card md:grid-cols-[8.5rem_minmax(0,1fr)_12.5rem_8.5rem]"
             >
-              <b className="font-semibold">
-                {decide_by ? 'Karar bekliyor' : campaignStatusNames[status]}
-              </b>
+              <b className="font-semibold">{campaignStatusNames[status]}</b>
               <Link
                 to="/campaigns/$id"
                 params={{ id }}

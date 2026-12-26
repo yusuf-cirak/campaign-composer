@@ -37,8 +37,7 @@ const reasonNames: Record<ReasonStatus, Record<string, string>> = {
     consent_revoked: 'İzni kapandı',
     rule_mismatch: 'Kurala artık uymuyor',
     address_blocked: 'Adresi kapandı',
-    cancelled: 'Sen bitirdin',
-    pause_expired: 'Karar süresi doldu',
+    cancelled: 'Gönderim iptal edildi',
   },
   failed: {
     landline: 'Sabit hat',
@@ -49,6 +48,8 @@ const reasonNames: Record<ReasonStatus, Record<string, string>> = {
     unreachable: 'Telefona ulaşılamadı',
     content_rejected: 'Spam filtresi reddetti',
     recipient_rejected: 'Gönderim servisi bu kişiyi reddetti',
+    unrecognized_error: 'Gönderim servisi tanınmayan bir hata verdi',
+    unresolved_variable: 'Kişiye özel alan doldurulamadı',
     unknown_outcome: 'Gönderilip gönderilmediği anlaşılamadı',
     expired: 'Gönderim süresi doldu',
   },
@@ -72,19 +73,20 @@ export function reasonLines({ reasons }: Delivery, status: DeliveryStatus): Reas
   return lines
 }
 
-/** People this channel has not tried yet or will try again. The finish dialog counts them. */
+/** People this channel has not tried yet or will try again. The cancel dialog counts them. */
 export const remaining = ({ counts }: Delivery) => counts.pending + counts.retry
 
 export const enabledChannels = ({ channels }: Campaign) => channels.filter((c) => c.enabled)
-export const isPaused = ({ delivery }: Channel) => delivery?.status === 'paused'
+export const isCancelled = ({ delivery }: Channel) =>
+  delivery?.status === 'cancelling' || delivery?.status === 'cancelled'
 
 export function channelStatus({ delivery }: Channel): string {
   if (!delivery) return 'Hazırlanıyor'
   switch (delivery.status) {
-    case 'paused':
-      return 'Karar bekliyor'
-    case 'finishing':
-      return 'Bitiriliyor'
+    case 'cancelling':
+      return 'İptal ediliyor'
+    case 'cancelled':
+      return 'İptal edildi'
     case 'completed':
       return delivery.counts.awaiting > 0 ? 'Sonuç bekleniyor' : 'Tamamlandı'
     case 'sending':
@@ -96,15 +98,15 @@ export function channelStatus({ delivery }: Channel): string {
 export function trackingTitle(campaign: Campaign): string {
   if (campaign.status === 'queued') return 'Alıcılar hazırlanıyor'
   if (campaign.status === 'completed') return 'Kampanya tamamlandı'
-  return campaign.channels.some(isPaused) ? 'Karar bekliyor' : 'Gönderiliyor'
+  return 'Gönderiliyor'
 }
 
 /** The only moments read aloud (D52). */
 export function trackingMilestone(campaign: Campaign): string {
   if (campaign.status === 'completed') return 'Kampanya tamamlandı.'
   return campaign.channels
-    .filter(isPaused)
-    .map((c) => `${channelNames[c.channel]} durduruldu, kararın bekleniyor.`)
+    .filter(isCancelled)
+    .map((c) => `${channelNames[c.channel]} iptal edildi.`)
     .join(' ')
 }
 

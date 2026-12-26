@@ -36,7 +36,7 @@ export function Stopped({ campaign }: { campaign: Campaign }) {
 function RuleFailed({ campaign }: { campaign: Campaign }) {
   const { id, generation, failure } = campaign
   const retry = useCampaignAction(id, async () => {
-    if (generation) await retryGeneration(id, generation.id)
+    if (generation) await retryGeneration(id, generation)
   })
   return (
     <PageMessage

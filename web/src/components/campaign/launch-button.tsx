@@ -67,7 +67,7 @@ export function LaunchButton({ blocked, describedBy }: Props) {
           <AlertDialogHeader>
             <AlertDialogTitle>{messageCounts(campaign)} gönderilsin mi?</AlertDialogTitle>
             <AlertDialogDescription>
-              Giden mesaj geri alınamaz. Gönderimi istediğin an durdurabilirsin.
+              Giden mesaj geri alınamaz. Gönderimi istediğin an iptal edebilirsin.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

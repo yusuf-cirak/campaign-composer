@@ -15,7 +15,7 @@ type Props = {
 }
 
 export function RetryNotice({ campaignId, generation, title, kept }: Props) {
-  const retry = useCampaignAction(campaignId, () => retryGeneration(campaignId, generation.id))
+  const retry = useCampaignAction(campaignId, () => retryGeneration(campaignId, generation))
   return (
     <Notice tone="error" title={title}>
       <p>

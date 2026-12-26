@@ -12,7 +12,7 @@ test('home lists campaigns and shows the mode', async () => {
   play('suruyor')
   showApp('/')
   expect(await screen.findByText('Test modu')).toBeVisible()
-  expect(await screen.findByText('Karar bekliyor')).toBeVisible()
+  expect(await screen.findByText('Gönderiliyor')).toBeVisible()
 })
 
 test('campaign page follows the stream', async () => {

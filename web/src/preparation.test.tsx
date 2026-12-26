@@ -1,7 +1,9 @@
 import { screen, waitFor, within } from '@testing-library/react'
+import { http, HttpResponse } from 'msw'
 import { expect, test } from 'vitest'
 import { meta } from '@/mocks/fixtures'
 import { button, card, play, sent, showApp } from '@/test/app'
+import { server } from '@/test/server'
 
 const example = meta.example_prompts[0]!
 const caret = () => document.querySelector('main [data-caret]')
@@ -49,12 +51,14 @@ test('trying again after a lost answer sends the same key', async () => {
   expect(router.state.location.pathname).toBe(`/campaigns/${sent[0]?.key}`)
 })
 
-test('history puts waiting decisions first and says when it is empty', async () => {
+test('history is shown newest first and says when it is empty', async () => {
   play('uzun-gecmis')
   const { unmount } = showApp('/')
   const rows = await screen.findAllByRole('listitem')
-  expect(rows[0]).toHaveTextContent(/^Karar bekliyor/)
-  expect(rows).toHaveLength(100)
+  expect(rows).toHaveLength(50)
+  expect(rows[0]).toHaveTextContent(/^Gönderiliyor/)
+  expect(rows[1]).toHaveTextContent(/^Taslak/)
+  expect(screen.queryByText('Karar bekliyor')).not.toBeInTheDocument()
   unmount()
   play('bos-gecmis')
   showApp('/')
@@ -115,6 +119,59 @@ test('failed texts offer a single retry', async () => {
   // findByRole fails when there are two.
   await user.click(await button('Tekrar dene'))
   expect(await screen.findByText(/SMS yazılıyor/)).toBeVisible()
+  expect(sent.map(({ body }) => body)).toEqual([{ run: 2 }])
+})
+
+test('trying again does not say the writing was cut short', async () => {
+  play('icerik-hatasi')
+  const { user } = showApp()
+  await user.click(await button('Tekrar dene'))
+  // The third run is under way, but no run was interrupted.
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/^SMS yazılıyor\.$/))
+  await waitFor(() => expect(caret()).not.toBeNull())
+  expect(screen.queryByText(/yarıda kaldı/)).not.toBeInTheDocument()
+})
+
+test('a campaign whose first run has not started is shown', async () => {
+  play('sorunsuz-yazim')
+  let run: number | undefined
+  server.events.on('response:mocked', async ({ request, response }) => {
+    if (request.url.endsWith('/api/campaigns/demo')) run ??= (await response.clone().json()).generation.run
+  })
+  showApp()
+  expect(await screen.findByText('İstek okunuyor.')).toBeVisible()
+  expect(run).toBe(0)
+})
+
+test('another generation running is an error, not a campaign', async () => {
+  play('sorunsuz-yazim')
+  server.use(
+    http.post('/api/campaigns', () =>
+      HttpResponse.json({ code: 'generation_in_progress' }, { status: 409 }),
+    ),
+  )
+  const { router, user } = showApp('/')
+  await user.click(await button(example.title))
+  await user.click(await button('Kampanyayı hazırla'))
+  expect(await screen.findByRole('alert')).toHaveTextContent(/yazmaya başladı\. Bitince tekrar dene/)
+  expect(router.state.location.pathname).toBe('/')
+})
+
+test('a request longer than 2.000 letters cannot be sent; emoji count once', async () => {
+  play('sorunsuz-yazim')
+  const { user } = showApp('/')
+  const box = await screen.findByRole('textbox')
+  const send = await button('Kampanyayı hazırla')
+  expect(screen.getByText('0/2.000 karakter')).toBeVisible()
+  await user.click(box)
+  await user.paste('🎉'.repeat(2_000))
+  expect(screen.getByText('2.000/2.000 karakter')).toBeVisible()
+  expect(send).toBeEnabled()
+  await user.paste('ab')
+  expect(screen.getByText('2.002/2.000 karakter. 2 karakter kısalt.')).toBeVisible()
+  expect(box).toBeInvalid()
+  expect(send).toBeDisabled()
+  expect(sent).toEqual([])
 })
 
 test('a failed recipient list says nothing was sent and offers a new campaign', async () => {

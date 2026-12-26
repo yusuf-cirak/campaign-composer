@@ -2,8 +2,8 @@ import { http, HttpResponse } from 'msw'
 import { sse } from 'msw/sse'
 import * as z from 'zod'
 import { campaignList, meta } from './fixtures'
-import { applies, Change, isExample, respond } from './respond'
-import { type ActionName, prepare, type Scenario } from './scenarios'
+import { Change, isExample, respond } from './respond'
+import { prepare, type Scenario } from './scenarios'
 import type { Step } from './steps'
 
 type StreamEvents = { state: string; draft: string; draft_reset: string; ping: string }
@@ -12,6 +12,7 @@ type Client = { send: (message: Message) => void; close: () => void }
 
 const PING_MS = 15_000
 const DEMO_ID = 'demo'
+const LIST_LENGTH = 50
 
 /** One request that moved the scenario on. Replaying the log rebuilds the server after a reload. */
 export const LoggedAction = z.object({
@@ -69,7 +70,7 @@ export function playScenario(
       case 'reset':
         run = step.run
         draft = []
-        broadcast({ event: 'draft_reset', data: JSON.stringify({ run }) })
+        broadcast({ event: 'draft_reset', data: resetData() })
         break
       case 'drop':
         closeAll()
@@ -92,6 +93,8 @@ export function playScenario(
     event: 'draft',
     data: JSON.stringify({ ...piece, replay }),
   })
+  const resetData = () =>
+    JSON.stringify({ run, restarted: current?.generation?.restarted ?? false })
   const snapshot = () =>
     JSON.stringify({
       ...current,
@@ -157,16 +160,28 @@ export function playScenario(
   function refusal(version?: number) {
     if (refusing) return badGateway()
     if (scenario.otherTab && !otherTabWrote) act({ name: 'other-tab' })
-    if (version !== undefined && current?.status !== 'ready') return refuse(409, 'already_launched')
+    if (version !== undefined && current?.status !== 'ready') {
+      const stopped = current?.status === 'rejected' || current?.status === 'failed'
+      return refuse(409, stopped ? 'not_editable' : 'already_launched')
+    }
     if (generating()) return refuse(409, 'generation_in_progress')
     if (version !== undefined && version !== current?.version) return refuse(409, 'stale_version')
     return null
   }
 
-  const follow = (name: Exclude<ActionName, 'create'>) => () => {
+  const acknowledge = async ({ request }: { request: Request }) => {
+    const refused = refusal(Body.parse(await request.json()).version)
+    if (refused) return refused
+    act({ name: 'acknowledge-unsupported' })
+    return answer()
+  }
+
+  const retry = async ({ request }: { request: Request }) => {
+    const { run: seen } = z.strictObject({ run: z.int() }).parse(await request.json())
     const refused = refusal()
     if (refused) return refused
-    act({ name })
+    if (seen !== current?.generation?.run) return refuse(409, 'stale_version')
+    act({ name: 'retry' })
     return answer()
   }
 
@@ -186,18 +201,18 @@ export function playScenario(
       return answer()
     }
 
-  /** Pause, resume and finish depend on the channel's state, not on the version. */
-  const control =
-    (name: 'pause' | 'resume' | 'finish') =>
-    async ({ request, params }: { request: Request; params: Record<string, unknown> }) => {
-      const body = z.looseObject({}).parse(await request.json())
-      const parsed = Change.parse({ ...body, name, channel: params.channel })
-      const refused = refusal()
-      if (refused) return refused
-      if (!current || !applies(current, parsed)) return refuse(409, 'channel_state_changed')
-      act({ name: 'change', change: parsed })
-      return answer()
-    }
+  /** Cancelling depends on the channel's state, not on the version (spec §6). */
+  const cancel = async ({ request, params }: { request: Request; params: Record<string, unknown> }) => {
+    z.strictObject({}).parse(await request.json())
+    const parsed = Change.parse({ name: 'cancel', channel: params.channel })
+    const refused = refusal()
+    if (refused) return refused
+    const status = current?.channels.find((c) => c.channel === params.channel)?.delivery?.status
+    if (status === 'cancelling' || status === 'cancelled') return answer()
+    if (status !== 'sending') return refuse(409, 'channel_state_changed')
+    act({ name: 'change', change: parsed })
+    return answer()
+  }
 
   const handlers = [
     http.get('/api/meta', () => HttpResponse.json(meta)),
@@ -208,25 +223,18 @@ export function playScenario(
         const channels = current.channels
           .filter((c) => c.enabled)
           .map(({ channel, delivery }) => ({ channel, target: delivery?.target ?? null }))
-        const deadlines = current.channels.flatMap((c) => c.delivery?.pause?.decide_by ?? [])
-        const decide_by = deadlines.sort()[0] ?? null
         const { id, prompt, at } = created
-        list.push({ id, prompt, status: current.status, created_at: at, channels, decide_by })
-        // The real server's order: waiting for a decision first, then newest.
-        list.sort(
-          (a, b) =>
-            Number(b.decide_by !== null) - Number(a.decide_by !== null) ||
-            Date.parse(b.created_at) - Date.parse(a.created_at),
-        )
+        list.push({ id, prompt, status: current.status, created_at: at, channels })
+        list.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
       }
-      return HttpResponse.json(list)
+      return HttpResponse.json(list.slice(0, LIST_LENGTH))
     }),
     http.post('/api/campaigns', async ({ request }) => {
       if (refusing) return badGateway()
       const { prompt } = z.object({ prompt: z.string() }).parse(await request.json())
       const id = request.headers.get('idempotency-key')
-      if (!id) return refuse(400, 'missing_key')
-      if (id === created?.id) return generating() ? refuse(409, 'generation_in_progress') : answer()
+      if (!id) return refuse(400, 'invalid_request')
+      if (id === created?.id) return answer()
       if (!meta.example_prompts.some(({ text }) => text === prompt.trim())) {
         return refuse(422, 'test_mode_example_only')
       }
@@ -249,11 +257,11 @@ export function playScenario(
       if (!generating() || run === 0) return
       const last = request.headers.get('last-event-id')
       const known = draft.findIndex((entry) => entry.id === last)
-      if (known === -1) client.send({ event: 'draft_reset', data: JSON.stringify({ run }) })
+      if (known === -1) client.send({ event: 'draft_reset', data: resetData() })
       for (const entry of draft.slice(known + 1)) client.send(draftMessage(entry, true))
     }),
-    http.post('/api/campaigns/:id/acknowledge-unsupported', follow('acknowledge-unsupported')),
-    http.post('/api/campaigns/:id/generations/:generationId/retry', follow('retry')),
+    http.post('/api/campaigns/:id/acknowledge-unsupported', acknowledge),
+    http.post('/api/campaigns/:id/generations/:generationId/retry', retry),
     http.patch(
       '/api/campaigns/:id/content/:channel',
       change(({ version: _, ...content }, { channel }) => ({ name: 'content', channel, content })),
@@ -270,9 +278,7 @@ export function playScenario(
     ),
     http.post('/api/campaigns/:id/content/generate', change(() => ({ name: 'generate' }))),
     http.post('/api/campaigns/:id/launch', change(() => ({ name: 'launch' }))),
-    http.post('/api/campaigns/:id/channels/:channel/pause', control('pause')),
-    http.post('/api/campaigns/:id/channels/:channel/resume', control('resume')),
-    http.post('/api/campaigns/:id/channels/:channel/finish', control('finish')),
+    http.post('/api/campaigns/:id/channels/:channel/cancel', cancel),
   ]
 
   return {

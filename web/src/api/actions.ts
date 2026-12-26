@@ -12,8 +12,11 @@ export const createCampaign = (prompt: string, key: string) =>
 export const acknowledgeUnsupported = ({ id, version }: Campaign, key: string) =>
   post(Campaign, `${campaignPath(id)}/acknowledge-unsupported`, { version }, key)
 
-export const retryGeneration = (id: string, generationId: string) =>
-  post(Campaign, `${campaignPath(id)}/generations/${encodeURIComponent(generationId)}/retry`, {})
+type Generation = Pick<NonNullable<Campaign['generation']>, 'id' | 'run'>
+
+/** `run` is the one on screen: a late request must not start a newer failure again (spec §8). */
+export const retryGeneration = (id: string, { id: generationId, run }: Generation) =>
+  post(Campaign, `${campaignPath(id)}/generations/${encodeURIComponent(generationId)}/retry`, { run })
 
 export const revise = (
   { id, version }: Campaign,
@@ -37,18 +40,8 @@ export const setChannels = ({ id, version }: Campaign, channels: ChannelName[]) 
 export const setIncludeBlocked = ({ id, version }: Campaign, include_blocked: boolean) =>
   patch(Campaign, `${campaignPath(id)}/audience`, { version, include_blocked })
 
-const channelPath = (id: string, channel: ChannelName) => `${campaignPath(id)}/channels/${channel}`
-
-export const pauseChannel = (id: string, channel: ChannelName) =>
-  post(Campaign, `${channelPath(id, channel)}/pause`, {})
-
-/** `paused_at` goes back exactly as it came: a late request must not touch a newer pause (spec §6). */
-export const decidePause = (
-  id: string,
-  channel: ChannelName,
-  decision: 'resume' | 'finish',
-  paused_at: string,
-) => post(Campaign, `${channelPath(id, channel)}/${decision}`, { paused_at })
+export const cancelChannel = (id: string, channel: ChannelName) =>
+  post(Campaign, `${campaignPath(id)}/channels/${channel}/cancel`, {})
 
 /** The launch request got no answer. `status` is what the server says now, null if it is silent. */
 export class LaunchUnconfirmed extends Error {

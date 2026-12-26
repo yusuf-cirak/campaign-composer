@@ -204,7 +204,7 @@ test.each([
       connections++
       client.send(send(writing))
       for (const id of connections === 1 ? ['reset', '1:1'] : resend) {
-        if (id === 'reset') client.send({ event: 'draft_reset', data: '{"run":1}' })
+        if (id === 'reset') client.send({ event: 'draft_reset', data: '{"run":1,"restarted":false}' })
         else {
           const data = JSON.stringify({ run: 1, field: 'sms.text', delta: pieces[id], replay: false })
           client.send({ id, event: 'draft', data })

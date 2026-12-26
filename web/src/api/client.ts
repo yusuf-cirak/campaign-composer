@@ -1,4 +1,5 @@
-import * as z from 'zod'
+import type * as z from 'zod'
+import { ErrorBody } from './schema'
 
 const TIMEOUT_MS = 15_000
 
@@ -27,8 +28,6 @@ export function parse<T extends z.ZodType>(schema: T, value: unknown, where: str
   if (!result.success) throw new ContractError(where, result.error)
   return result.data
 }
-
-const ErrorBody = z.object({ code: z.string() })
 
 async function request<T extends z.ZodType>(
   schema: T,

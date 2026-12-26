@@ -9,6 +9,7 @@ FROM deps AS source
 COPY web/ ./
 
 FROM source AS test
+COPY internal/contract/testdata /app/internal/contract/testdata
 CMD ["npm", "test"]
 
 FROM source AS build

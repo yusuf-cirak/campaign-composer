@@ -1,0 +1,10 @@
+{
+  "version": 3,
+  "subject": "Sepetindeki ürünlerde %15 indirim",
+  "heading": "Sepetin seni bekliyor",
+  "paragraphs": [
+    "Merhaba {{first_name}}, ürünlerini ayırdık.",
+    "İndirim pazar günü bitiyor."
+  ],
+  "button_text": "Sepetime dön"
+}

@@ -2,11 +2,13 @@ import { useMutation } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { useRef, useState } from 'react'
 import { createCampaign } from '@/api/actions'
-import { hasCode } from '@/api/client'
 import type { Meta } from '@/api/schema'
+import { textFits, TextMeter } from '@/components/text-meter'
 import { Button } from '@/components/ui/button'
 import { useIntentKey } from '@/lib/intent-key'
 import { requestError } from '@/lib/messages'
+
+const LIMIT = 2_000
 
 type Props = { examples: Meta['example_prompts']; initialPrompt: string }
 
@@ -21,12 +23,7 @@ export function RequestForm({ examples, initialPrompt }: Props) {
     // The key becomes the campaign's id (spec §5).
     mutationFn: (text: string) =>
       withKey(text, async (key) => {
-        try {
-          await createCampaign(text, key)
-        } catch (error) {
-          // An earlier try with this key did reach the server: the campaign exists.
-          if (!hasCode(error, 'generation_in_progress')) throw error
-        }
+        await createCampaign(text, key)
         return key
       }),
     onSuccess: (id) => navigate({ to: '/campaigns/$id', params: { id } }),
@@ -36,9 +33,11 @@ export function RequestForm({ examples, initialPrompt }: Props) {
     },
   })
 
+  const sendable = textFits(prompt, LIMIT)
+
   function submit() {
     // A second click can arrive before the disabled button is on screen.
-    if (sending.current || !prompt.trim()) return
+    if (sending.current || !sendable) return
     sending.current = true
     create.mutate(prompt.trim())
   }
@@ -68,10 +67,11 @@ export function RequestForm({ examples, initialPrompt }: Props) {
         readOnly={create.isPending}
         onChange={(event) => setPrompt(event.target.value)}
         placeholder="Müşterileri, teklifi, son gününü ve kanalı yaz."
-        aria-invalid={create.isError}
-        aria-describedby={create.isError ? 'prompt-error' : undefined}
+        aria-invalid={create.isError || (!!prompt.trim() && !sendable)}
+        aria-describedby="prompt-error prompt-length"
         className="field-sizing-content block max-h-80 min-h-28 w-full resize-none rounded-lg border border-input bg-background px-3 py-2.5 text-lg placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-invalid:border-2 aria-invalid:border-destructive"
       />
+      <TextMeter id="prompt-length" text={prompt} limit={LIMIT} />
       {create.error ? (
         <p id="prompt-error" role="alert" className="mt-2 text-sm text-destructive">
           {requestError(create.error)}
@@ -94,7 +94,7 @@ export function RequestForm({ examples, initialPrompt }: Props) {
             ))}
           </div>
         </div>
-        <Button type="submit" disabled={create.isPending || !prompt.trim()}>
+        <Button type="submit" disabled={create.isPending || !sendable}>
           {create.isPending ? 'Gönderiliyor…' : 'Kampanyayı hazırla'}
         </Button>
       </div>
