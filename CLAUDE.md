@@ -45,10 +45,12 @@ Bu komutlar case'in şartıdır; adları ve davranışları korunur.
 
 ## Mimari
 
-Tek Go projesi, sade servis katmanları (D38). Modular monolith kullanılmaz. Klasör ve katman yapısı henüz seçilmedi; seçilmeden backend kodu yazma.
+Tek Go projesi, clean architecture (D38): `presentation` ve `infrastructure` → `application` → `domain`. Modular monolith kullanılmaz. Backend kodu yazmadan önce [docs/design/backend.md](docs/design/backend.md) dosyasını oku.
 
 - `api`, `worker` ve mock provider ayrı süreçlerdir. `cmd/` altı yalnızca bağlantıları kurar, iş kuralı içermez.
 - Durum değişikliği ve onu izleyen River işi aynı transaction'da yazılır.
+- Use case transaction görmez; değişikliğin tamamını tek metotla kaydeder. Transaction'ı `infrastructure/postgres` pgx ile yazar, ORM kullanılmaz.
+- Interface'i kullanan use case paketi tanımlar. Tablo başına repository yazılmaz.
 - Design pattern yalnızca somut bir sorunu çözüyorsa kullanılır.
 
 | Sorumluluk alanı | Kapsadığı |

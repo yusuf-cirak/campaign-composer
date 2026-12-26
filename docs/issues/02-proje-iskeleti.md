@@ -10,11 +10,11 @@ Status: ready-for-agent
 
 ## Önce bitmesi gerekenler
 
-Ticket yok. Backend klasör ve katman yapısı seçilmiş olmalıdır (D38).
+Ticket yok.
 
 ## Dikkat
 
-- Katmanlar yalnızca iskelet olarak kurulur; iş kuralı içermez.
+- Katmanlar [design/backend.md](../design/backend.md) düzenine göre, yalnızca iskelet olarak kurulur; iş kuralı içermez.
 - Ekranın backend'den beklediği bütün işler, ticket numaralarıyla: [backend-notes.md](../design/backend-notes.md).
 - `web/` hazırdır. `make test`, `web/Dockerfile` içindeki `test` hedefini de çalıştırır.
 
@@ -28,4 +28,5 @@ Ticket yok. Backend klasör ve katman yapısı seçilmiş olmalıdır (D38).
 - [ ] Valkey kapalıyken `/readyz` 200 döner ve servisler çalışmaya devam eder
 - [ ] `AI_API_KEY` yokken sayfada test modu, varken canlı mod rozeti görünür; key hiçbir yanıtta yer almaz
 - [ ] `make test` sonrasında, testler yarıda kesilse bile, testin açtığı container, ağ ve volume kalmaz
+- [ ] `make test`, izin verilmeyen bir katman import'u eklenince başarısız olur (D38)
 - [ ] `.env` git'e girmez, `.env.example` bütün ayarları açıklar

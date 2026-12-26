@@ -1,0 +1,35 @@
+# Backend kod tasarımı
+
+Label: wayfinder:map
+
+## Destination
+
+Onaylanmış klasör ve katman yapısı, domain modeli, Postgres şema düzeni, kütüphaneler ve API sözleşmesi. Kararlar `DECISIONS.md`, ADR ve `docs/spec.md` dosyalarına, kod düzeni `docs/design/backend.md` dosyasına yazılır.
+
+## Notes
+
+- **Yalnızca karar üretilir.** Uygulama kodu yazılmaz. Araştırma için atılacak deneme kodu `research/` branch'inde kalır.
+- **Kullanıcının kesin seçimleri** (26 Aralık 2026), ilgili ticket kapanınca `DECISIONS.md` ve spec'e işlenir:
+  - Clean architecture. Modular monolith yok; design pattern yalnızca gerçek bir sorunu çözüyorsa kullanılır.
+  - Fiber, zap, OpenTelemetry, valkey-go, koanf. JSON için her yerde Go'nun `encoding/json/v2` paketi; sonic ve rueidis kullanılmaz.
+  - `wire` ve `errgroup` kullanılmaz. Bağımlılıklar elle kurulur, eşzamanlılık Go'nun kendi araçlarıyla yazılır.
+  - Her katmanın trace'i vardır. Loglar içinde bulundukları span ve scope'un bilgisini kendiliğinden taşır, aynı bilgi tekrar yazılmaz.
+- **Gönderim, retry, idempotency ve kurtarma kararları kesindir.** Sorun görülürse somut senaryoyla kullanıcıya gösterilir, kendiliğinden değiştirilmez.
+- **Frontend modeli nihai değildir.** `web/src/api/schema.ts` ihtiyacı gösterir. Domain ve yanıt tipleri backend'de doğru modellenir, frontend sonra uyarlanır.
+- **Çalışma biçimi:** Her soruda öneri yazılır, kullanıcının fikri somut senaryoyla çürütülmeye çalışılır.
+- **Skill'ler:** `CLAUDE.md` içindeki Backend tablosu. Karar ticket'larında `grilling` ve `domain-modeling`.
+
+## Decisions so far
+
+- [Clean architecture'ın klasör ve katman yapısı](issues/01-klasor-ve-katman-yapisi.md): dört katman, use case'ler alana göre üç pakette; use case transaction görmez, değişikliği tek metotla kaydeder.
+- [River, Fiber ve loglama araçlarının doğrulanması](issues/02-kutuphane-dogrulamasi.md): seçilen araçlar tasarımı taşıyor, ama zincirin sırası ve uyandırılması, Valkey'in kapalı açılışı, tekrar eden JSON alanı ve iz bağlantısı ayrıca karar istiyor.
+
+## Not yet specified
+
+- Transaction, SSE veya gönderim turunun davranışı kâğıt üzerinde netleşmezse atılacak bir deneme gerekebilir. Araştırma ve kilit kararından sonra belli olur.
+
+## Out of scope
+
+- Uygulama kodu. `docs/issues/` altındaki ticket'larla yazılır.
+- Frontend kod değişikliği. Yalnızca gereken değişikliklerin listesi çıkar.
+- Bifrost'un gerçek AI ile denenmesi: `docs/issues/01-bifrost-denemesi.md`, para harcar ve ayrı onay ister.

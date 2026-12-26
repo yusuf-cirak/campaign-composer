@@ -518,12 +518,19 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Neden:** Uzun süren işler HTTP isteklerini etkilemez ve worker sayısı ayrı artırılabilir. AI üretimi ile gönderim ayrı River kuyruklarındadır, biri diğerini bekletmez.
 
-### D38. Kod tek projedir, sade servis katmanları kullanır
-**Karar:** Modular monolith yapılmaz. Kod temiz servis katmanlarına ayrılır; design pattern'ler çözdükleri somut bir sorun varsa kullanılır. `api` ve `worker` ayrı süreç olarak kalır.
+### D38. Kod tek projedir, clean architecture kullanır
+**Karar:** Dört katman vardır: `domain`, `application`, `infrastructure`, `presentation`. Bağımlılık içe doğrudur; somut servisleri interface'lere yalnızca `cmd` bağlar. Use case'ler `composer`, `campaign` ve `delivery` paketlerindedir, `domain` tek pakettir. `api`, `worker` ve `mock-provider` ayrı programlardır.
 
-**Neden:** Uygulama büyük değildir. Ayrı şemalar, `contracts` paketleri ve sınır testleri bu ölçekte faydasından çok iş çıkarır.
+- Interface'i kullanan use case paketi tanımlar; tablo başına repository yazılmaz.
+- Use case transaction görmez. Değişikliğin tamamını tek metotla kaydeder; transaction `infrastructure/postgres` içinde pgx ile yazılır, ORM kullanılmaz.
+- Bağımlılık yönünü `make test` içindeki bir Go testi denetler.
+- Modular monolith yapılmaz. Design pattern yalnızca somut bir sorunu çözüyorsa kullanılır.
 
-**Henüz seçilmedi:** Klasör yapısı, katmanlar arası bağımlılık yönü ve Postgres şema düzeni.
+**Neden:** Webhook işleme tek transaction'da gönderime, sayaca, izne, kapalı adrese ve kampanyaya yazar; alanlara bölünmüş bir düzen bunu böler. Kayıt tek metotta olunca, bir yazmanın yanlışlıkla transaction dışında kalıp zinciri koparması önlenir.
+
+**Kod düzeni:** [docs/design/backend.md](docs/design/backend.md)
+
+**Henüz seçilmedi:** Postgres şema düzeni.
 
 **Elenen seçenekler:** [ADR 0012](docs/adr/0012-modular-monolith.md)
 

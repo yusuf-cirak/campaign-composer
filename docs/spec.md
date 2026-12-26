@@ -35,7 +35,7 @@ Kararlar [DECISIONS.md](../DECISIONS.md) dosyasında, elenen seçenekler [adr/](
 
 ### Sorumluluk alanları
 
-Kod yapısı henüz seçilmedi (D38). Aşağıdaki tablo klasörleri değil, hangi işin nereye ait olduğunu gösterir.
+Kod düzeni [design/backend.md](design/backend.md) dosyasındadır (D38). Aşağıdaki tablo klasörleri değil, hangi işin nereye ait olduğunu gösterir.
 
 | Alan | Tablolar | Sorumluluğu |
 |---|---|---|
