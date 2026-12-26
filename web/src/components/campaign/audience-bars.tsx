@@ -7,10 +7,10 @@ export function AudienceBars({ campaign }: { campaign: Campaign }) {
   const active = campaign.channels.filter((c) => c.enabled && c.recipients > 0)
   const both = active.length === 2 ? active.reduce((sum, c) => sum + c.recipients, 0) - people : 0
   return (
-    <div className="grid gap-3">
-      <p className="font-semibold">{formatNumber(people)} farklı kişi</p>
+    <div className="grid grid-cols-[minmax(4rem,max-content)_minmax(0,1fr)] gap-3">
+      <p className="col-span-full font-semibold">{formatNumber(people)} farklı kişi</p>
       {campaign.channels.map(({ channel, enabled, recipients }) => (
-        <div key={channel} className="grid grid-cols-[4rem_minmax(0,1fr)] items-center gap-3">
+        <div key={channel} className="col-span-full grid grid-cols-subgrid items-center">
           <p className="text-sm">
             {channelNames[channel]}
             <b className="block text-xl leading-tight font-semibold">
@@ -26,7 +26,9 @@ export function AudienceBars({ campaign }: { campaign: Campaign }) {
         </div>
       ))}
       {both > 0 ? (
-        <p className="text-sm text-muted-foreground">{formatNumber(both)} kişi ikisini de alacak.</p>
+        <p className="col-span-full text-sm text-muted-foreground">
+          {formatNumber(both)} kişi ikisini de alacak.
+        </p>
       ) : null}
     </div>
   )

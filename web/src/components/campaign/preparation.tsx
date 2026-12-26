@@ -9,6 +9,7 @@ import {
   launchBlockers,
   missingTexts,
   type Part,
+  sameText,
 } from '@/lib/preparation'
 import type { CampaignDraft } from '@/live/use-campaign-live'
 import { useTypedDraft } from '@/live/use-typed-draft'
@@ -19,6 +20,7 @@ import { ChannelSwitch, MessageCard } from './message-card'
 import { type Edit, type Instruction, PreparationContext } from './preparation-context'
 import { ReviewStep } from './review-step'
 import { type Step, Steps } from './steps'
+import { UnsavedGuard } from './unsaved-guard'
 
 const closed: Instruction = { open: false, text: '' }
 const stepNames = ['Canlı yazım', '1. adım', '2. adım', '3. adım']
@@ -79,6 +81,9 @@ export function Preparation({ campaign, draft }: Props) {
     <PreparationContext value={value}>
       <div data-fit className="flex min-h-0 flex-1 flex-col">
         <h1 className="sr-only">Kampanya hazırlığı</h1>
+        <UnsavedGuard
+          unsaved={Object.values(edits).some(({ mine, seen }) => !sameText(mine, seen))}
+        />
         <Steps step={step} onStep={setStep} />
         <div
           ref={stage}

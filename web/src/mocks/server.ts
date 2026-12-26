@@ -95,7 +95,7 @@ export function playScenario(
   const snapshot = () =>
     JSON.stringify({
       ...current,
-      ...(created && { id: created.id, prompt: created.prompt, created_at: created.at }),
+      ...(created && { id: created.id, prompt: created.prompt }),
       server_time: new Date().toISOString(),
     })
   const generating = () => ['queued', 'running'].includes(current?.generation?.status ?? '')

@@ -373,7 +373,6 @@ D21'deki tabloya ek olarak:
 ```json
 {
   "id": "0199…", "prompt": "…", "status": "sending", "version": 7,
-  "created_at": "…", "launched_at": "…", "finished_at": null,
   "server_time": "…",
   "rejection_reason": null,
   "failure": null,
@@ -421,7 +420,7 @@ D21'deki tabloya ek olarak:
 ### `GET /api/campaigns` ve `GET /api/meta`
 
 - Liste öğesi: `id`, `prompt`, `status`, `created_at`, `channels` (`channel` ve `target`; taslakta `target` `null`'dır), `decide_by` (durdurulmuş kanal yoksa `null`).
-- Meta: `mode` (`test` veya `live`), `model`, `example_prompts` (`title`, `text`), `example_instructions` (`audience`, `sms`, `email`; her biri metin listesi).
+- Meta: `mode` (`test` veya `live`), `example_prompts` (`title`, `text`), `example_instructions` (`audience`, `sms`, `email`; her biri metin listesi).
 
 ### Hata yanıtları
 

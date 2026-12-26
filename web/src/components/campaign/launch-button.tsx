@@ -80,7 +80,7 @@ export function LaunchButton({ blocked, describedBy }: Props) {
                 if (confirming !== null) start.run(confirming)
               }}
             >
-              {start.isPending ? 'Başlatılıyor' : 'Gönder'}
+              {start.isPending ? 'Başlatılıyor…' : 'Gönder'}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -6,9 +6,9 @@ import { Spinner } from './ui/spinner'
 
 export function PageLoading() {
   return (
-    <p role="status" className="flex items-center gap-2 text-muted-foreground">
+    <p role="status" className="mx-auto flex w-full max-w-310 items-center gap-2 px-4 py-4 text-muted-foreground sm:px-5">
       <Spinner aria-hidden="true" role="presentation" />
-      Yükleniyor
+      Yükleniyor…
     </p>
   )
 }

@@ -72,9 +72,6 @@ export const Campaign = z.object({
   prompt: z.string(),
   status: CampaignStatus,
   version: z.int(),
-  created_at: instant,
-  launched_at: instant.nullable(),
-  finished_at: instant.nullable(),
   server_time: instant,
   rejection_reason: z.string().nullable(),
   failure: z.object({ stage: z.enum(['rule', 'expansion']), code: z.string() }).nullable(),
@@ -118,7 +115,6 @@ export const CampaignList = z.array(
 
 export const Meta = z.object({
   mode: z.enum(['test', 'live']),
-  model: z.string(),
   example_prompts: z.array(z.object({ title: z.string(), text: z.string() })),
   example_instructions: z.object({
     audience: z.array(z.string()),

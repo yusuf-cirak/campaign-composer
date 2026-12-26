@@ -14,7 +14,7 @@ export function Notice({ tone, title, children }: Props) {
       )}
     >
       <Icon aria-hidden="true" className={cn('mt-0.5 size-5', tone === 'error' && 'text-destructive')} />
-      <div className="grid justify-items-start gap-2.5">
+      <div className="grid min-w-0 justify-items-start gap-2.5 wrap-anywhere">
         <p className="font-semibold">{title}</p>
         {children}
       </div>

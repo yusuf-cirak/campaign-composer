@@ -82,7 +82,7 @@ export function InstructionBox({ part }: { part: Part }) {
           onChange={(event) => setInstruction(part, { text: event.target.value })}
         />
         <Button type="submit" disabled={!!busy || send.isPending || !text.trim()}>
-          {send.isPending ? 'Gönderiliyor' : 'Gönder'}
+          {send.isPending ? 'Gönderiliyor…' : 'Gönder'}
         </Button>
       </div>
       <ActionError id={`${id}-error`} error={send.error} />

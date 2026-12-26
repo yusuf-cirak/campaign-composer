@@ -76,6 +76,52 @@ const unsupported = {
   audience: { ...audience, unsupported: ['Hava durumu yağmurlu olan şehirler'] },
 }
 
+const WORST_URL =
+  'https://magaza.example/kampanyalar/yaz-sonu-indirimi?utm_source=crm&utm_medium=email&utm_campaign=yaz_sonu_sepet_hatirlatma'
+const WORST_PROMPT = `Afyonkarahisar'da yaşayan ve ${WORST_URL} sayfasına bakıp almayanlara 🎉 duyur; konu satırında "yalnızca bugün" geçsin, ücretsiz kargodan söz etme, teklif ayın son günü bitsin.`
+
+/** The longest, shortest and largest values a real campaign can carry, all at once. */
+const worst = () =>
+  ready({
+    prompt: WORST_PROMPT,
+    audience: {
+      ...audience,
+      description:
+        "Afyonkarahisar, Kahramanmaraş veya Çanakkale'de yaşayan, 25-40 yaş arası, son 30 günde sepetine en az 3 ürün ekleyen, son 60 günde ayakkabı veya çanta kategorisinden en az 2 kez alışveriş yapan ve son 7 günde hiç satın alma yapmayan kadın müşteriler.",
+      unique_recipients: 1_250_000,
+      include_blocked: true,
+      unsupported: [
+        'son_90_gunluk_hareketli_ortalama_musteri_yasam_boyu_degeri yüksek olanlar',
+        'Hava durumu yağmurlu olan şehirler',
+      ],
+      unsupported_acknowledged: true,
+    },
+    channels: [
+      sms({
+        recipients: 1,
+        blocked: [{ reason: 'reason_from_the_future', count: 1 }],
+        content: {
+          ...smsContent,
+          text: `Bugün %15 indirim: ${WORST_URL.replace('https://', '')}`,
+          issues: [{ field: 'text', code: 'discount_changed', severity: 'warning' }],
+        },
+      }),
+      email({
+        recipients: 1_250_000,
+        blocked: [{ reason: 'mailbox_not_found', count: 104_128 }],
+        content: {
+          ...emailContent,
+          subject: "Muvaffakiyetsizleştiricileştiriveremeyebileceklerimizden misiniz? %15 indirim",
+          heading: 'A',
+          paragraphs: Array.from({ length: 6 }, () => `Merhaba {{first_name}}, ${WORST_URL}`),
+          button_text: 'Sepetime geri dön ve %15 indirimimi hemen kullan',
+          button_url: WORST_URL,
+          issues: [{ field: 'subject', code: 'code_from_the_future', severity: 'warning' }],
+        },
+      }),
+    ],
+  })
+
 /** Shows this state, then lets the sending go on from it. */
 const goesOn = (campaign: Campaign): Step[] => [state(campaign), ...send(campaign, Date.now())]
 
@@ -117,6 +163,17 @@ export const scenarios = {
         }),
       ),
     ],
+  },
+  'en-kotu-veri': {
+    label: 'En kötü gerçekçi veri',
+    group: 'Hazırlık',
+    list: () =>
+      campaignList(200).map((item, i) => ({
+        ...item,
+        prompt: [WORST_PROMPT, 'SMS at', `👟 ${WORST_URL}`][i % 3] ?? '',
+        channels: item.channels.map((c, j) => ({ ...c, target: j === 0 ? 1 : 1_250_000 })),
+      })),
+    steps: () => [state(worst())],
   },
   'kapali-adresler': {
     label: 'Kapalı adresler',

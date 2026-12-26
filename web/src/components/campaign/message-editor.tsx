@@ -56,6 +56,8 @@ export function MessageEditor({ channel, edit }: { channel: Channel; edit: Edit 
     setEdit(name, { seen, mine: { ...mine, [field]: text } })
   const field = (key: string) => ({
     id: `${id}-${key}`,
+    name: key,
+    autoComplete: 'off',
     value: mine[key] ?? '',
     readOnly: save.isPending,
     onChange: (event: { target: { value: string } }) => write(key, event.target.value),
@@ -124,7 +126,7 @@ export function MessageEditor({ channel, edit }: { channel: Channel; edit: Edit 
       {conflict && hasCode(save.error, 'stale_version') ? null : <ActionError error={save.error} />}
       <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" disabled={!!busy || empty || save.isPending}>
-          {save.isPending ? 'Kaydediliyor' : conflict ? 'Benimkini kaydet' : 'Kaydet'}
+          {save.isPending ? 'Kaydediliyor…' : conflict ? 'Benimkini kaydet' : 'Kaydet'}
         </Button>
         {conflict ? null : (
           <Button type="button" variant="outline" disabled={save.isPending} onClick={close}>

@@ -37,6 +37,8 @@ export type EmailText = {
   heading: string
   paragraphs: string[]
   button_text: string
+  /** Known once the text is final. The marketer checks where the button leads before launching. */
+  button_url?: string
 }
 
 /** Without `optOut` the text is still being written. */
@@ -50,7 +52,7 @@ export function EmailPreview({ email, optOut }: { email: EmailText; optOut?: str
     if (writing && atEnd.current && box.current) box.current.scrollTop = box.current.scrollHeight
   })
 
-  const { subject, heading, paragraphs, button_text } = email
+  const { subject, heading, paragraphs, button_text, button_url } = email
   const last = button_text ? 'button' : paragraphs.length ? 'text' : heading ? 'heading' : 'subject'
   return (
     <div
@@ -87,6 +89,9 @@ export function EmailPreview({ email, optOut }: { email: EmailText; optOut?: str
           <span className="rounded-md bg-primary px-4 py-2 font-medium text-primary-foreground">
             {button_text}
           </span>
+        ) : null}
+        {button_url ? (
+          <p className="text-sm text-muted-foreground">Düğme şu adresi açar: {button_url}</p>
         ) : null}
       </div>
       {writing ? null : (

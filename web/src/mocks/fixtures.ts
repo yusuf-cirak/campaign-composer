@@ -74,15 +74,11 @@ export const generation = (
 })
 
 export function campaign(status: CampaignStatus, over: Partial<Campaign> = {}): Campaign {
-  const launched = ['queued', 'sending', 'completed'].includes(status)
   return {
     id: 'demo',
     prompt: PROMPT,
     status,
     version: 1,
-    created_at: fromNow(-20 * MINUTE),
-    launched_at: launched ? fromNow(-10 * MINUTE) : null,
-    finished_at: status === 'completed' ? fromNow(-MINUTE) : null,
     server_time: fromNow(0),
     rejection_reason: null,
     failure: null,
@@ -123,7 +119,6 @@ export function delivery(
 
 export const meta: Meta = {
   mode: 'test',
-  model: 'mock',
   example_prompts: [
     { title: 'Terk edilen sepet', text: PROMPT },
     {

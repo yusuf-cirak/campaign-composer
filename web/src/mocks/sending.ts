@@ -76,7 +76,7 @@ export function send(campaign: Campaign, from: number): Step[] {
     current = {
       ...current,
       channels,
-      ...(done && { status: 'completed', finished_at: current.finished_at ?? isoAt(now) }),
+      ...(done && { status: 'completed' }),
     }
     steps.push(state(current, SECOND))
   }
@@ -85,7 +85,7 @@ export function send(campaign: Campaign, from: number): Step[] {
 
 /** Launched: the recipients are written first, then both channels start (spec §6). */
 export function launched(campaign: Campaign, at: number): Step[] {
-  const queued: Campaign = { ...campaign, status: 'queued', launched_at: isoAt(at) }
+  const queued: Campaign = { ...campaign, status: 'queued' }
   const sending: Campaign = {
     ...queued,
     status: 'sending',

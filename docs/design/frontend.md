@@ -29,6 +29,7 @@ Bu dosya her ekranın backend'den istediği veriyi ve spec'teki eksikleri tutar.
 | Desteklenmeyen koşullar ve onay durumu | Onay ve başlatma uyarısı |
 | Seçili kanallar; kapalı kanalın saklanan metni | Kanal geri açılınca metni göstermek |
 | Metinler, ret metni, alan başına doğrulama hataları ve uyarıları | Canlı yazım, Mesajlar ve Kontrol adımları |
+| Email düğmesinin adresi (`button_url`) | Kesin email önizlemesinde düğmenin altında; pazarlamacı bağlantının nereye gittiğini başlatmadan görür |
 
 ## `/campaigns/$id`, takip
 

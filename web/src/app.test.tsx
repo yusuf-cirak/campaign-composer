@@ -61,7 +61,7 @@ test('a server that is down shows loading, then an error inside the page layout'
   worker.use(http.get('/api/campaigns/:id', () => new HttpResponse(null, { status: 502 })))
   const router = createAppRouter(createMemoryHistory({ initialEntries: ['/campaigns/demo'] }))
   const screen = await render(<RouterProvider router={router} />)
-  await expect.element(screen.getByText('Yükleniyor')).toBeVisible()
+  await expect.element(screen.getByText('Yükleniyor…')).toBeVisible()
   const main = screen.getByRole('main')
   await expect.element(main.getByText('Sayfa açılamadı'), { timeout: 8_000 }).toBeVisible()
 }, 10_000)

@@ -24,9 +24,9 @@ const stateOf = (delivery: Delivery | null) =>
   `${delivery?.status}:${delivery?.pause?.paused_at ?? ''}`
 
 const labels: Record<Control, { act: string; busy: string; done: string }> = {
-  pause: { act: 'Durdur', busy: 'Durduruluyor', done: 'durduruldu' },
-  resume: { act: 'Devam et', busy: 'Sürdürülüyor', done: 'gönderimi sürüyor' },
-  finish: { act: 'Bitir', busy: 'Bitiriliyor', done: 'gönderimi bitiriliyor' },
+  pause: { act: 'Durdur', busy: 'Durduruluyor…', done: 'durduruldu' },
+  resume: { act: 'Devam et', busy: 'Sürdürülüyor…', done: 'gönderimi sürüyor' },
+  finish: { act: 'Bitir', busy: 'Bitiriliyor…', done: 'gönderimi bitiriliyor' },
 }
 
 function question(control: Control, name: ChannelName, delivery: Delivery) {

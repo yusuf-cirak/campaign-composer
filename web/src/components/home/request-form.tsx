@@ -95,7 +95,7 @@ export function RequestForm({ examples, initialPrompt }: Props) {
           </div>
         </div>
         <Button type="submit" disabled={create.isPending || !prompt.trim()}>
-          {create.isPending ? 'Gönderiliyor' : 'Kampanyayı hazırla'}
+          {create.isPending ? 'Gönderiliyor…' : 'Kampanyayı hazırla'}
         </Button>
       </div>
     </form>

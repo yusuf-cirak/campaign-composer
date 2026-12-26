@@ -81,6 +81,21 @@
   body {
     @apply bg-background text-foreground tabular-nums;
   }
+  a,
+  button,
+  label {
+    touch-action: manipulation;
+  }
+  /* Movement stops, the end state shows at once. Nothing is told by movement alone. */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
 }
 
 /* One fill per delivery status. The patterns, not the colours, tell them apart (D49). */
