@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Durdurma ve bitiş), §7, §8; D44, D48
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Durdurma ve bitiş), §7, §8; D44, D48, D51
 
 ## Ne yapılacak
 
@@ -32,4 +32,6 @@ Metni herkeste reddedilen kampanyanın kanalı kendiliğinden durur. Pazarlamac�
 - [ ] Yoldaki istek sırasında durdurulunca sonuçlar yine doğru yazılır
 - [ ] Durdur, Devam et ve Bitir onay ister; Bitir kaç kişiye gönderilmeyeceğini yazar
 - [ ] Durdurulmuş kanalı olan kampanya geçmiş listesinin başında "Karar bekliyor" olarak görünür
+- [ ] Telefonda hangi kanalın karar beklediği kaydırmadan görünür; kanal satırına dokununca karar düğmeleri görünür olur
+- [ ] Karar kutusu durdurulan kanalın kartındadır; onay pencerelerinde odak **Vazgeç** düğmesinde başlar
 - [ ] Başka kimliğin kampanyası durdurulamaz, 404 döner

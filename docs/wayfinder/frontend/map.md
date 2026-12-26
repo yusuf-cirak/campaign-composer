@@ -24,12 +24,12 @@ Onaylanmış ekranlar, kütüphaneler ve yaklaşım; `web/` altında sahte API y
 - [Spec'te ekranın ihtiyaç duyduğu eksikler](issues/03-spec-eksikleri.md): test modu yalnızca örnekleri yanıtlar, örnekler `GET /api/meta` ile gelir, kampanyanın adı yoktur, farklı kişi sayısı sabit hedef olarak gösterilir (D3, D37, D46).
 - [SSE istemcisi ve sahte akış araştırması](issues/04-sse-arastirmasi.md): `EventSource` yeterli, ama kalıcı kapanma, sayfa yenileme ve 6 bağlantı sınırı bizim çözmemizi ister; MSW sahte akışı destekler, `Last-Event-ID` denemesi yapamaz.
 - [Hazırlık görünümü](issues/05-hazirlik-taslaklari.md): istek ekranı, kitle ve metinlerin sırayla dolduğu canlı yazım, ardından Kitle, Mesajlar, Kontrol adımları; talimat alanı **Düzenleme iste** ile açılır (D50).
+- [Canlı takip görünümü](issues/06-takip-taslaklari.md): her kanalın kendi kartı vardır; durum, karar kutusu, çubuk ve yedi sayı aynı karttadır, telefonda kartlar alt alta durur ve üstte iki kanalın durumunu gösteren satır kalır (D51).
 
 ## Not yet specified
 
 - **Kalıcı prototip:** Taslaklar ve kütüphaneler seçilince bir veya birkaç ticket'a bölünecek. Sahte senaryoların listesi ve nasıl seçileceği de o zaman belli olur.
 - **Ana sayfa:** Yerleşimi hazırlık taslağında seçildi. Uzun geçmiş listesi ve boş hali kalıcı prototipte netleşir.
-- **Telefon görünümü:** Takip, Durdur, Devam et ve Bitir'in telefondaki yerleşimi takip taslağına bağlıdır.
 - **Son kontrol:** `web-design-guidelines` ve `break-ui` bulguları ile `frontend.md` ve `spec.md` arasındaki uyum.
 
 ## Out of scope

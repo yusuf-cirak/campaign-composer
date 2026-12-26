@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §7; D17, D26, D43, D44, D49
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §7; D17, D26, D43, D44, D49, D51
 
 ## Ne yapılacak
 
@@ -31,4 +31,5 @@ Pazarlamacı başlattığı kampanyanın hedef, teslim edilen, sonuç bekleyen, 
 - [ ] 429'da kanalın durduğu ve kalan süre görünür
 - [ ] Aynı kampanyayı 5 sekme izlerken DB'ye saniyede en fazla 1 sayaç sorgusu gider
 - [ ] SMS ve email sayıları ayrı görünür; kampanya ancak seçili bütün kanallar tamamlanınca "Tamamlandı" olur
+- [ ] Her kanalın durumu, çubuğu ve sayıları kendi kartındadır; 360 px genişlikte yatay taşma olmaz
 - [ ] Farklı kişi sayısı başlıkta görünür ve gönderim sürerken değişmez

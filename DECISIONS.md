@@ -441,6 +441,20 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Elenen seçenekler:** [ADR 0023](docs/adr/0023-hazirlik-yerlesimi.md)
 
+### D51. Takip ekranında her kanalın kendi kartı vardır
+**Karar:**
+- **Kart:** SMS ve email yan yana iki karttır; telefonda SMS üstte, email altta durur. Kartta sırayla kanalın durumu ve **Durdur**, varsa karar kutusu veya bekleme notu, çubuk ve yedi durumun listesi bulunur.
+- **Kanal satırı:** Kartlar alt altayken üstte iki kanalın adı ve durumu yan yana durur, kaydırınca da görünür kalır. Durdurulan kanal koyu renkte "Karar bekliyor" yazar. Dokununca ekran o kanalın kartına iner.
+- **Liste:** Sayısı 0 olan durum da soluk olarak görünür. Atlanan, başarısız ve doğrulanamayan sayılarının nedenleri kendi satırının altındadır.
+- **Karar kutusu:** Durdurulan kanalın neden durduğunu, kaç kişinin beklediğini, kalan süreyi ve devam etmenin sonucunu yazar. **Devam et** ve **Bitir** bu kutudadır.
+- **Onay pencereleri:** **Durdur**, **Devam et** ve **Bitir** onay ister, odak **Vazgeç** düğmesinde başlar.
+- **Metinler ve kural:** **Giden metinler ve kural** bağlantısıyla salt okunur pencerede açılır.
+- **Bağlantı koparsa** son sayılar saatleriyle kalır ve gönderimin bu ekrandan bağımsız sürdüğü yazılır.
+
+**Neden:** Kanallar ayrı durur ve ayrı biter (D14, D44). Kararı verirken gereken neden ve sayılar aynı kartta olur. Kanal satırı olmasaydı telefonda SMS sürerken durdurulan email, kaydırılmadan görülmezdi.
+
+**Elenen seçenekler:** [ADR 0024](docs/adr/0024-takip-yerlesimi.md)
+
 ## Test
 
 ### D28. Testler mock LLM, eval gerçek Claude kullanır
