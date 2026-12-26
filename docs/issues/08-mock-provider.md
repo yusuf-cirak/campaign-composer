@@ -2,11 +2,11 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §9; D21, D22
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Webhook), §9; D21, D22, D42
 
 ## Ne yapılacak
 
-SMS ve email için batch kabul eden, zaman zaman hata, gecikme ve 429 üreten bağımsız servis. Testler davranışını senaryoyla belirler.
+Twilio'yu örnek alan bağımsız SMS ve email servisi. İsteği kabul eder, sonucu imzalı webhook ile sonradan bildirir. Zaman zaman hata, gecikme ve 429 üretir. Testler davranışını senaryoyla belirler.
 
 ## Önce bitmesi gerekenler
 
@@ -18,11 +18,15 @@ SMS ve email için batch kabul eden, zaman zaman hata, gecikme ve 429 üreten ba
 
 ## Kabul kriterleri
 
-- [ ] En fazla 100 mesajlık batch kabul eder ve mesaj başına sonuç döner
-- [ ] Kayan 1 saniyelik pencerede kanal başına 100'ü aşan istek 429 alır; iki kanal birbirini etkilemez
+- [ ] Tek içerik ve kişi başına değişken alır, 202 ve `operationId` döner; yanıtta kişi sonucu bulunmaz
+- [ ] Her kişinin sonucunu etiketleriyle birlikte imzalı webhook olarak yollar
+- [ ] Kayan 1 saniyelik pencerede kanal başına 100 alıcıyı aşan istek 429 alır; iki kanal birbirini etkilemez
 - [ ] `Retry-After` hem saniye hem HTTP tarihi olarak döner
+- [ ] `batch_id` sorgusu kabul edilen kişileri ve durumlarını döner; sorgunun hata vermesi senaryoyla üretilebilir
 - [ ] "Kabul et ama yanıt verme" durumu üretilebilir
-- [ ] Tekilleştirme açıkken aynı `message_id` bir kez teslim edilir; kapalıyken iki kez
-- [ ] Sorgu açıkken ID ile sonuç döner; kapalıyken desteklenmediğini bildirir
+- [ ] 400 yanıtı hatalı kişiyi göstererek veya göstermeden üretilebilir
+- [ ] Webhook geç, çift, sırasız veya hiç gelmeyecek şekilde ayarlanabilir
+- [ ] Webhook 5xx alınca SMS olayı yeniden yollanmaz, email olayı yollanır
+- [ ] Spec §9'daki bütün kişi sonuçları üretilebilir; kalıcı adres hataları aynı adreste hep aynıdır
 - [ ] Oranlar ayardan gelir; aynı rastgelelik anahtarı aynı sırayı üretir
 - [ ] `/admin` dışarıdan erişilemez

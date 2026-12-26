@@ -1,22 +1,33 @@
 # Belirsiz sonuçta son sözü provider söyler
 
-Retry davranışı hata türüne göre değişir. Mesajın gidip gitmediği bilinmiyorsa sırayla Postgres'e, Valkey'deki sonuç kopyasına ve provider'a bakılır.
+Retry davranışı hata türüne göre değişir: sorun kişideyse kişinin hakkı azalır, kanaldaysa kimsenin hakkı yanmaz. Mesajın gidip gitmediği bilinmiyorsa sırayla Postgres'e, Valkey'deki kabul kaydına ve provider'a bakılır.
 
-Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D21, D22.
+Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D21, D22, D44, D45.
 
-## Değerlendirilip eklenmeyenler ve sonuçları
+## Hata sınıflarında elenen seçenekler
 
-- Provider kesintisini deneme hakkı yakmadan beklemek: eklenmedi. Uzun kesintide kişiler 5 denemeyi tüketip `failed` olabilir.
-- Mesaja 24 saatlik son kullanma süresi: eklenmedi. Kanal uzun süre duraklarsa mesaj geç gidebilir.
-- Art arda gelen 400 yanıtlarında kanalı durdurmak: eklenmedi. Bozuk istek üretirsek birçok kişi `failed` olabilir.
+- 503'te kişinin deneme hakkını düşürmek (önceki tasarım): uzun kesintide numarası sağlam kişiler `failed` olurdu.
+- Kişi hatasını 30 saniye içinde 5 kez denemek (önceki tasarım): kapalı telefon bu sürede açılmaz, denemeler boşa gider.
+- Tümü 400 alan batch'i ikiye bölerek hatalıyı aramak (önceki tasarım): yaklaşık 14 istek ve kanalda yaklaşık 15 saniye demektir. Twilio hatada kişinin sırasını döndüğü için gerekmez.
+- Geciken email'i bizim tekrar etmemiz: Twilio zaten dener, aynı email iki kez gidebilir.
+- Mesaja süre sınırı koymamak (önceki tasarım): kesinti hakkı yakmadığı için sınır olmazsa mesaj günler sonra gidebilir.
 
-## Elenen seçenekler
+## Durdurma ve adres kapatmada elenen seçenekler
+
+- Art arda 5 içerik reddinde durdurmak: ret kişiye özel olabilir. Turdaki herkesin aynı nedenle reddedilmesi beklenir.
+- Kampanyayı hiç durdurmamak: metin herkes için reddediliyorsa kalan bütün istekler boşa gider.
+- Durdurulan kampanyanın metnini düzeltmek: aynı kampanyada farklı mesajlar gitmiş olur. Pazarlamacı yeni kampanya açar.
+- Her kalıcı hatada adresi hemen kapatmak: 30005 kesin değildir, sağlam numara kaybedilebilir.
+- Kapalı adresi tek tek elle açmak: müşteri ekranı gerekir. Kampanya anahtarı aynı ihtiyacı karşılar.
+
+## Belirsiz sonuçta elenen seçenekler
 
 - Cache'i tek koruma yapmak: cache silinirse gitmiş mesaj "gitmedi" görünür ve ikinci kez gider. Bu yüzden Valkey'deki kayıt yalnızca varsa kanıt sayılır.
-- Sonucu yalnızca Postgres'e yazmak (önceki tasarım): Provider yanıt verip Postgres yazması başarısız olursa sonuç kaybolur. Provider sorgu desteklemiyorsa bu çift mesaja yol açabilir.
-- Kopyayı `message_id` ile saklamak: tekrar denemede kimlik aynı kaldığı için eski denemenin sonucu yenisinin sanılabilir. Anahtar `batch_id`'dir.
+- Kabulü yalnızca Postgres'e yazmak: Provider yanıt verip Postgres yazması başarısız olursa bilgi kaybolur.
+- Kaydı kişi kimliğiyle saklamak: eski denemenin kaydı yenisinin sanılabilir. Anahtar `batch_id`'dir.
 - Valkey yazmasını beklemek: Valkey yavaşlarsa gönderim de yavaşlar.
+- Mock'ta aynı mesajı tekilleştirmek (önceki tasarım): Twilio dokümanlarında karşılığı bulunamadı; gerçekte olmayan bir güvenceye dayanmış olurduk.
 
-## Kopyanın kapatmadığı an
+## Kabul kaydının kapatmadığı an
 
-İstek yoldayken, yanıt gelmeden çökülürse sonuç hiçbir yere yazılmamıştır. Goroutine yazmayı bitirmeden süreç ölürse de kopya oluşmaz. İki durumda da provider'a sorulur.
+İstek yoldayken, yanıt gelmeden çökülürse kabul hiçbir yere yazılmamıştır. Goroutine yazmayı bitirmeden süreç ölürse de kayıt oluşmaz. İki durumda da provider'a sorulur.

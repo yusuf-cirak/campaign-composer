@@ -36,7 +36,8 @@ Bu komutlar case'in şartıdır; adları ve davranışları korunur.
 - **AI kişisel veri görmez.** Prompt, telefon ve email loglara yazılmaz.
 - **Retry tek katmandadır ve bizim kodumuzdadır.** Kullanılan kütüphanenin kendi retry'ını kapat.
 - **River işi tekrarlar, mesajı tekrarlamaz.** Yeniden başlayan gönderim işi sırayla Postgres'e, Valkey'e ve provider'a bakar. Yeniden başlayan AI işi önce kayıtlı yanıta bakar; AI'ı en fazla bir kez daha çağırır.
-- **Valkey yardımcıdır, gerçek kayıt Postgres'tedir.** AI metninin canlı akışını ve provider sonuçlarının kopyasını tutar. Valkey'de kayıt yoksa "gitmedi" sayılmaz, provider'a sorulur. Valkey kapalıyken gönderim sürer.
+- **Valkey yardımcıdır, gerçek kayıt Postgres'tedir.** AI metninin canlı akışını ve provider'ın kabul kayıtlarını tutar. Valkey'de kayıt yoksa "gitmedi" sayılmaz, provider'a sorulur. Valkey kapalıyken gönderim sürer.
+- **Kabul teslim değildir.** Kesin sonuç webhook'la veya kontrol işiyle gelir. Webhook geç, çift, sırasız gelebilir veya hiç gelmeyebilir; imzası doğrulanmadan işlenmez.
 - **İzin, retry dahil her gönderimden hemen önce kontrol edilir.**
 - **Tekilliği ve durum geçişlerini Postgres garanti eder:** unique key ve koşullu `UPDATE`. "Önce kontrol et, sonra yaz" yarışa açıktır.
 - **Mesajlar yalnızca mock provider'a gider,** canlı modda da.
@@ -52,10 +53,10 @@ Tek Go projesi, sade servis katmanları (D38). Modular monolith kullanılmaz. Kl
 
 | Sorumluluk alanı | Kapsadığı |
 |---|---|
-| `audience` | Müşteriler, davranışlar, izinler, katalog, kural doğrulama ve SQL |
+| `audience` | Müşteriler, davranışlar, izinler, kapalı adresler, katalog, kural doğrulama ve SQL |
 | `composer` | LLM çağrıları, prompt'lar, çıktı kontrolü, AI bütçesi |
 | `campaign` | Kampanya durumu, düzenleme, başlatma, ekrana sunum |
-| `delivery` | Gönderim kayıtları, limit, retry, provider istemcisi, sayaçlar |
+| `delivery` | Gönderim kayıtları, limit, retry, provider istemcisi, webhook, kontrol işi, durdurma, sayaçlar |
 
 ## Kullanılacak skill'ler
 

@@ -11,18 +11,18 @@ Kararlar [DECISIONS.md](../DECISIONS.md) dosyasında, elenen seçenekler [adr/](
 3. Backend kuralı doğrular ve her kanal için kişi sayısını hesaplar.
 4. **İçerik çağrısı:** AI seçili kanalların metnini üretir, metin ekrana akar.
 5. Backend metni doğrular. Pazarlamacı elle veya talimatla düzeltir.
-6. Pazarlamacı başlatır. Worker'lar gönderir, ekran sayıları canlı gösterir.
+6. Pazarlamacı başlatır. Worker'lar gönderir, provider sonuçları webhook ile bildirir, ekran sayıları canlı gösterir.
 
 ## 2. Servisler
 
 | Servis | Görev |
 |---|---|
 | `web` | React arayüzü. nginx sunar ve `/api` isteklerini iletir. SSE için buffering kapalıdır |
-| `api` | HTTP API ve SSE. AI'ı kendisi çağırmaz. Tek kopya çalışır |
-| `worker` | River işleri (AI üretimi, alıcı hazırlama, gönderim zinciri, durum olayları, izin değiştirici, temizlik). Birden çok kopya çalışabilir |
+| `api` | HTTP API, SSE ve provider webhook'u. AI'ı kendisi çağırmaz. Tek kopya çalışır |
+| `worker` | River işleri (AI üretimi, alıcı hazırlama, gönderim zinciri, webhook olayları, kontrol işi, durum olayları, izin değiştirici, temizlik). Birden çok kopya çalışabilir |
 | `mock-provider` | Sahte SMS ve email servisi |
 | `postgres` | Veri ve River işleri |
-| `valkey` | Süren AI üretiminin canlı metni ve provider sonuçlarının kopyası. AOF `everysec` açıktır, verisi volume'da durur, bellek dolunca kayıt silmez (`noeviction`) |
+| `valkey` | Süren AI üretiminin canlı metni ve provider'ın kabul kayıtları. AOF `everysec` açıktır, verisi volume'da durur, bellek dolunca kayıt silmez (`noeviction`) |
 | `otel-lgtm` | İz, metrik, log ve hazır dashboard |
 
 **Teknolojiler:** Go 1.27.4+, Fiber v3, pgx, goose, River, valkey-go, Bifrost; React, TypeScript, Vite, TanStack Router ve Query, shadcn.
@@ -39,10 +39,10 @@ Kod yapısı henüz seçilmedi (D38). Aşağıdaki tablo klasörleri değil, han
 
 | Alan | Tablolar | Sorumluluğu |
 |---|---|---|
-| `audience` | `customers`, `customer_behaviors` | Katalog, kural doğrulama, sayma, ID listesi, son kontrol, izin kapatma |
+| `audience` | `customers`, `customer_behaviors`, `address_blocks` | Katalog, kural doğrulama, sayma, ID listesi, son kontrol, izin ve adres kapatma |
 | `composer` | `ai_calls`, `ai_budget` | Kural üretme, içerik üretme, içerik doğrulama |
 | `campaign` | `campaigns` | Kampanya durumu, düzenleme, başlatma |
-| `delivery` | `jobs`, `campaign_channels`, `campaign_stats`, `deliveries`, `channel_state` | Hazırlama, gönderim, sayaçlar |
+| `delivery` | `jobs`, `campaign_channels`, `campaign_stats`, `deliveries`, `channel_state`, `webhook_events` | Hazırlama, gönderim, webhook, kontrol işi, durdurma, sayaçlar |
 
 River tabloları ayrı `river` şemasındadır. Durum olayları (`campaign.launched`, `delivery.expanded`, `delivery.completed`, `delivery.failed`), durumu değiştiren transaction'da River işi olarak yazılır.
 
@@ -54,18 +54,21 @@ River tabloları ayrı `river` şemasındadır. Durum olayları (`campaign.launc
 |---|---|
 | `customers` | `id`, `first_name`, `last_name`, `email`, `phone`, `city`, `birth_date`, `gender`, `registered_at`, `sms_consent`, `email_consent` |
 | `customer_behaviors` | `event_id`, `customer_id`, `behavior_type`, `behavior_key`, `value_text`, `value_numeric`, `occurred_at`. PK: `event_id + behavior_key`. Değer kolonlarından tam olarak biri doludur |
-| `campaigns` | `id`, `owner_id`, `prompt`, `status`, `version`, `generation_id`, `brief`, `rule`, `unsupported`, `unsupported_ack_at`, `sms_text`, `email_subject`, `email_body`, `launched_at`, `finished_at` |
-| `jobs` | `campaign_id` (PK), kural, metin ve kanalların başlatma anındaki kopyası, `launched_at`, `expanded_at`, `finished_at` |
-| `campaign_channels` | `campaign_id`, `channel`, `target_count`, `last_served_at` |
+| `campaigns` | `id`, `owner_id`, `prompt`, `status`, `version`, `generation_id`, `brief`, `rule`, `unsupported`, `unsupported_ack_at`, `include_blocked`, `sms_text`, `email_subject`, `email_body`, `launched_at`, `finished_at` |
+| `address_blocks` | `id`, `customer_id`, `channel`, `address_hash`, `reason`, `provider_code`, `campaign_id`, `created_at`, `blocked_at`, `lifted_at`. Unique: `campaign_id + customer_id + channel` |
+| `jobs` | `campaign_id` (PK), kural, metin, kanallar ve `include_blocked` değerinin başlatma anındaki kopyası, `launched_at`, `expanded_at`, `finished_at` |
+| `campaign_channels` | `campaign_id`, `channel`, `status`, `target_count`, `last_served_at`, `pause_reason`, `accepted_reason`, `paused_at`, `expires_at`, `finished_at` |
 | `campaign_stats` | `campaign_id`, `channel`, `status`, `reason`, `count`. PK: ilk dört kolon |
-| `deliveries` | `id` (provider'a giden `message_id`), `campaign_id`, `customer_id`, `channel`, `status`, `reason`, `attempts`, `ambiguous_attempts`, `next_attempt_at`, `batch_id`. Unique: `campaign_id + customer_id + channel` |
-| `channel_state` | `channel`, `next_send_at`, `paused_until`, `pause_reason`, `consecutive_failures` |
+| `deliveries` | `id`, `campaign_id`, `customer_id`, `channel`, `status`, `reason`, `attempts`, `ambiguous_attempts`, `next_attempt_at`, `batch_id`, `provider_sent_at`, `next_check_at`. Unique: `campaign_id + customer_id + channel` |
+| `webhook_events` | `event_id` (PK), `delivery_id`, `batch_id`, `status`, `error_code`, `occurred_at`, `received_at`, `processed_at`. Telefon, email ve ham gövde saklanmaz |
+| `channel_state` | `channel`, `next_send_at`, `turn_no`, `paused_until`, `pause_reason`, `consecutive_failures` |
 | `ai_calls` | `id`, `campaign_id`, `kind`, `instruction`, `model`, `status` (`queued`, `running`, `succeeded`, `failed`), `runs`, `raw_response`, `error`, token sayıları, `cost_usd`. Bir satır bir üretimdir; otomatik düzeltme ve retry aynı satıra eklenir |
 | `ai_budget` | `day`, `reserved_usd`, `spent_usd` |
 
 - Her davranış olayı, özelliklerine ek olarak `behavior_key = 'event'`, `value_numeric = 1` satırı yazar. Özelliksiz koşullar bu satırı sayar.
 - `customer_behaviors` index'leri: `(behavior_type, behavior_key, value_text, occurred_at, customer_id)` ve aynı sırayla `value_numeric`. İkisi de yalnızca dolu değerleri kapsar.
-- Sıradaki kişileri seçmek için `deliveries` üzerinde yalnızca `pending` satırları kapsayan `(channel, campaign_id, next_attempt_at)` index'i vardır.
+- Sıradaki kişileri seçmek için `deliveries` üzerinde yalnızca `pending` satırları kapsayan `(channel, campaign_id, next_attempt_at)` index'i vardır. `batch_id` ve sonuç bekleyenlerin `next_check_at` kolonu da index'lidir.
+- `address_blocks`: `blocked_at` dolu, `lifted_at` boş ve `address_hash` müşterinin şimdiki adresiyle aynıysa adres kapalıdır. `blocked_at` boş satır, 30005 için sayılan ilk hatadır.
 
 ### Kampanya durumları
 
@@ -75,11 +78,31 @@ River tabloları ayrı `river` şemasındadır. Durum olayları (`campaign.launc
 - `generating` → `failed`: AI çağrısı başarısızdır. Pazarlamacı yeniden dener.
 - `queued` → `failed`: alıcı hazırlama 5 denemede başarılamadı. Hiç mesaj gitmemiştir, neden ekranda gösterilir.
 - `ready` durumunda düzenleme yapılabilir; `queued` ve sonrası değiştirilemez.
-- Dakikada bir çalışan kontrol, `queued` veya `running` görünen ama yaşayan River işi kalmamış üretimi `failed` yapar ve kilidi açar. Kampanya hâlâ `generating` ise o da `failed` olur.
+- Dakikada bir çalışan üretim kontrolü, `queued` veya `running` görünen ama yaşayan River işi kalmamış üretimi `failed` yapar ve kilidi açar. Kampanya hâlâ `generating` ise o da `failed` olur.
+
+### Kampanya kanalı durumları
+
+| Durum | Anlamı |
+|---|---|
+| `sending` | Kanal tur alır |
+| `paused` | Tur almaz, pazarlamacının kararını bekler |
+| `finishing` | Bitirildi, kalan satırlar `skipped` yapılıyor |
+| `completed` | Gönderilecek veya tekrar denenebilecek kimse yok |
 
 ### Gönderim durumları
 
-`pending`, `sending`, `unknown`, `sent`, `skipped`, `failed`. Son üçü kesindir ve değişmez.
+| Durum | Anlamı | Kesin mi |
+|---|---|---|
+| `pending` | Gönderilmeyi veya tekrar denenmeyi bekliyor | Hayır |
+| `sending` | İstek yolda, belki gitti | Hayır |
+| `unknown` | İstek yanıtsız kaldı, provider'a sorulacak | Hayır |
+| `provider_sent` | Provider kabul etti, sonuç bekleniyor | Hayır |
+| `delivered` | Teslim edildi | Evet |
+| `failed` | Gitmedi, tekrar denenmeyecek | Evet |
+| `skipped` | İzin, kural veya bitirme nedeniyle gönderilmedi | Evet |
+| `unconfirmed` | Sonuç hiç gelmedi, tekrar gönderilmez | Yalnızca geç gelen sonuçla `delivered`, `failed` veya `skipped` olur |
+
+Tekrar bekleyen kişi `pending` durumunda, `reason = 'retry'` ile durur; sayaçta ilk gönderimlerden bu şekilde ayrılır.
 
 ## 4. Segment kuralı
 
@@ -108,6 +131,8 @@ AI şemaları iç içe (recursive) yapıyı desteklemez. Kural bu yüzden iki se
 - `within_days` 1-365 arasındadır. En fazla 10 grup ve grup başına 10 koşul olabilir.
 - Boş kural reddedilir. Herkese gönderim ancak AI bunu açıkça `everyone: true` ile belirtirse ve ekranda uyarıyla mümkündür.
 - Şehir ve kategori değerleri bilinen listeyle karşılaştırılır; bilinmeyen değer desteklenmeyen koşul sayılır.
+
+**Kapalı adresler:** Sayım, hazırlama ve son kontrol, o kanalda adresi kapalı müşterileri dışarıda bırakır. `include_blocked` açıksa dahil edilirler. Ekran, dışarıda kalanları nedene göre sayar.
 
 **SQL:** Kolon adları ve operatörler koddaki sabitlerden, bütün değerler parametreden gelir. Aynı `event_id` satırları `where` koşullarını birlikte sağlamalıdır.
 
@@ -197,57 +222,102 @@ Sonuç yalnızca `generation_id` ve `runs` hâlâ bu çalıştırmaya aitse yaz�
 ### Hazırlama
 
 1. River işi bir worker'a verir. Aynı kampanya için ikinci bir iş açılmaz.
-2. Worker, işteki kural, metin ve kanalları `delivery.jobs` tablosuna kopyalar.
-3. Her kanal için kurala uyan ve izni olan kişilerin ID'lerini 5.000'erlik sayfalarla alır, `ON CONFLICT DO NOTHING` ile `deliveries` tablosuna yazar.
-4. Son sayfadan sonra tek transaction'da `target_count`, `pending` sayacı, `expanded_at` `delivery.expanded` işi ve kanalın gönderim işi yazılır. Gönderim ancak bundan sonra başlar.
+2. Worker, işteki kural, metin, kanallar ve `include_blocked` değerini `jobs` tablosuna kopyalar.
+3. Her kanal için kurala uyan, izni olan ve adresi açık kişilerin ID'lerini 5.000'erlik sayfalarla alır, `ON CONFLICT DO NOTHING` ile `deliveries` tablosuna yazar.
+4. Son sayfadan sonra tek transaction'da `campaign_channels` satırı (`sending`, `expires_at` başlatmadan 24 saat sonra), `target_count`, `pending` sayacı, `expanded_at`, `delivery.expanded` işi ve kanalın gönderim işi yazılır. Gönderim ancak bundan sonra başlar.
 5. `expanded_at` doluysa iş tekrar yapılmaz. Yarıda kalırsa baştan çalışması zararsızdır.
 6. İş zaman aşımı 5 dakika, deneme sayısı 5'tir; çöken iş en geç 6 dakikada yeniden başlar. Hakkı biten işin kampanyasını dakikada bir çalışan kontrol `failed` yapar; böylece son denemede çöken worker kampanyayı askıda bırakmaz.
 
 ### Gönderim zinciri
 
-Her kanalın kendi River kuyruğu ve aynı anda en fazla bir gönderim işi vardır. Bunu River'ın kanal bazlı unique işi sağlar. Bir iş şu adımları izler:
+Her kanalın kendi River kuyruğu ve aynı anda en fazla bir gönderim işi vardır. Bunu River'ın kanal bazlı unique işi sağlar. Bir iş, yani bir tur, şu adımları izler:
 
-1. **Durum:** Kanal duraklatıldıysa sonraki işi `paused_until` anına açar ve biter.
-2. **Yarım kalanlar:** Kanalda `sending` kalmış satır varsa önceki iş yarıda kesilmiştir. Satırların `batch_id` değeriyle Valkey'deki sonuç kopyasına bakılır; kopya varsa sonuçlar 7. adımdaki gibi yazılır. Kopyası olmayanlar `unknown` olur. Zamanı gelen `unknown` satırlar provider'a sorulur.
-3. **Seçim:** Bekleyeni olan kampanyalar `campaign_stats` tablosundan bulunur. Zamanı gelmiş 100 satır bu kampanyalardan eşit pay alınarak seçilir. Payını dolduramayan kampanyanın yeri diğerlerine verilir. Kampanya sayısı 100'ü aşarsa `last_served_at` değeri en eski olanlar önce gelir.
-4. **Sıra:** `channel_state.next_send_at` tek `UPDATE` ile 1,05 saniye ileri alınır. Kalan bekleme DB saatine göre döner, worker yerel monotonik saatle bekler.
-5. **Son kontrol:** 100 ID için izni ve kuralı tek sorguda kontrol edilir, uygun olanların adres ve adı alınır. Uymayanlar `skipped`, kalanlar yeni bir `batch_id` ile `sending` olur. Bu, göndermeden önce toplu olarak kaydedilir.
-6. **Çağrı:** Worker sırasına 50 ms'den fazla geç kaldıysa göndermez, satırları `pending` yapar ve yeni sıra alır. Zaman aşımı 10 saniyedir.
-7. **Yazma:** Tek transaction'da ve toplu `UPDATE` ile sonuçlar, kampanyaya göre gruplanmış sayaçlar, sonraki gönderim işi ve bu işin tamamlandığı yazılır. Sonuç yalnızca satır hâlâ `sending` ve `batch_id` aynıysa yazılır; sayaçlar gerçekten değişen satır kadar artar. DB hatasında 5 kez artan beklemeyle denenir.
+1. **Durum:** Kanal beklemedeyse sonraki işi `paused_until` anına açar ve biter.
+2. **Yarım kalanlar:** Kanalda `sending` kalmış satır varsa önceki iş yarıda kesilmiştir. `batch_id` ile Valkey'deki kabul kaydına bakılır; kayıt varsa satırlar `provider_sent` olur, yoksa `unknown` olur. Zamanı gelen `unknown` satırlar provider'a sorulur.
+3. **Kampanya seçimi:** `campaign_channels.status = 'sending'` olan ve zamanı gelmiş bekleyeni bulunan kampanyalardan `last_served_at` değeri en eski olan seçilir. Yalnızca tekrarı kalan kampanyalar, ilk gönderim bekleyen kampanya varken `turn_no` değerinin 10'a bölündüğü turlarda seçilebilir.
+4. **Kişi seçimi:** O kampanyadan 90 ilk gönderim ve zamanı gelmiş 10 tekrar alınır. Dolmayan yeri diğer taraf kullanır, toplam 100'ü geçmez.
+5. **Sıra:** `channel_state.next_send_at` tek `UPDATE` ile 1,05 saniye ileri alınır. Kalan bekleme DB saatine göre döner, worker yerel monotonik saatle bekler.
+6. **Son kontrol:** Kampanya kanalının hâlâ `sending` olduğu, izin, adres ve kural tek sorguda kontrol edilir; uygun olanların adresi ve adı alınır. Uymayanlar `skipped`, kalanlar yeni bir `batch_id` ile `sending` olur. Bu, göndermeden önce toplu olarak kaydedilir.
+7. **Çağrı:** Worker sırasına 50 ms'den fazla geç kaldıysa göndermez, satırları `pending` yapar ve yeni sıra alır. İstek tek içerik, kişi başına değişkenler ve iki etiket taşır: `delivery_id` ve `batch_id`. Zaman aşımı 10 saniyedir.
+8. **Yazma:** 202 gelirse tek transaction'da satırlar `provider_sent` olur; sayaçlar, sonraki gönderim işi ve bu işin tamamlandığı yazılır. Satır yalnızca hâlâ `sending` ve `batch_id` aynıysa değişir; webhook daha önce geldiyse onun yazdığı sonuç korunur. DB hatasında 5 kez artan beklemeyle denenir.
 
-   **Sonuç kopyası:** Provider yanıtı gelir gelmez ayrı bir goroutine bütün batch'in sonucunu tek komutla `send:{batch_id}` anahtarına yazar. Süre sınırı 100 ms, saklama süresi 24 saattir. İçinde yalnızca `message_id` ve sonuç kodları bulunur. Hata loglanır ve sayılır, gönderim beklemez. Düzgün kapanmada goroutine'in bitmesi beklenir.
+   **Kabul kaydı:** Yanıt gelir gelmez ayrı bir goroutine `operationId` değerini tek komutla `send:{batch_id}` anahtarına yazar. Süre sınırı 100 ms, saklama süresi 24 saattir. Hata loglanır ve sayılır, gönderim beklemez. Düzgün kapanmada goroutine'in bitmesi beklenir.
 
 Gönderilecek kimse yoksa sonraki iş en yakın `next_attempt_at` anına açılır. Bekleyen hiç kalmadıysa zincir biter. 5 saniyede bir çalışan periyodik iş, bekleyeni olan ama işi olmayan kanalın zincirini yeniden başlatır.
 
 Gönderim işinin zaman aşımı 30 saniye, kurtarma süresi 60 saniyedir. İş hata alırsa River onu yeniden başlatır; 2. adım çift gönderimi önler.
 
+**Kilit sırası:** Gönderim, webhook, kontrol ve bitirme işleri tek transaction'da önce `deliveries` satırlarını `id` sırasıyla, sonra `campaign_stats` satırlarını primary key sırasıyla kilitler. Sayaç yalnızca durumu gerçekten değişen satır kadar değişir.
+
+### Webhook
+
+`POST /webhooks/{channel}` yalnızca iç ağdan açılır, nginx dışarı vermez.
+
+1. `api` ham gövdenin HMAC-SHA256 imzasını ve zaman damgasını kontrol eder. İmza yanlışsa veya damga 5 dakikadan eskiyse 403 döner. Gövde en fazla 1 MB'tır.
+2. Tek transaction'da olaylar `ON CONFLICT DO NOTHING` ile `webhook_events` tablosuna ve tek bir unique `webhook.process` işi yazılır. Ardından 200 döner.
+3. `worker` işlenmemiş olayları en fazla 1.000'erlik gruplarla alır. Sonuçlar, sayaçlar ve `processed_at` aynı transaction'da yazılır.
+4. 5 saniyede bir çalışan periyodik iş, işlenmemiş olay varken işi olmayan durumu düzeltir.
+5. İşlenmiş olaylar 7 gün sonra silinir.
+
+**Eşleme:** Olay `delivery_id` etiketiyle bulunur. `delivered` her denemeden kabul edilir ve kesinleşmemiş satırı, `unconfirmed` dahil, `delivered` yapar; tekrar bekleyen kişi de yeniden gönderilmez. Diğer sonuçlar yalnızca `batch_id` satırdakiyle aynıysa uygulanır. Bilinmeyen `delivery_id` loglanır ve işlenmiş sayılır.
+
+| Olay | Sonuç |
+|---|---|
+| `delivered` | `delivered`; adres kapalıysa açılır |
+| `undelivered`, telefona ulaşılamadı (SMS) | Tekrar hakkı varsa `pending` ve `retry`, yoksa `failed` |
+| `deferred` (email) | Durum değişmez, beklenir |
+| Kalıcı adres hatası | `failed`; adres D45'e göre kapatılır |
+| STOP | `skipped`, kanal izni kapanır |
+| `spamreport` | Durum değişmez, kanal izni kapanır |
+| İçerik reddi | `failed`, neden `content_rejected`; durdurma kontrolü yapılır |
+| Tanınmayan hata kodu | `failed`, kod saklanır ve metrikte sayılır |
+
+Kanal `completed` veya `finishing` ise ya da gönderim `unconfirmed` olmuşsa yeni tekrar açılmaz, satır `failed` olur.
+
+### Kontrol işi
+
+- Dakikada bir çalışır. SMS'te 5, email'de 15 dakikadır `provider_sent` olan satırları `batch_id` etiketiyle toplu sorar. Aralık her soruda ikiye katlanır, en fazla 1 saattir.
+- Gelen sonuç webhook ile aynı kurallardan geçer.
+- SMS'te 1 saat, email'de 72 saat sonra hâlâ sonuç yoksa satır `unconfirmed` olur.
+- Sorgu hata alırsa sonuç yok sayılmaz, sonraki turda yeniden sorulur.
+- Aynı iş `expires_at` anı geçmiş `pending` satırları `failed` (`expired`), 24 saattir karar verilmemiş `paused` kanalları `finishing` yapar.
+
 ### Hata sınıfları
 
 D21'deki tabloya ek olarak:
-- 500 ve 502 yanıtları belirsiz sayılır, çünkü istek provider'a ulaşmıştır.
-- Bekleme: `min(2^deneme saniye, 60)` ve tam jitter. 5 denemeden sonra `failed`.
+- 500, 502 ve 504 belirsiz sayılır, çünkü istek provider'a ulaşmış olabilir.
+- Kişi hatasında bekleme 1, 5 ve 15 dakikadır, ayardan değişir. Kanal doluysa tekrar daha geç yapılabilir.
+- 503 ve bağlantı hatasında kanal `min(2^consecutive_failures saniye, 60)` ve jitter kadar bekler. Satırlar `pending` olur, `attempts` artmaz.
 - `Retry-After` yoksa veya okunamıyorsa kanal 5 saniye durur. Yeni süre öncekini kısaltamaz.
-- Art arda 5 kanal hatasında kanal 30 saniye durur, sonra tek batch ile denenir.
 - 401 ve 403'te kanal `auth` nedeniyle durur, dakikada bir denenir ve ekranda gösterilir.
+- 400 yanıtındaki `context` (örneğin `$.to[17].address`) hatalı kişiyi gösterir. O kişi `failed` olur, diğerleri `pending` durumuna döner ve hakları yanmaz. `context` bir kişiyi göstermiyorsa satırlar `pending` olur ve kampanya kanalı `request_rejected` nedeniyle durdurulur.
 
 ### Belirsiz sonuç
 
-1. Timeout alan veya `sending` durumunda kalıp Valkey'de sonuç kopyası bulunmayan satır `unknown` olur. Valkey kapalıysa kopya yok sayılır.
-2. En az 10 saniye sonra provider'a `message_id` ile sorulur, bulunamazsa 10 saniye sonra bir kez daha.
-3. Bulunursa provider'ın sonucu yazılır. Sorgunun kendisi hata alırsa "bulunamadı" sayılmaz, beklenip yeniden sorulur.
-4. Bulunamazsa satır `pending` olur ve izin kontrolü dahil zincire yeniden girer. İki tekrardan sonra hâlâ belirsizse `failed`, neden `unknown_outcome`.
+1. Yanıtsız kalan veya `sending` durumunda kalıp Valkey'de kabul kaydı bulunmayan satır `unknown` olur. Valkey kapalıysa kayıt yok sayılır.
+2. En az 10 saniye sonra provider'a `batch_id` ile sorulur, bulunamazsa 10 saniye sonra bir kez daha.
+3. Bulunan kişiler `provider_sent` veya bildirilen sonuç olur. Sorgunun kendisi hata alırsa "bulunamadı" sayılmaz, beklenip yeniden sorulur.
+4. Bulunamayan satır `pending` olur ve izin kontrolü dahil zincire yeniden girer. İki tekrardan sonra hâlâ belirsizse `failed`, neden `unknown_outcome`.
 
-`pending` satır hiç gönderilmemiştir ve doğrudan seçilebilir. `sent` satır bir daha seçilmez.
+### Durdurma ve bitiş
 
-### Bitiş ve temizlik
+- **Sistem:** Bir batch'in bütün kişileri `content_rejected` olduğunda kanal, nedeni `accepted_reason` ile aynı değilse `paused` olur.
+- **Pazarlamacı:** `pause` yalnızca `sending`, `resume` ve `finish` yalnızca `paused` kanalda çalışır. Üçü de koşullu `UPDATE`'tir. `resume` ve `finish` isteği ekranda görünen `paused_at` değerini taşır; geç gelen eski istek yeni bir durdurmayı kaldıramaz.
+- **`resume`:** Kanal `sending` olur, `accepted_reason` yazılır, `expires_at` durdurulan süre kadar ileri alınır ve gönderim işi açılır.
+- **`finish`:** Kanal `finishing` olur. River işi kalan `pending` satırları 5.000'erlik parçalarla `skipped` yapar; neden pazarlamacı bitirdiyse `cancelled`, süre dolduysa `pause_expired` olur.
+- Yoldaki istek durdurulmaz, sonucu normal işlenir.
 
-`expanded_at` dolu ve kesinleşmemiş satır yoksa sonuçlarla aynı transaction'da `delivery.completed` işi yazılır ve kampanya `completed` olur. `deliveries` satırları bitişten 7 gün sonra silinir, sayaçlar kalır.
+**Tamamlanma:** `expanded_at` dolu, kanal `sending` veya `finishing` ve `pending`, `sending`, `unknown` satır yoksa kanal `completed` olur. SMS'te ayrıca `provider_sent` satır kalmamalıdır. Son kanal da bitince aynı transaction'da `delivery.completed` işi yazılır ve kampanya `completed` olur. Kontrolü, son satırı değiştiren iş yapar.
+
+`deliveries` satırları bitişten 7 gün sonra silinir, sayaçlar kalır.
 
 ## 7. Canlı takip
 
 - `api`, ekranı açık olan her kampanyanın sayılarını `campaign_stats` tablosundan saniyede bir okur ve değiştiyse SSE ile yollar.
 - Aynı kampanyayı izleyen bütün sekmeler tek okumayı paylaşır. İzleyen yoksa okuma yapılmaz.
-- Ekran: hedef, gönderilen, bekleyen, atlanan ve başarısız sayıları; nedenler; kanalın duraklama nedeni ve bitiş anı.
+- Ekran: hedef, teslim edilen, sonuç bekleyen, tekrar denenecek, bekleyen, atlanan, başarısız ve doğrulanamayan sayıları; nedenler; kanalın bekleme nedeni ve bitiş anı.
+- `paused` kanalda neden, etkilenen sayı, kalan karar süresi ve **Devam et**, **Bitir** düğmeleri görünür. Devam etmenin sonucu düğmenin yanında yazar.
+- Tamamlanmış kampanyada sonuç bekleyen varsa ayrıca yazılır ve sayılar güncellenmeye devam eder.
 
 ## 8. HTTP API
 
@@ -263,10 +333,14 @@ D21'deki tabloya ek olarak:
 | PATCH | `/api/campaigns/:id/content/:channel` | Elle düzenler |
 | PATCH | `/api/campaigns/:id/channels` | Kanalları değiştirir |
 | POST | `/api/campaigns/:id/acknowledge-unsupported` | Desteklenmeyen koşulları onaylar |
+| PATCH | `/api/campaigns/:id/audience` | "Kapalı adresleri de dene" anahtarını değiştirir, yeni sayıyı döner |
 | POST | `/api/campaigns/:id/launch` | Başlatır |
+| POST | `/api/campaigns/:id/channels/:channel/pause` | Gönderimi durdurur |
+| POST | `/api/campaigns/:id/channels/:channel/resume` | Durdurulan gönderimi sürdürür |
+| POST | `/api/campaigns/:id/channels/:channel/finish` | Durdurulan gönderimi bitirir |
 
 - Kampanya oluşturma, iki `revise` ve `acknowledge-unsupported` AI çağrısı başlatabildiği için `Idempotency-Key` ister (§5).
-- Var olan kampanyayı değiştiren her istek `version` taşır, eskiyse 409 döner.
+- Başlatılmamış kampanyayı değiştiren her istek `version` taşır, eskiyse 409 döner. Durdurma isteklerinin koşulu kanalın durumudur (§6), uymazsa 409 döner.
 - Kitle değişirse desteklenmeyen koşul onayı sıfırlanır.
 - Başkasının kampanyası 404 döner.
 - Cookie `HttpOnly` ve `SameSite=Strict`; değiştiren isteklerde `Origin` kontrol edilir.
@@ -274,18 +348,22 @@ D21'deki tabloya ek olarak:
 
 ## 9. Mock provider
 
+Davranışı Twilio'yu örnek alır (D42), birebir kopyası değildir.
+
 | Yol | Davranış |
 |---|---|
-| `POST /v1/{channel}/messages` | En fazla 100 mesaj alır, mesaj başına sonuç döner |
-| `POST /v1/{channel}/messages/lookup` | `message_id` listesiyle sonuç döner |
-| `POST /admin/scenario` | Testler için sıradaki yanıtları belirler |
-| `GET /admin/received` | Gerçekten "teslim edilen" mesajları verir |
+| `POST /v1/{channel}/messages` | Tek `content` ve `to[]` alır. Her alıcıda `address`, `variables` ve `tags` bulunur. 202 ve `operationId` döner |
+| `GET /v1/{channel}/messages?batch_id=` | O batch'te kabul edilen kişilerin etiketlerini, durumunu ve hata kodunu döner |
+| `POST /admin/scenario` | Testler için sıradaki yanıtları ve webhook davranışını belirler |
+| `GET /admin/received` | Kabul edilen ve gerçekten "teslim edilen" mesajları verir |
 
-- Kanal başına kayan 1 saniyelik pencerede 100 mesaj sınırını kendisi uygular.
+- Kanal başına kayan 1 saniyelik pencerede 100 alıcı sınırını kendisi uygular.
+- Sonuçları imzalı webhook ile, etiketleri geri yollayarak bildirir. SMS webhook'u 5xx yanıtında yeniden denenmez, email webhook'u uzayan aralıklarla yeniden denenir.
 - Rastgele hata, gecikme ve 429 oranları ayardan gelir. `Retry-After` sırayla saniye ve HTTP tarihi olarak döner.
-- "Kabul et ama yanıt verme" durumunu üretir.
-- Kişi hataları: geçersiz adres, geçici hata, alıcı reddi.
-- `DEDUPE_ENABLED` ve `LOOKUP_ENABLED` varsayılan açıktır.
+- **İstek hataları:** 429, 503, 500, 401, kişiyi gösteren ve göstermeyen 400, kabul edip yanıt vermeme.
+- **Kişi sonuçları:** teslim, telefon kapalı (30003), numara bilinmiyor (30005), sabit hat (30006), spam filtresi (30007), STOP (21610), var olmayan email, geciken email, spam şikâyeti.
+- **Webhook sorunları:** geç, çift, sırasız ve hiç gelmeyen.
+- Kalıcı adres hataları adrese göre sabittir: sabit hat her zaman sabit hattır. Rastgele olsaydı her kampanya sağlam adresleri kapatır ve hazır kitleler erirdi.
 - `/admin` yalnızca iç ağdan erişilir.
 
 ## 10. Seed
@@ -297,8 +375,8 @@ D21'deki tabloya ek olarak:
 
 ## 11. Gözlemlenebilirlik
 
-- İz: istek → River işi → AI çağrısı; başlatma → River işi → hazırlama → batch → provider. River işi iz bilgisini taşır.
-- Metrikler: kanal ve nedene göre gönderim, retry, 429, belirsiz sonuç, kurtarılan iş, yeniden başlatılan zincir, bekleyen satır, en eski bekleyen River işinin yaşı, provider süresi, AI çağrısı, token ve maliyet, çökme sonrası yeniden çağrılan veya kayıtlı yanıttan kurtarılan üretim, Valkey hatası, sonuç kopyasından kurtarılan gönderim.
+- İz: istek → River işi → AI çağrısı; başlatma → River işi → hazırlama → batch → provider → webhook. Webhook, `batch_id` ile asıl ize bağlanır. River işi iz bilgisini taşır.
+- Metrikler: kanal ve nedene göre gönderim, retry, 429, belirsiz sonuç, sonuç bekleyen gönderim, doğrulanamayan gönderim, webhook gecikmesi, çift ve reddedilen webhook, kontrol işinin bulduğu sonuç, durdurulan kanal, kapatılan adres, olası çift gönderim, kurtarılan iş, yeniden başlatılan zincir, bekleyen satır, en eski bekleyen River işinin yaşı, provider süresi, AI çağrısı, token ve maliyet, çökme sonrası yeniden çağrılan veya kayıtlı yanıttan kurtarılan üretim, Valkey hatası, kabul kaydından kurtarılan gönderim.
 - Loglara prompt, telefon ve email yazılmaz.
 
 ## 12. Testler
@@ -315,4 +393,4 @@ DECISIONS.md D28'deki durumlara ek olarak kanıtlanacaklar:
 
 ## 13. Bilinçli olarak yapılmayanlar
 
-Kampanyayı durdurma ve zamanlama, kampanyalar arası tekrar kontrolü, birden çok `api` kopyası, teslim raporu (provider'ın kabulü `sent` sayılır), kullanıcı grubu başına template, HTTPS sonlandırma.
+İleri tarihli gönderim, başlatılmış kampanyanın metnini değiştirme, müşteri ekranı, kampanyalar arası tekrar kontrolü, birden çok `api` kopyası, gelen SMS'i işleme (STOP bilgisi provider'dan gelir), kullanıcı grubu başına template, HTTPS sonlandırma.

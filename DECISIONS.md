@@ -25,7 +25,7 @@ Terimler [GLOSSARY.md](GLOSSARY.md) dosyasındadır.
 **Elenen seçenekler:** [ADR 0001](docs/adr/0001-davranis-verisi-key-value.md)
 
 ### D3. Kitle sayısı başlatmadan önce gösterilir
-**Karar:** Sayı, segment kuralı ve kanal izni birlikte uygulanarak hesaplanır. Sayı 0 ise kampanya başlatılamaz.
+**Karar:** Sayı; segment kuralı, kanal izni ve kapalı adresler (D45) birlikte uygulanarak hesaplanır. Sayı 0 ise kampanya başlatılamaz.
 
 **Neden:** Pazarlamacı yanlış veya boş bir kitleyi para harcanmadan ve mesaj gitmeden görür.
 
@@ -147,12 +147,12 @@ Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte
 **Neden:** "Aynı mesaj iki kez gitmez" kuralını uygulama kodu değil, veritabanı garanti eder.
 
 ### D14. SMS ve email ayrı yönetilir
-**Karar:** Her kanalın sırası, limiti, `Retry-After` beklemesi ve circuit breaker'ı ayrıdır.
+**Karar:** Her kanalın sırası, limiti, `Retry-After` beklemesi ve durdurulması ayrıdır. SMS ve email ayrı isteklerle gider, metinleri farklı olabilir.
 
 **Neden:** Bir kanaldaki sorun diğerini durdurmamalıdır. İki kanalı da sunan provider'larda bile limitler ve hatalar farklıdır.
 
 ### D15. Arka plan işleri River ile Postgres'te çalışır
-**Karar:** Kampanya durumu ve "alıcıları hazırla" işi aynı transaction'da yazılır. İşleri [River](https://github.com/riverqueue/river) yürütür. Hangfire gibi, uygulamanın kendi veritabanını kullanan açık kaynaklı bir Go kütüphanesidir. Şu işler River'dadır: AI üretimi (D27), alıcı hazırlama, gönderim zinciri (D19), durum olayları, temizlik ve izin değiştirici.
+**Karar:** Kampanya durumu ve "alıcıları hazırla" işi aynı transaction'da yazılır. İşleri [River](https://github.com/riverqueue/river) yürütür. Hangfire gibi, uygulamanın kendi veritabanını kullanan açık kaynaklı bir Go kütüphanesidir. Şu işler River'dadır: AI üretimi (D27), alıcı hazırlama, gönderim zinciri (D19), webhook olaylarının işlenmesi ve kontrol işi (D43), durum olayları, temizlik ve izin değiştirici.
 
 **Neden:** İş ile durum [birlikte kaydedilir veya birlikte iptal olur](https://riverqueue.com/docs/transactional-enqueueing). Başlatılan kampanya kaybolmaz. Kendi kuyruğumuzu, outbox tablomuzu ve zamanlayıcımızı yazmayız.
 
@@ -182,7 +182,7 @@ Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte
 ### D17. Kişi bazlı kayıt tutulur, ekran sayaçlardan beslenir
 **Karar:** `deliveries` kişi durumunu, `campaign_stats` kanal, sonuç ve neden bazında sayıları tutar. İkisi aynı transaction'da güncellenir. `deliveries` satırları kampanya bittikten 7 gün sonra silinir.
 
-**Neden:** Pazarlamacı tek tek kişileri değil toplamları görmek ister. Ancak worker yarıda çökerse sayaç kime gönderildiğini söyleyemez. Saniyede 100 limiti nedeniyle kişi bazlı kayıt Postgres için düşük bir yüktür.
+**Neden:** Pazarlamacı tek tek kişileri değil toplamları görmek ister. Ancak worker yarıda çökerse sayaç kime gönderildiğini söyleyemez. Webhook'tan gelen sonuç da kişinin satırına yazılır. Saniyede 100 limiti nedeniyle kişi bazlı kayıt Postgres için düşük bir yüktür.
 
 **Elenen seçenekler:** [ADR 0006](docs/adr/0006-kisi-kaydi-deliveries.md)
 
@@ -191,26 +191,33 @@ Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte
 
 **Neden:** "Bu kampanyanın bir kaydı varsa iş yapılmıştır" kontrolü, yazma yarıda kesilirse kalan kişileri sessizce kaybeder.
 
-### D19. Kanal başına tek gönderim zinciri vardır
-**Karar:** Her kanalda aynı anda tek bir River işi çalışır. İş 100 kişi alır, sırasını bekler, izinleri kontrol eder, tek istekle gönderir. Sonuçları, kampanya sayaçlarını ve sonraki işi aynı transaction'da yazar. Böylece kanalın gönderim sonuçlarını aynı anda tek bir iş yazar (single writer). 100 kişi, bekleyeni olan kampanyalardan eşit pay alınarak seçilir.
+### D19. Kanal başına tek gönderim zinciri vardır, her turda tek kampanya gider
+**Karar:** Her kanalda aynı anda tek bir River gönderim işi çalışır. İş sırası gelen kampanyayı seçer, en fazla 100 kişisini alır, sırasını bekler, izinleri kontrol eder ve tek istekle gönderir. Kabul sonucunu, kampanya sayaçlarını ve sonraki işi aynı transaction'da yazar.
+
+**Bir turun seçimi:**
+- Kampanyalar turları sırayla alır. En uzun süredir tur almayan kampanya önce gelir.
+- 100 yerin 90'ı ilk gönderimlere, 10'u zamanı gelmiş tekrarlara ayrılır. Bir taraf dolmazsa yerini öbürü kullanır.
+- Yalnızca tekrarı kalan kampanyalar, ilk gönderim bekleyen başka kampanya varken 10 turdan en fazla birini alır.
 
 **Neden:**
-- Worker'lar aynı satır için yarışmaz, kendi sahiplenme kodumuz gerekmez.
+- Twilio'nun [toplu isteği](https://www.twilio.com/docs/bulk-messaging/api/message-resource) tek içerik alır (D42). Reddin hangi kampanyaya ait olduğu da belli olur.
+- Sürekli hata alan kişiler ilk gönderimleri en fazla yaklaşık %11 geciktirir. Tekrarlar da kanal hiç boşalmasa bile yapılır.
 - Bir milyon kişilik kampanya, 50 kişilik kampanyayı saatlerce bekletmez.
-- Farklı kampanyaların kişileri aynı istekte gider, sıra boşa harcanmaz.
-- Sonuç ile sayaç ayrışamaz.
-- Veritabanına batch başına iki toplu yazma yapılır: göndermeden önce `sending`, gönderdikten sonra sonuç.
+- Gönderim işleri aynı satır için yarışmaz, kendi sahiplenme kodumuz gerekmez.
+
+**Sayaçlar:** Gönderim, webhook, kontrol ve bitirme işleri aynı satırlara yazabilir. Hepsi önce `deliveries`, sonra `campaign_stats` satırlarını aynı sırayla kilitler. Sayaç yalnızca durumu gerçekten değişen satır kadar değişir.
 
 **Zincir koparsa:** 5 saniyede bir çalışan periyodik iş, bekleyen kişi varsa zinciri yeniden başlatır.
 
 **Bilinen sınırlar:**
+- 10'ar kişilik 10 kampanya, 1 yerine yaklaşık 10 saniye sürer.
 - Aynı kanalda paralel gönderim yoktur. Provider yaklaşık 1 saniyeden yavaşsa hız düşer; 3 saniyede yaklaşık 33 mesaj/sn (hesap).
 - Worker çökerse o kanal, iş kurtarılana kadar yaklaşık 1 dakika durur.
 
 **Elenen seçenekler:** [ADR 0008](docs/adr/0008-kanal-basina-tek-zincir.md)
 
 ### D20. Kanal başına saniyede en fazla 100 mesaj, worker sayısından bağımsızdır
-**Karar:** Bütün worker'lar her kanal için veritabanındaki tek satırdan sıra alır. Sıralar 1,05 saniye aralıklıdır ve bir sırada en fazla 100 mesaj gider. Sırasına 50 ms'den fazla geç kalan worker göndermez, yeni sıra alır. Aktif kampanyalar 100 kişilik payı eşit bölüşür.
+**Karar:** Bütün worker'lar her kanal için veritabanındaki tek satırdan sıra alır. Sıralar 1,05 saniye aralıklıdır ve bir sırada en fazla 100 mesaj gider. Sırasına 50 ms'den fazla geç kalan worker göndermez, yeni sıra alır. Aktif kampanyalar turları sırayla alır (D19).
 
 **Neden:** Worker sayısını artırmak limiti değiştirmemelidir. Limit, alma (claim) anında değil gönderme anında uygulanır, çünkü provider gönderme hızını ölçer. 1 milyon kişilik kampanya kanalı yaklaşık 3 saat doldurur; küçük kampanya bunu beklememelidir.
 
@@ -221,36 +228,90 @@ Limit küçük bir interface'in arkasındadır; trafik çok artarsa yalnızca bu
 **Elenen seçenekler:** [ADR 0009](docs/adr/0009-hiz-limiti-postgreste.md)
 
 ### D21. Hatalar sınıflarına göre ele alınır
+Hatanın bir kısmı istek yanıtında, kişiye ait olanlar webhook ile sonradan gelir (D43).
 
 | Durum | Davranış | Neden |
 |---|---|---|
-| Bağlantı kurulamadı, 503, geçici alıcı hatası | Artan bekleme ve jitter ile en fazla 5 deneme | Mesajın gitmediği biliniyor, sorun geçici |
-| 429 | Kanala `paused_until` yazılır, sonraki iş o ana açılır, deneme hakkı yanmaz | Sorun kişide değil kanalda; beklerken worker meşgul edilmez |
-| Belirsiz: timeout, 504, çökme | D22 | Gidip gitmediği bilinmiyor |
-| Geçersiz numara, hard bounce | Tekrar yok, `failed` | Tekrar sonucu değiştirmez |
-| STOP, spam şikâyeti | `skipped`, o kanalın izni kapatılır | Alıcı mesaj istemiyor |
+| SMS: telefona ulaşılamadı | 1, 5 ve 15 dakika arayla 3 tekrar, sonra `failed` | Kapalı telefon birkaç saniyede açılmaz |
+| Email: gecikti | Biz tekrar etmeyiz, sonuç beklenir | Twilio [72 saate kadar kendisi dener](https://www.twilio.com/docs/email/concepts/deliverability/deferrals); biz de denersek iki email gidebilir |
+| Kalıcı adres hatası | Tekrar yok, `failed`; adres D45'e göre kapatılır | Tekrar sonucu değiştirmez |
+| STOP | `skipped`, o kanalın izni kapanır | Alıcı mesaj istemiyor |
+| Spam şikâyeti | Gönderim `delivered` kalır, o kanalın izni kapanır | Mesaj ulaşmıştır, kişi yenisini istemiyor |
+| İçerik reddi | Tekrar yok, `failed`; herkes reddedilirse D44 | Aynı metin yine reddedilir |
+| 429 | Kanal `Retry-After` kadar durur, kimsenin hakkı yanmaz | Sorun kişide değil kanalda |
+| 503, bağlantı kurulamadı | Kanal 60 saniyeye kadar uzayan aralıklarla dener, kimsenin hakkı yanmaz | Kesinti sağlam kişileri `failed` yapmamalı |
+| Belirsiz: timeout, 500, 502, 504, çökme | D22 | Gidip gitmediği bilinmiyor |
 | 401, 403 | Kanal durur, alarm verir | Hata bizde; alıcılar `failed` olmamalı |
-| Batch'in bir kısmı hatalı | Yalnızca hatalı kişiler tekrar sıraya girer | Başarılı olanlara ikinci mesaj gitmez |
-| Tüm batch 400 | Batch ikiye bölünüp tekrar denenir | Tek bozuk kayıt diğerlerini engellemez |
-| Art arda hatalar | Circuit breaker kanalı duraklatır | Kapalı provider'a boşuna istek gitmez |
+| Tüm istek 400, hatalı kişi belli | O kişi `failed`, kalanlar yeniden sıraya girer | Tek bozuk kayıt diğerlerini engellemez |
+| Tüm istek 400, hatalı kişi belli değil | Kampanyanın o kanalı durdurulur (D44) | İstek tek kampanyaya aittir, sorun içeriktedir |
 
-`Retry-After` saniye ve HTTP tarihi formatlarında okunur.
+Başlatmadan 24 saat sonra hâlâ gönderilememiş kişi `failed` olur; durdurulan süre sayılmaz. `Retry-After` saniye ve HTTP tarihi formatlarında okunur. Sınıf yalnızca HTTP koduna değil, provider'ın hata koduna da bakılarak seçilir.
 
 **Elenen seçenekler:** [ADR 0010](docs/adr/0010-retry-ve-belirsiz-sonuc.md)
 
 ### D22. Belirsiz sonuç önce provider'a sorulur, bulunamazsa tekrar gönderilir
-**Karar:** Sıra şöyledir: önce `deliveries` satırına bakılır, `sent` ise iş biter. `sending` kaldıysa Valkey'deki sonuç kopyasına bakılır. Kopya yoksa provider'a sorulur. Ancak orada da yoksa yeniden gönderilir. Her mesajın kendi `message_id` değeri vardır. Provider'a bu ID ile iki kez sorulur; bulunamazsa aynı ID ile en fazla 2 kez tekrar gönderilir. Mock provider'da sorgu ve tekilleştirme ayrı ayrı kapatılabilir, varsayılan açıktır.
+**Karar:** Yanıtsız kalan istekte sıra şöyledir: önce `deliveries` satırına bakılır, `sending` değilse iş biter. `sending` kaldıysa Valkey'deki kabul kaydına bakılır. Kayıt yoksa provider'a `batch_id` etiketiyle iki kez sorulur. Orada da yoksa izin yeniden kontrol edilir ve kişi yeni bir batch ile, en fazla 2 kez, tekrar gönderilir.
 
-**Sonuç kopyası:** Provider yanıt verince ayrı bir goroutine, batch'in sonuçlarını Valkey'e yazar. Ana akış bunu beklemez ve aynı anda Postgres'e yazar. Kopyanın bulunması kanıttır, bulunmaması "gitmedi" demek değildir.
+**Kabul kaydı:** Provider isteği kabul edince ayrı bir goroutine, batch'in `operationId` değerini Valkey'e yazar. Ana akış bunu beklemez ve aynı anda Postgres'e yazar. Kaydın bulunması kanıttır, bulunmaması "gitmedi" demek değildir.
 
-**Neden:** Nadir durumda çift mesaj, hiç gitmeyen mesajdan iyidir. Sorgu, çift gönderim ihtimalini azaltır. Anahtar batch'e değil kişiye aittir, çünkü çökme sonrası batch'in üyeleri değişir.
+**Neden:** Nadir durumda çift mesaj, hiç gitmeyen mesajdan iyidir. Sorgu, çift gönderim ihtimalini azaltır.
 
-**Bilinen sınır:** Sorgu ve tekilleştirme desteği olmayan provider'da çift gönderim tamamen önlenemez.
+**Bilinen sınır:** Okunan Twilio dokümanlarında idempotency anahtarı bulunamadı. Provider isteği iki sorgudan da sonra işlerse kişi iki mesaj alabilir.
 
 **Elenen seçenekler:** [ADR 0010](docs/adr/0010-retry-ve-belirsiz-sonuc.md)
 
+### D42. Mock provider Twilio'yu örnek alır
+**Karar:** SMS ve email, Twilio'nun toplu gönderim biçimini kullanır: istek başına tek içerik, kişiye özel değişkenler ve etiketler. Yanıt 202 ve `operationId` değeridir; kişilerin sonucu sonradan gelir. Bizim isteğimiz en fazla 100 kişiliktir. Email webhook'u, yine Twilio'nun olan SendGrid'i örnek alır.
+
+**Neden:** Gerçek servisler mesajın telefona ulaştığını istek anında bilmez. Bütün hataları anında dönen bir mock, gerçek hayattaki en zor durumları gizler. İki kanal aynı biçimde çalıştığı için tek istemci yeter.
+
+**Bilinen sınırlar:**
+- Twilio'nun toplu SMS API'si [beta](https://www.twilio.com/docs/bulk-messaging) durumundadır. Yalnızca davranışı örnek alınır.
+- Kişi etiketinin webhook'ta geri geldiği SendGrid'de yazılıdır, Twilio SMS dokümanında bulunamadı. Mock'ta geri geldiği varsayılır.
+
+**Elenen seçenekler:** [ADR 0017](docs/adr/0017-twilio-ornek-alindi.md)
+
+### D43. Sonuç webhook ile gelir, gelmezse kontrol işi sorar
+**Karar:** Kabul edilen gönderim `provider_sent` olur. `api` webhook'un imzasını doğrular, olayı ve onu işleyecek River işini aynı transaction'da yazar, 200 döner. `worker` olayları toplu işler. Olay kimliği unique'tir.
+
+**Kontrol işi:** Dakikada bir, uzun süredir `provider_sent` kalanları provider'a sorar. SMS'te 1 saat, email'de 72 saat sonuç gelmezse gönderim `unconfirmed` olur ve tekrar gönderilmez.
+
+**Sıra karışırsa:** `delivered`, hangi denemeden gelirse gelsin geçerlidir. Hata yalnızca kişinin son denemesine aitse işlenir. Kesin sonuç geri alınmaz. `unconfirmed` sonradan `delivered` veya `failed` olabilir, ama yeni tekrar başlatmaz.
+
+**Neden:** Twilio webhook'larda [sıra garantisi vermez](https://www.twilio.com/docs/messaging/guides/track-outbound-message-status) ve sunucumuz 500 dönerse [varsayılan olarak yeniden denemez](https://www.twilio.com/docs/usage/webhooks/webhooks-connection-overrides). Yalnızca webhook'a güvenmek kişileri sonsuza kadar "bekliyor" bırakır.
+
+**Elenen seçenekler:** [ADR 0017](docs/adr/0017-twilio-ornek-alindi.md)
+
+### D44. Kampanyanın bir kanalı durdurulabilir
+**Sistem durdurur:** Bir turdaki herkes kampanyadan kaynaklanan aynı nedenle (örneğin spam filtresi) reddedilirse. Kişilerden kaynaklanan nedenler durdurmaz.
+
+**Pazarlamacı durdurur:** Süren gönderimde **Durdur** düğmesiyle.
+
+**Sonra:** Pazarlamacı **Devam et** veya **Bitir** seçer. Devam ederse aynı neden kanalı yeniden durdurmaz. Bitirirse kalanlar `skipped` olur. 24 saat karar verilmezse sistem bitirir. Durdurulan kampanyanın metni değiştirilemez; diğer kampanyalar ve kanallar sürer.
+
+**Tamamlanma:** Gönderilecek ve tekrar denenebilecek kimse kalmayınca kanal, iki kanal da bitince kampanya `completed` olur. SMS sonuçları beklenir, çünkü tekrar gerektirebilir. Email sonuçları beklenmez, çünkü email'i biz tekrar etmeyiz. Sonradan gelen sonuçlar sayıları günceller.
+
+**Neden:** Reddedilen metni binlerce kişiye daha denemek boşunadır. Metin değişseydi insanlar aynı kampanyada farklı mesaj alırdı. Unutulan kampanya haftalar sonra eski bir teklifi göndermemelidir.
+
+**Bilinen sınır:** Ret sonradan geldiği için durdurmadan önce birkaç tur daha gidebilir. Provider'a verilmiş mesaj geri alınamaz.
+
+### D45. Kalıcı hata veren adres kapatılır
+**Karar:** Adres kanal bazında kapatılır; neden, provider kodu, kampanya ve tarih saklanır. Kapalı adres kitleye girmez.
+
+| Neden | Ne zaman kapanır |
+|---|---|
+| Sabit hat, geçersiz biçim, var olmayan email | Hemen |
+| Numara bilinmiyor ([30005](https://www.twilio.com/docs/api/errors/30005)) | İki ayrı kampanyada olursa |
+| Telefon kapalı, posta kutusu dolu, içerik reddi, bizim hatalarımız | Hiçbir zaman |
+
+**Ekranda:** Hedef sayının altında kapalı kişi sayısı nedenleriyle görünür. Kişi listesi gösterilmez.
+
+**Yeniden deneme:** Kampanyadaki "Kapalı adresleri de dene" anahtarı bu kişileri kitleye ekler. Varsayılan kapalıdır ve yalnızca başlatmadan önce değişir. Teslim edilirse adres açılır, hata alırsa kapalı kalır. Adres değişirse kapatma geçersiz olur. İzni kapalı kişi hiçbir zaman eklenmez.
+
+**Neden:** Ulaşılamayan adrese her kampanyada yeniden yollamak boşa gönderimdir ve gerçek hayatta gönderenin itibarını düşürür. Twilio 30005 için yeniden deneyip doğrulamayı önerir.
+
 ### D41. Yardımcı bellek Valkey'dir
-**Karar:** Canlı AI metni (D27) ve provider sonuçlarının kopyası (D22) Valkey'de durur. Diske saniyede bir yazılır (AOF `everysec`). Gerçek kayıt her zaman Postgres'tedir.
+**Karar:** Canlı AI metni (D27) ve provider'ın kabul kaydı (D22) Valkey'de durur. Diske saniyede bir yazılır (AOF `everysec`). Gerçek kayıt her zaman Postgres'tedir.
 
 **Neden:** Redis protokolüyle uyumludur, BSD lisanslıdır ve varsayılan Docker ayarlarıyla çalışır. `docker compose up` her bilgisayarda ek ayar istememelidir.
 
@@ -322,10 +383,12 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 **Test ortamı:** `make test` gerçek Postgres ve Valkey'i geçici container'da açar. Testler bitince container, ağ ve volume'lar silinir; test süreci çökse bile temizlik ayrı bir yardımcı container (Ryuk) tarafından yapılır.
 
 **Kanıtlanacak durumlar:**
-- Worker gönderim ortasında ölünce kimse kaybolmaz; mock'un tekilleştirmesi açıkken kimse iki mesaj almaz.
+- Worker gönderim ortasında ölünce kimse kaybolmaz; provider sorgusu çalışırken kimse iki mesaj almaz.
 - 5 worker birlikte çalışırken kanal saniyede 100 mesajı aşmaz.
 - `Retry-After` iki formatta da uygulanır.
 - İzni gönderimden önce kapanan kişiye mesaj gitmez.
+- Webhook iki kez, sırasız veya hiç gelmese de sonuç ve sayaçlar doğru kalır.
+- Sürekli hata alan 50 kişi, diğerlerinin gönderimini durdurmaz.
 - Hazırlama işi iki kez çalışınca kampanya iki kez başlamaz.
 - `api` veya `worker` AI üretimi sırasında ölünce sonuç kaybolmaz; AI en fazla iki kez çağrılır.
 
@@ -355,7 +418,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 **Elenen seçenekler:** [ADR 0013](docs/adr/0013-ek-container-eklenmez.md)
 
 ### D33. Gözlemlenebilirlik tek container'dır: `grafana/otel-lgtm`
-**Karar:** İzler, metrikler ve loglar OTLP ile bu container'a gider. Dashboard repodaki dosyadan yüklenir. İzler kişi başına değil batch başına tutulur. Uygulama ayrıca `/metrics` sunar: gönderim sonucu, retry, 429, belirsiz sonuç, bekleyen iş, AI token'ı ve maliyeti.
+**Karar:** İzler, metrikler ve loglar OTLP ile bu container'a gider. Dashboard repodaki dosyadan yüklenir. İzler kişi başına değil batch başına tutulur. Uygulama ayrıca `/metrics` sunar: gönderim sonucu, retry, 429, belirsiz sonuç, sonuç bekleyen gönderim, bekleyen iş, AI token'ı ve maliyeti.
 
 **Neden:** Tek container, hızlı açılış ve hazır dashboard şartlarının üçünü de dokümanı doğrulanan tek seçenektir. Grafana açılışın 5 saniyenin altında olduğunu belirtir.
 
@@ -373,5 +436,6 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 - Kullanıcı hesabı, rol ve çoklu şirket desteği
 - Gerçek kişilere veya gerçek provider'lara gönderim
 - Farklı kampanyalar arasında aynı metnin tekrarını engellemek. Tekillik kampanya içindedir; aynı kampanya iki kez oluşturulup başlatılırsa mesaj iki kez gider
-- Başlatılmış kampanyayı durdurmak
+- Başlatılmış kampanyanın metnini değiştirmek
+- Müşteri ekranı ve kapalı adresi tek tek elle açma
 - İleri tarihli gönderim, başarısızları elle yeniden deneme, İngilizce arayüz ve CI

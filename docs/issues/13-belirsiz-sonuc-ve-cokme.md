@@ -2,15 +2,15 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §2 (Düzgün kapanma), §6 (Belirsiz sonuç, Bitiş ve temizlik); D15, D19, D22, D41
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §2 (Düzgün kapanma), §6 (Belirsiz sonuç, Durdurma ve bitiş); D15, D19, D22, D41
 
 ## Ne yapılacak
 
-Provider yanıt vermezse veya worker gönderirken ölürse sistem mesajın akıbetini öğrenir. Kimse kaybolmaz; provider destekliyorsa kimse iki mesaj almaz.
+Provider yanıt vermezse veya worker gönderirken ölürse sistem mesajın akıbetini öğrenir. Kimse kaybolmaz; provider sorgusu çalışırken kimse iki mesaj almaz.
 
 ## Önce bitmesi gerekenler
 
-- [12: Provider hataları ve Retry-After](12-provider-hatalari.md)
+- [12: Provider hataları ve tekrar deneme](12-provider-hatalari.md)
 
 ## Dikkat
 
@@ -19,15 +19,15 @@ Provider yanıt vermezse veya worker gönderirken ölürse sistem mesajın akıb
 ## Kabul kriterleri
 
 - [ ] Worker şu anların her birinde öldürülür: seçimden sonra, `sending` yazıldıktan sonra, provider kabul ettikten sonra, sonuç yazılırken. Hepsinde kampanya tamamlanır ve herkes tam bir mesaj alır
-- [ ] Provider yanıt verip Postgres yazması engellenmişken worker öldürülünce sonuçlar Valkey'deki kopyadan yazılır, provider'a sorulmaz
-- [ ] Aynı durumda kopya da yoksa provider'a sorulur; kopyanın yokluğu tekrar gönderim başlatmaz
+- [ ] Provider yanıt verip Postgres yazması engellenmişken worker öldürülünce kabul Valkey'deki kayıttan yazılır, provider'a sorulmaz
+- [ ] Aynı durumda kayıt da yoksa provider'a sorulur; kaydın yokluğu tekrar gönderim başlatmaz
 - [ ] Valkey kapalı veya yavaşken gönderim hızı düşmez ve herkes tam bir mesaj alır
-- [ ] Önceki denemenin kopyası yeni denemenin sonucu olarak kullanılmaz
-- [ ] Yeniden başlayan iş `sent` kişiler için provider'a hiç istek atmaz
+- [ ] Önceki denemenin kabul kaydı yeni deneme için kullanılmaz
+- [ ] Yeniden başlayan iş `provider_sent` ve kesinleşmiş kişiler için provider'a hiç istek atmaz
 - [ ] Çökmeden sonra kanal en geç 2 dakikada gönderime devam eder
-- [ ] Provider kabul edip yanıt vermezse sorguyla `sent` olur ve ikinci mesaj gitmez
-- [ ] Sorgu kapalı, tekilleştirme açıkken tekrar gönderim ikinci teslimat oluşturmaz
-- [ ] İkisi de kapalıyken olası çift gönderim metrikte sayılır ve en fazla 2 tekrar yapılır
+- [ ] Provider kabul edip yanıt vermezse `batch_id` sorgusuyla `provider_sent` olur ve ikinci mesaj gitmez
+- [ ] İki sorguda da bulunmayan mesaj en fazla 2 kez yeniden gönderilir ve olası çift gönderim metrikte sayılır
+- [ ] Satır `unknown` iken gelen webhook sonucu geçerli sayılır ve yeniden gönderim yapılmaz
 - [ ] Sorgunun hata alması "bulunamadı" sayılmaz
 - [ ] 500, 502 ve 504 belirsiz, bağlantı kurulamaması kesin gönderilmemiş sayılır
 - [ ] Gönderimden sonra DB'ye 5 kez yazılamazsa gönderim belirsiz sonuca düşer ve düzelir

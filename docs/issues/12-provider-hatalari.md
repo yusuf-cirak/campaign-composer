@@ -1,31 +1,37 @@
-# 12: Provider hataları ve Retry-After
+# 12: Provider hataları ve tekrar deneme
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Hata sınıfları); D21
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Gönderim zinciri, Hata sınıfları); D19, D21
 
 ## Ne yapılacak
 
-Provider hata verdiğinde yalnızca işe yarayacak tekrarlar yapılır. 429'da kanal, istenen süre kadar durur ve neden ekranda görünür.
+Provider hata verdiğinde yalnızca işe yarayacak tekrarlar yapılır. Hatalı kişiler diğerlerinin gönderimini yavaşlatmaz. 429'da kanal, istenen süre kadar durur ve neden ekranda görünür.
 
 ## Önce bitmesi gerekenler
 
-- [10: Mesajları limite uyarak gönderme](10-gonderim.md)
+- [19: Teslim sonuçları webhook ve kontrol işiyle gelir](19-teslim-sonucu.md)
 
 ## Dikkat
 
 - Retry yalnızca bizim kodumuzdadır; HTTP istemcisi kendi başına tekrar etmez.
-- Tabloda D21'in her satırı ayrı bir test olur.
+- D21 tablosunun her satırı ayrı bir test olur. Durdurma 20'de, adres kapatma 21'dedir.
+- 400 kişiyi göstermiyorsa bu ticket kanalı `paused` yapar; pazarlamacının kararı 20'dedir.
 
 ## Kabul kriterleri
 
 - [ ] `Retry-After` iki formatta da uygulanır; süre dolmadan o kanala hiçbir kampanyadan istek gitmez
 - [ ] Eksik, bozuk veya geçmiş tarihli `Retry-After` varsayılan beklemeye düşer
-- [ ] 429 deneme hakkını azaltmaz
-- [ ] Kısmen başarılı batch'te yalnızca hatalı kişiler tekrar denenir
-- [ ] Geçersiz adres tekrar denenmez ve `failed` olur
-- [ ] Alıcı reddi `skipped` olur ve yalnızca o kanalın iznini kapatır
-- [ ] Tamamı 400 alan batch bölünür; bozuk kayıt dışındaki herkese mesaj gider
-- [ ] 5 denemeden sonra gönderim `failed` olur
+- [ ] 429, 503 ve bağlantı hatası kimsenin deneme hakkını azaltmaz
+- [ ] 503 sürerken kanalın bekleme süresi 60 saniyeye kadar uzar; düzelince gönderim sürer
+- [ ] Telefona ulaşılamayan kişi 1, 5 ve 15 dakika sonra denenir, sonra `failed` olur
+- [ ] Geciken email için ikinci istek gitmez
+- [ ] 50 kişi sürekli hata alırken, ilk gönderim bekleyen her turda en az 90 ilk gönderim gider
+- [ ] Kanal hep doluyken de zamanı gelen tekrarlar yapılır
+- [ ] Yalnızca tekrarı kalan kampanyalar, ilk gönderim bekleyen varken 10 turdan en fazla birini alır
+- [ ] Kalıcı adres hatası tekrar denenmez ve `failed` olur
+- [ ] STOP `skipped` olur, spam şikâyetinde gönderim `delivered` kalır; ikisi de yalnızca o kanalın iznini kapatır
+- [ ] Kişiyi gösteren 400'de yalnızca o kişi `failed` olur, diğer 99 kişiye mesaj gider
+- [ ] Kişiyi göstermeyen 400'de yalnızca o kampanyanın o kanalı durur
+- [ ] Başlatmadan 24 saat sonra bekleyen kişi `failed` olur
 - [ ] 401 kanalı durdurur, kimseyi `failed` yapmaz; düzelince gönderim sürer
-- [ ] Art arda hatada kanal durur ve tek batch ile yeniden denenir
