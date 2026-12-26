@@ -2,7 +2,6 @@ import { fileURLToPath } from 'node:url'
 import tailwindcss from '@tailwindcss/vite'
 import { tanstackRouter } from '@tanstack/router-plugin/vite'
 import react from '@vitejs/plugin-react'
-import { playwright } from '@vitest/browser-playwright'
 import { defineConfig } from 'vitest/config'
 
 export default defineConfig({
@@ -12,11 +11,9 @@ export default defineConfig({
   build: { copyPublicDir: false },
   server: { proxy: { '/api': 'http://localhost:8080' } },
   test: {
-    browser: {
-      enabled: true,
-      headless: true,
-      provider: playwright(),
-      instances: [{ browser: 'chromium' }],
-    },
+    environment: 'jsdom',
+    setupFiles: './src/test/setup.ts',
+    // Some scenarios play for more than ten seconds in real time.
+    testTimeout: 30_000,
   },
 })

@@ -103,8 +103,9 @@ export function useChannelControl(campaign: Campaign, { channel: name, delivery 
     >
       <AlertDialogContent
         initialFocus={cancel}
-        // The button that opened the dialog is gone once the channel has changed.
-        finalFocus={() => (trigger.current?.isConnected ? trigger.current : card.current)}
+        // The button that opened the dialog goes with the channel's old state. It can still be in the
+        // page at this moment, so whether it is there says nothing.
+        finalFocus={() => (changed || action.isSuccess ? card.current : trigger.current)}
       >
         <AlertDialogHeader>
           <AlertDialogTitle>{text?.title}</AlertDialogTitle>

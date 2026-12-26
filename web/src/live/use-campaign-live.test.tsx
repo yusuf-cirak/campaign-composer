@@ -1,12 +1,12 @@
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import { render, screen, waitFor } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
-import { setupWorker } from 'msw/browser'
 import { sse } from 'msw/sse'
-import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest'
-import { render } from 'vitest-browser-react'
+import { afterEach, expect, test, vi } from 'vitest'
 import { campaignQuery } from '@/api/queries'
 import type { Campaign } from '@/api/schema'
 import { campaign, delivery, email, generation, sms } from '@/mocks/fixtures'
+import { server } from '@/test/server'
 import type { LiveTimings } from './connection'
 import { useCampaignLive } from './use-campaign-live'
 
@@ -21,13 +21,9 @@ const timings: LiveTimings = {
   hiddenGrace: 100,
 }
 
-const worker = setupWorker()
-beforeAll(() => worker.start({ quiet: true }))
 afterEach(() => {
-  worker.resetHandlers()
   vi.restoreAllMocks()
 })
-afterAll(() => worker.stop())
 
 const withVersion = (version: number) =>
   campaign('sending', { version, channels: [sms({ delivery: delivery(3_000, {}) }), email()] })
@@ -52,17 +48,17 @@ function Probe({ timings }: { timings: LiveTimings }) {
   )
 }
 
-async function start(over: Partial<LiveTimings> = {}) {
+function start(over: Partial<LiveTimings> = {}) {
   const client = new QueryClient()
   const used = { ...timings, ...over }
-  const screen = await render(
+  render(
     <QueryClientProvider client={client}>
       <Probe timings={used} />
     </QueryClientProvider>,
   )
   const shows = (id: string, text: string) =>
-    expect.element(screen.getByTestId(id), { timeout: 6_000 }).toHaveTextContent(text)
-  return { client, screen, shows }
+    waitFor(() => expect(screen.getByTestId(id)).toHaveTextContent(text), { timeout: 6_000 })
+  return { client, shows }
 }
 
 function hideTab(hidden: boolean) {
@@ -72,11 +68,11 @@ function hideTab(hidden: boolean) {
 
 test('reconnects by itself after a 502, where the browser gives up', async () => {
   let attempts = 0
-  worker.use(
+  server.use(
     http.get(EVENTS, () => (++attempts <= 2 ? badGateway() : undefined)),
     sse<Events>(EVENTS, ({ client }) => client.send(send(withVersion(7)))),
   )
-  const { shows } = await start()
+  const { shows } = start()
   await shows('status', 'live')
   await shows('version', '7')
   expect(attempts).toBe(3)
@@ -86,7 +82,7 @@ test('reads the API after three failures and returns to the stream', async () =>
   let refuse = true
   let attempts = 0
   let polledAt = 0
-  worker.use(
+  server.use(
     http.get('/api/campaigns/:id', () => {
       polledAt ||= attempts
       return HttpResponse.json(withVersion(5))
@@ -97,7 +93,7 @@ test('reads the API after three failures and returns to the stream', async () =>
     }),
     sse<Events>(EVENTS, ({ client }) => client.send(send(withVersion(6)))),
   )
-  const { shows } = await start()
+  const { shows } = start()
   await shows('version', '5')
   await shows('status', 'lost')
   expect(polledAt).toBe(3)
@@ -108,14 +104,14 @@ test('reads the API after three failures and returns to the stream', async () =>
 
 test('stops trying when the API says 404', async () => {
   let attempts = 0
-  worker.use(
+  server.use(
     http.get('/api/campaigns/:id', () => HttpResponse.json({ code: 'not_found' }, { status: 404 })),
     http.get(EVENTS, () => {
       attempts++
       return badGateway()
     }),
   )
-  const { shows } = await start()
+  const { shows } = start()
   await shows('status', 'gone')
   const before = attempts
   await sleep(300)
@@ -124,20 +120,20 @@ test('stops trying when the API says 404', async () => {
 
 test('replaces a connection that went silent', async () => {
   let connections = 0
-  worker.use(
+  server.use(
     sse<Events>(EVENTS, ({ client }) => client.send(send(withVersion(++connections)))),
   )
-  const { shows } = await start({ silence: 400 })
+  const { shows } = start({ silence: 400 })
   await shows('version', '1')
   await shows('version', '2')
 })
 
 test('closes in a hidden tab and opens again when visible', async () => {
   let connections = 0
-  worker.use(
+  server.use(
     sse<Events>(EVENTS, ({ client }) => client.send(send(withVersion(++connections)))),
   )
-  const { shows } = await start()
+  const { shows } = start()
   await shows('status', 'live')
   hideTab(true)
   await shows('status', 'paused')
@@ -150,7 +146,7 @@ test('closes in a hidden tab and opens again when visible', async () => {
 test('an older API answer never replaces a newer streamed state', async () => {
   let push: (state: Campaign) => void = () => {}
   let answered = false
-  worker.use(
+  server.use(
     http.get('/api/campaigns/:id', async () => {
       await sleep(400)
       answered = true
@@ -161,7 +157,7 @@ test('an older API answer never replaces a newer streamed state', async () => {
       push(withVersion(2))
     }),
   )
-  const { client, shows } = await start()
+  const { client, shows } = start()
   await shows('version', '2')
   client.refetchQueries({ queryKey: campaignQuery('demo').queryKey }).catch(() => {})
   void client.query({ ...campaignQuery('demo'), staleTime: 0 }).catch(() => {})
@@ -177,13 +173,13 @@ test('an older API answer never replaces a newer streamed state', async () => {
 test('keeps the last good state when a message breaks the contract', async () => {
   vi.spyOn(console, 'error').mockImplementation(() => {})
   let push: (state: unknown) => void = () => {}
-  worker.use(
+  server.use(
     sse<Events>(EVENTS, ({ client }) => {
       push = (state) => client.send(send(state))
       push(withVersion(4))
     }),
   )
-  const { shows } = await start()
+  const { shows } = start()
   await shows('version', '4')
   push({ ...withVersion(5), channels: [{ channel: 'sms' }] })
   await shows('broken', 'true')
@@ -193,8 +189,8 @@ test('keeps the last good state when a message breaks the contract', async () =>
   await shows('version', '6')
 })
 
-// Last-Event-ID never reaches MSW's service worker, so the server's half of resuming is tested
-// with the real backend (D53). Here the pretend server decides by connection count.
+// The server's half of resuming is tested with the real backend (D53). Here the pretend server
+// decides by connection count.
 test.each([
   { name: 'only the missing pieces', resend: ['1:2'] },
   { name: 'the whole draft after a reset', resend: ['reset', '1:1', '1:2'] },
@@ -203,7 +199,7 @@ test.each([
   const writing = campaign('ready', { generation: generation('content', { status: 'running' }) })
   let connections = 0
   let finish: () => void = () => {}
-  worker.use(
+  server.use(
     sse<Events>(EVENTS, ({ client }) => {
       connections++
       client.send(send(writing))
@@ -218,7 +214,7 @@ test.each([
       finish = () => client.send(send(campaign('ready')))
     }),
   )
-  const { shows } = await start({ lostAfter: 5_000 })
+  const { shows } = start({ lostAfter: 5_000 })
   await shows('draft', '{"run":1,"fields":{"sms.text":"Merhaba"},"replayed":0}')
   expect(connections).toBe(2)
   finish()
@@ -227,7 +223,7 @@ test.each([
 
 test('does not stay connected to a finished campaign', async () => {
   let connections = 0
-  worker.use(
+  server.use(
     api(1),
     sse<Events>(EVENTS, ({ client }) => {
       connections++
@@ -235,7 +231,7 @@ test('does not stay connected to a finished campaign', async () => {
       setTimeout(() => client.close(), 50)
     }),
   )
-  const { shows } = await start()
+  const { shows } = start()
   await shows('status', 'final')
   await sleep(300)
   expect(connections).toBe(1)
