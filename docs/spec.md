@@ -424,7 +424,7 @@ Gövde: `{"code": "…"}`. 409 kodları: `generation_in_progress`, `stale_versio
 | Olay | `id` | İçerik |
 |---|---|---|
 | `state` | Yok | `GET /api/campaigns/:id` ile aynı tam durum. Her bağlantının ilk olayıdır, sonra her değişiklikte gelir |
-| `draft` | Çalıştırma numarası ve Valkey kayıt ID'si | `run`, `field` ve `delta`. `field`: `sms.text`, `email.subject`, `email.heading`, `email.paragraphs.N`, `email.button_text` |
+| `draft` | Çalıştırma numarası ve Valkey kayıt ID'si | `run`, `field`, `delta` ve `replay`. `replay`, bağlantı açılırken gönderilen eski parçalarda `true`'dur; ekran bunları harf harf oynatmadan gösterir. `field`: `sms.text`, `email.subject`, `email.heading`, `email.paragraphs.N`, `email.button_text` |
 | `draft_reset` | Yok | Ekrandaki taslağı siler; çalıştırma numarasını taşır. Numara 1'den büyükse ekran yazımın baştan başladığını yazar |
 | `ping` | Yok | 15 saniyede bir. Yorum satırı değil olaydır, çünkü JavaScript yorum satırını göremez |
 

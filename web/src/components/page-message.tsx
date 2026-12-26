@@ -7,10 +7,10 @@ export function PageMessage({ title, description, children }: Props) {
   return (
     <Empty>
       <EmptyHeader>
-        <EmptyTitle>
+        <EmptyTitle className="text-2xl font-semibold text-balance">
           <h1>{title}</h1>
         </EmptyTitle>
-        <EmptyDescription>{description}</EmptyDescription>
+        <EmptyDescription className="text-base">{description}</EmptyDescription>
       </EmptyHeader>
       <EmptyContent>{children}</EmptyContent>
     </Empty>

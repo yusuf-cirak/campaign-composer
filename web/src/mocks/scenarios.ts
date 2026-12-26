@@ -21,11 +21,17 @@ export type Step = { wait?: number } & (
   | { do: 'drop' | 'refuse' | 'mute' | 'recover' }
 )
 
+export type ActionName = 'create' | 'acknowledge-unsupported' | 'retry'
+
 export type Scenario = {
   label: string
   group: 'Hazırlık' | 'Takip' | 'Ortak'
   steps: () => Step[]
   list?: () => CampaignList
+  /** What each kind of request sets in motion. Requests without an entry change nothing. */
+  on?: Partial<Record<ActionName, () => Step[]>>
+  /** The first request to create a campaign gets no answer, though the server did its work. */
+  losesFirstAnswer?: boolean
   /** Answer to every request that changes the campaign. */
   mutationError?: { status: number; code: string }
 }
@@ -74,6 +80,23 @@ const sending = (
     channels: [sms({ delivery: smsDelivery }), email({ delivery: emailDelivery })],
   })
 
+const writeBoth = (over: Partial<Campaign> = {}): Step[] => [
+  state(writing(1, over)),
+  { do: 'reset', run: 1, wait: 900 },
+  ...writeSms(1),
+  ...writeEmail(1),
+  state(ready(over), 300),
+]
+
+export const prepare = (): Step[] => {
+  const [first, ...rest] = writeBoth()
+  return [state(thinking()), ...(first ? [{ ...first, wait: 1_800 }] : []), ...rest]
+}
+
+const unsupported = {
+  audience: { ...audience, unsupported: ['Hava durumu yağmurlu olan şehirler'] },
+}
+
 /** Both channels advance once a second until nobody is left. */
 function progress(): Step[] {
   return Array.from({ length: 41 }, (_, i) => {
@@ -107,14 +130,7 @@ export const scenarios = {
   'sorunsuz-yazim': {
     label: 'Sorunsuz yazım',
     group: 'Hazırlık',
-    steps: () => [
-      state(thinking()),
-      state(writing(), 1_800),
-      { do: 'reset', run: 1 },
-      ...writeSms(1),
-      ...writeEmail(1),
-      state(ready(), 300),
-    ],
+    steps: prepare,
   },
   'desteklenmeyen-kosul': {
     label: 'Desteklenmeyen koşul',
@@ -124,12 +140,16 @@ export const scenarios = {
       state(
         ready({
           generation: generation('rule'),
-          audience: { ...audience, unsupported: ['Hava durumu yağmurlu olan şehirler'] },
+          ...unsupported,
           channels: [sms({ content: null }), email({ content: null })],
         }),
         1_500,
       ),
     ],
+    on: {
+      'acknowledge-unsupported': () =>
+        writeBoth({ audience: { ...unsupported.audience, unsupported_acknowledged: true } }),
+    },
   },
   'sifir-kisi': {
     label: 'SMS için 0 kişi',
@@ -174,6 +194,7 @@ export const scenarios = {
         }),
       ),
     ],
+    on: { retry: () => writeBoth() },
   },
   'kural-hatasi': {
     label: 'Kitle üretilemedi',
@@ -188,6 +209,7 @@ export const scenarios = {
         }),
       ),
     ],
+    on: { retry: prepare },
   },
   reddedilen: {
     label: 'Reddedilen istek',
@@ -377,6 +399,12 @@ export const scenarios = {
     label: 'Bağlantı açık ama susuyor',
     group: 'Ortak',
     steps: () => [state(sending(delivery(3_000, partial))), { do: 'mute', wait: 1_000 }],
+  },
+  'yanit-kayboldu': {
+    label: 'İstek gitti, yanıt kayboldu',
+    group: 'Ortak',
+    losesFirstAnswer: true,
+    steps: () => [state(ready())],
   },
   'eski-version': {
     label: 'Eski version: 409',

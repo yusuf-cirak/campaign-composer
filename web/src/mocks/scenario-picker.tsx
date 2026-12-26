@@ -7,11 +7,12 @@ type Props = { current: ScenarioName; onPick: (name: ScenarioName) => void }
 
 export function ScenarioPicker({ current, onPick }: Props) {
   return (
-    <div className="fixed bottom-2 left-2 flex items-center gap-2 rounded-lg border bg-background p-2 text-xs shadow-sm">
-      <label className="flex items-center gap-2">
-        Senaryo
+    <details className="fixed top-2 left-1/2 z-10 -translate-x-1/2 rounded-md border border-black bg-[#ffe45c] px-3 py-1.5 text-sm text-black">
+      <summary className="cursor-pointer">Senaryo</summary>
+      <label className="my-2 block">
+        <span className="sr-only">Senaryo seç</span>
         <select
-          className="rounded-md border border-input bg-background p-1"
+          className="max-w-56 border border-black bg-white p-1"
           value={current}
           onChange={(event) => {
             if (isScenarioName(event.target.value)) onPick(event.target.value)
@@ -33,6 +34,6 @@ export function ScenarioPicker({ current, onPick }: Props) {
       <button type="button" className="underline" onClick={() => onPick(current)}>
         Baştan oynat
       </button>
-    </div>
+    </details>
   )
 }

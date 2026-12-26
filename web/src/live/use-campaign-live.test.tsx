@@ -210,7 +210,7 @@ test.each([
       for (const id of connections === 1 ? ['reset', '1:1'] : resend) {
         if (id === 'reset') client.send({ event: 'draft_reset', data: '{"run":1}' })
         else {
-          const data = JSON.stringify({ run: 1, field: 'sms.text', delta: pieces[id] })
+          const data = JSON.stringify({ run: 1, field: 'sms.text', delta: pieces[id], replay: false })
           client.send({ id, event: 'draft', data })
         }
       }
@@ -219,7 +219,7 @@ test.each([
     }),
   )
   const { shows } = await start({ lostAfter: 5_000 })
-  await shows('draft', '{"run":1,"fields":{"sms.text":"Merhaba"}}')
+  await shows('draft', '{"run":1,"fields":{"sms.text":"Merhaba"},"replayed":0}')
   expect(connections).toBe(2)
   finish()
   await shows('draft', 'null')

@@ -2,11 +2,14 @@ import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, Link, notFound } from '@tanstack/react-router'
 import { ApiError } from '@/api/client'
 import { campaignQuery } from '@/api/queries'
+import type { Campaign } from '@/api/schema'
+import { LiveWriting } from '@/components/campaign/live-writing'
+import { Stopped } from '@/components/campaign/stopped'
 import { ConnectionNotice } from '@/components/connection-notice'
 import { PageMessage } from '@/components/page-message'
 import { buttonVariants } from '@/components/ui/button'
 import { campaignStatusNames } from '@/lib/status-names'
-import { useCampaignLive } from '@/live/use-campaign-live'
+import { type CampaignDraft, useCampaignLive } from '@/live/use-campaign-live'
 
 export const Route = createFileRoute('/campaigns/$id')({
   loader: async ({ context: { queryClient }, params }) => {
@@ -43,18 +46,29 @@ function CampaignPage() {
   if (live.status === 'gone') return <CampaignNotFound />
   if (!campaign) return null
   return (
-    <div className="flex flex-col gap-4">
+    <>
+      <title>{campaignStatusNames[campaign.status]}</title>
       <ConnectionNotice
         lost={live.status === 'lost'}
         contractBroken={live.contractBroken}
         updatedAt={dataUpdatedAt}
       />
-      <h1 className="text-xl font-semibold text-balance">{campaign.prompt}</h1>
-      <p>{campaignStatusNames[campaign.status]}</p>
-      {live.draft && live.draft.run > 1 ? <p>Yazım yarıda kaldı, baştan yazılıyor</p> : null}
-      {live.draft
-        ? Object.entries(live.draft.fields).map(([field, text]) => <p key={field}>{text}</p>)
-        : null}
-    </div>
+      <Screen campaign={campaign} draft={live.draft} />
+    </>
   )
+}
+
+function Screen({ campaign, draft }: { campaign: Campaign; draft: CampaignDraft | null }) {
+  switch (campaign.status) {
+    case 'generating':
+    case 'ready':
+      return <LiveWriting campaign={campaign} draft={draft} />
+    case 'rejected':
+    case 'failed':
+      return <Stopped campaign={campaign} />
+    default:
+      return (
+        <PageMessage title={campaignStatusNames[campaign.status]} description={campaign.prompt} />
+      )
+  }
 }

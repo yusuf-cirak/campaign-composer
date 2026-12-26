@@ -127,7 +127,13 @@ export const Meta = z.object({
   }),
 })
 
-export const Draft = z.object({ run: z.int().positive(), field: z.string(), delta: z.string() })
+export const Draft = z.object({
+  run: z.int().positive(),
+  field: z.string(),
+  delta: z.string(),
+  /** Text written before this connection opened. It is shown at once, not typed out. */
+  replay: z.boolean(),
+})
 export const DraftReset = z.object({ run: z.int().positive() })
 
 export type Campaign = z.infer<typeof Campaign>

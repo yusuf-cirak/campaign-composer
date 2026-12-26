@@ -30,14 +30,12 @@ export function parse<T extends z.ZodType>(schema: T, value: unknown, where: str
 
 const ErrorBody = z.object({ code: z.string() })
 
-export async function get<T extends z.ZodType>(
+async function request<T extends z.ZodType>(
   schema: T,
   path: string,
-  signal: AbortSignal,
+  init: RequestInit,
 ): Promise<z.output<T>> {
-  const response = await fetch(path, {
-    signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]),
-  })
+  const response = await fetch(path, init)
   const body: unknown = await response.json().catch(() => null)
   if (!response.ok) {
     const error = ErrorBody.safeParse(body)
@@ -45,3 +43,15 @@ export async function get<T extends z.ZodType>(
   }
   return parse(schema, body, path)
 }
+
+export const get = <T extends z.ZodType>(schema: T, path: string, signal: AbortSignal) =>
+  request(schema, path, { signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]) })
+
+/** `key` makes a repeated request safe: the server runs it once (spec §5). */
+export const post = <T extends z.ZodType>(schema: T, path: string, body: object, key?: string) =>
+  request(schema, path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(key && { 'Idempotency-Key': key }) },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  })

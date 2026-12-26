@@ -6,6 +6,9 @@
 /* Light theme only (D49). Without this, Tailwind's dark: classes would follow the OS setting. */
 @custom-variant dark (&:is(.dark *));
 
+/* The preparation screen fits the window here; anything smaller scrolls the page (D50). */
+@custom-variant fit (@media (min-width: 1280px) and (min-height: 642px));
+
 @theme inline {
   --font-sans: "Geologica Variable", sans-serif;
   --font-heading: var(--font-sans);
@@ -27,6 +30,8 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-disabled: var(--disabled);
+  --color-fill: var(--fill);
   --color-delivered: var(--delivered);
   --color-failed: var(--failed);
   --color-unconfirmed: var(--unconfirmed);
@@ -55,6 +60,9 @@
   --border: #d3dad4;
   --input: #7d8683;
   --ring: var(--foreground);
+  --disabled: #dbe2dc;
+  /* People in the audience bar, before anything is sent. */
+  --fill: #b4c0b8;
   --radius: 0.625rem;
 
   /* Each status colour has one meaning (D49). */
@@ -71,6 +79,6 @@
     @apply font-sans;
   }
   body {
-    @apply bg-background text-foreground;
+    @apply bg-background text-foreground tabular-nums;
   }
 }

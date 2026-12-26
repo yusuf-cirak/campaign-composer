@@ -34,7 +34,7 @@ test('home lists campaigns and shows the mode', async () => {
 
 test('campaign page follows the stream', async () => {
   const screen = await open('/campaigns/demo', 'yarida-kalan')
-  await expect.element(screen.getByText('Yazım yarıda kaldı, baştan yazılıyor'), { timeout: 8_000 }).toBeVisible()
+  await expect.element(screen.getByText(/Yazım yarıda kaldı, baştan yazılıyor/), { timeout: 8_000 }).toBeVisible()
 }, 10_000)
 
 test('unknown address and unknown campaign have their own messages', async () => {

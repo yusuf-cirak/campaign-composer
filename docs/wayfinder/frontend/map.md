@@ -28,6 +28,7 @@ Onaylanmış ekranlar, kütüphaneler ve yaklaşım; `web/` altında sahte API y
 - [Canlı veri yaklaşımı](issues/07-canli-veri.md): her bağlantı tam durumla açılır, durum Query cache'inde ve taslak ekranın kendi state'inde durur, kopunca ekran yeniden bağlanır, gizli sekme bağlantısını kapatır (D52).
 - [Kütüphaneler, form ve state](issues/08-kutuphaneler.md): shadcn ve Base UI, Zod, MSW, tarayıcıda Vitest; form, grafik, hareket ve state kütüphanesi yok; dış shadcn parçaları yalnızca şartlarla kopyalanır (D53).
 - [Web iskeleti ve sahte API](issues/09-iskelet-ve-sahte-api.md): `web/` açılır, API yanıtının alanları spec §8'dedir, canlı bağlantı ve 26 senaryo çalışır, testler container'da geçer.
+- [Ana sayfa ve canlı yazım](issues/10-ana-sayfa-ve-canli-yazim.md): İstek yazma, geçmiş, canlı yazım, koşul onayı, ret ve hata ekranları çalışır; taslak olayına `replay` alanı eklendi.
 
 ## Not yet specified
 

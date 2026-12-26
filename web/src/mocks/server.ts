@@ -1,26 +1,44 @@
 import { http, HttpResponse } from 'msw'
 import { sse } from 'msw/sse'
+import * as z from 'zod'
 import { campaignList, meta } from './fixtures'
-import type { Scenario, Step } from './scenarios'
+import { type ActionName, prepare, type Scenario, type Step } from './scenarios'
 
 type StreamEvents = { state: string; draft: string; draft_reset: string; ping: string }
 type Message = { id?: string; event: keyof StreamEvents; data: string }
 type Client = { send: (message: Message) => void; close: () => void }
 
 const PING_MS = 15_000
+const DEMO_ID = 'demo'
 
-/**
- * Plays a scenario as the pretend backend. `startedAt` lets a page reload rejoin the same
- * timeline, the way a real server would carry on without the page.
- */
-export function playScenario(scenario: Scenario, startedAt = Date.now()) {
+/** One request that moved the scenario on. Replaying the log rebuilds the server after a reload. */
+export const LoggedAction = z.object({
+  name: z.enum(['create', 'acknowledge-unsupported', 'retry']),
+  at: z.number(),
+  created: z.object({ id: z.string(), prompt: z.string() }).optional(),
+})
+export type LoggedAction = z.infer<typeof LoggedAction>
+
+type Options = {
+  startedAt?: number
+  log?: LoggedAction[]
+  onAction?: (action: LoggedAction) => void
+}
+
+/** Plays a scenario as the pretend backend. Like a real server, it carries on without the page. */
+export function playScenario(
+  scenario: Scenario,
+  { startedAt = Date.now(), log = [], onAction }: Options = {},
+) {
   const clients = new Set<Client>()
-  const timers: ReturnType<typeof setTimeout>[] = []
+  let timers: ReturnType<typeof setTimeout>[] = []
   let current: Extract<Step, { do: 'state' }>['state'] | null = null
-  let draft: { id: string; run: number; data: string }[] = []
+  let draft: { id: string; run: number; field: string; delta: string }[] = []
   let run = 0
   let refusing = false
   let muted = false
+  let answersLost = 0
+  let created: { id: string; prompt: string; at: string } | null = null
 
   const broadcast = (message: Message) => {
     if (!muted) for (const client of clients) client.send(message)
@@ -38,14 +56,10 @@ export function playScenario(scenario: Scenario, startedAt = Date.now()) {
         broadcast({ event: 'state', data: snapshot() })
         break
       case 'draft': {
-        const { field, delta } = step
-        const entry = {
-          id: `${step.run}:${draft.length + 1}`,
-          run: step.run,
-          data: JSON.stringify({ run: step.run, field, delta }),
-        }
+        const { run, field, delta } = step
+        const entry = { id: `${run}:${draft.length + 1}`, run, field, delta }
         draft.push(entry)
-        broadcast({ id: entry.id, event: 'draft', data: entry.data })
+        broadcast(draftMessage(entry, false))
         break
       }
       case 'reset':
@@ -69,55 +83,122 @@ export function playScenario(scenario: Scenario, startedAt = Date.now()) {
     }
   }
 
-  const snapshot = () => JSON.stringify({ ...current, server_time: new Date().toISOString() })
+  const draftMessage = ({ id, ...piece }: (typeof draft)[number], replay: boolean): Message => ({
+    id,
+    event: 'draft',
+    data: JSON.stringify({ ...piece, replay }),
+  })
+  const snapshot = () =>
+    JSON.stringify({
+      ...current,
+      ...(created && { id: created.id, prompt: created.prompt, created_at: created.at }),
+      server_time: new Date().toISOString(),
+    })
   const generating = () => ['queued', 'running'].includes(current?.generation?.status ?? '')
 
-  let at = startedAt
-  for (const step of scenario.steps()) {
-    at += step.wait ?? 0
-    const delay = at - Date.now()
-    if (delay <= 0) apply(step)
-    else timers.push(setTimeout(apply, delay, step))
+  function play(steps: Step[], from: number) {
+    timers.forEach(clearTimeout)
+    timers = []
+    let at = from
+    for (const step of steps) {
+      at += step.wait ?? 0
+      const delay = at - Date.now()
+      if (delay <= 0) apply(step)
+      else timers.push(setTimeout(apply, delay, step))
+    }
   }
+
+  function perform(action: LoggedAction) {
+    if (action.name === 'create' && action.created) {
+      created = { ...action.created, at: new Date(action.at).toISOString() }
+      draft = []
+      run = 0
+      const own = scenario.group === 'Hazırlık' ? scenario.steps : prepare
+      play((scenario.on?.create ?? own)(), action.at)
+      return
+    }
+    const steps = scenario.on?.[action.name]
+    if (steps) play(steps(), action.at)
+  }
+
+  play(scenario.steps(), startedAt)
+  log.forEach(perform)
   const ping = setInterval(() => broadcast({ event: 'ping', data: '{}' }), PING_MS)
 
+  function act(action: Omit<LoggedAction, 'at'>) {
+    const logged = { ...action, at: Date.now() }
+    perform(logged)
+    onAction?.(logged)
+  }
+
   const badGateway = () => new HttpResponse('<h1>502 Bad Gateway</h1>', { status: 502 })
-  const change = () => {
+  const refuse = (status: number, code: string) => HttpResponse.json({ code }, { status })
+  const answer = () => HttpResponse.json(JSON.parse(snapshot()))
+  const exists = (id: unknown) => id === created?.id || String(id).startsWith(DEMO_ID)
+
+  const change = (name?: ActionName) => () => {
     if (refusing) return badGateway()
-    if (scenario.mutationError) {
-      const { status, code } = scenario.mutationError
-      return HttpResponse.json({ code }, { status })
-    }
-    return HttpResponse.json(JSON.parse(snapshot()))
+    if (scenario.mutationError) return refuse(scenario.mutationError.status, scenario.mutationError.code)
+    if (name) act({ name })
+    return answer()
   }
 
   const handlers = [
     http.get('/api/meta', () => HttpResponse.json(meta)),
-    http.get('/api/campaigns', () =>
-      refusing ? badGateway() : HttpResponse.json(scenario.list?.() ?? campaignList(5)),
-    ),
+    http.get('/api/campaigns', () => {
+      if (refusing) return badGateway()
+      const list = scenario.list?.() ?? campaignList(5)
+      if (created && current) {
+        const channels = [
+          { channel: 'sms' as const, target: null },
+          { channel: 'email' as const, target: null },
+        ]
+        const { id, prompt, at } = created
+        list.push({ id, prompt, status: current.status, created_at: at, channels, decide_by: null })
+        // The real server's order: waiting for a decision first, then newest.
+        list.sort(
+          (a, b) =>
+            Number(b.decide_by !== null) - Number(a.decide_by !== null) ||
+            Date.parse(b.created_at) - Date.parse(a.created_at),
+        )
+      }
+      return HttpResponse.json(list)
+    }),
+    http.post('/api/campaigns', async ({ request }) => {
+      if (refusing) return badGateway()
+      const { prompt } = z.object({ prompt: z.string() }).parse(await request.json())
+      const id = request.headers.get('idempotency-key')
+      if (!id) return refuse(400, 'missing_key')
+      if (id === created?.id) return generating() ? refuse(409, 'generation_in_progress') : answer()
+      if (!meta.example_prompts.some(({ text }) => text === prompt.trim())) {
+        return refuse(422, 'test_mode_example_only')
+      }
+      act({ name: 'create', created: { id, prompt } })
+      if (scenario.losesFirstAnswer && answersLost++ === 0) return HttpResponse.error()
+      return answer()
+    }),
     // Any id starting with "demo" exists, so the 404 page can be opened with any other id.
     http.get('/api/campaigns/:id', ({ params }) => {
       if (refusing) return badGateway()
-      if (!String(params.id).startsWith('demo') || !current) {
-        return HttpResponse.json({ code: 'not_found' }, { status: 404 })
-      }
-      return HttpResponse.json(JSON.parse(snapshot()))
+      return exists(params.id) && current ? answer() : refuse(404, 'not_found')
     }),
     http.get('/api/campaigns/:id/events', () => (refusing ? badGateway() : undefined)),
     sse<StreamEvents>('/api/campaigns/:id/events', ({ client, request }) => {
       // A connection opened after "mute" works again: only the old one is stuck.
       muted = false
       clients.add(client)
+      request.signal.addEventListener('abort', () => clients.delete(client))
       client.send({ event: 'state', data: snapshot() })
       if (!generating() || run === 0) return
       const last = request.headers.get('last-event-id')
       const known = draft.findIndex((entry) => entry.id === last)
       if (known === -1) client.send({ event: 'draft_reset', data: JSON.stringify({ run }) })
-      for (const { id, data } of draft.slice(known + 1)) client.send({ id, event: 'draft', data })
+      for (const entry of draft.slice(known + 1)) client.send(draftMessage(entry, true))
     }),
-    http.post('/api/campaigns/*', change),
-    http.patch('/api/campaigns/*', change),
+    http.post('/api/campaigns/:id/acknowledge-unsupported', change('acknowledge-unsupported')),
+    http.post('/api/campaigns/:id/generations/:generationId/retry', change('retry')),
+    http.post('/api/campaigns/*', change()),
+    http.patch('/api/campaigns/*', change()),
   ]
 
   return {
