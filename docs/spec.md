@@ -520,11 +520,13 @@ Email'de `content`, `subject` ve `html` alanlarını taşır. Provider `{{…}}`
   "channel": "sms",
   "responses": [{"status": 429, "retry_after": "30"}, {"status": 202, "no_reply": true}, {"status": 400, "body": "<html>…"}],
   "outcomes": [{"address": "+90…", "error_code": "30003", "times": 2}],
+  "queries": {"max_page_size": 50, "responses": [{"status": 200}, {"status": 503}]},
   "webhooks": {"delay_ms": 500, "duplicate": true, "shuffle": true, "drop": false}
 }
 ```
 
 - `responses` sırayla birer kez kullanılır, bitince normal davranış sürer. `outcomes` içinde adres yoksa kural herkese uygulanır.
+- `queries` yalnızca `batch_id` sorgusunu etkiler: `max_page_size` istenen sayfa boyutunu düşürür, `responses` sorgu isteklerine sırayla uygulanır (200 normal yanıttır). Böylece ikinci sayfanın hata alması denenebilir.
 - Kanalda senaryo varken rastgele hatalar kapalıdır.
 
 ### Davranış

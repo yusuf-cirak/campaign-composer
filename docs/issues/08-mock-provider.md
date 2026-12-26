@@ -24,6 +24,7 @@ Twilio'yu örnek alan bağımsız SMS ve email servisi. İsteği kabul eder, son
 - [ ] `Retry-After` hem saniye hem HTTP tarihi olarak döner
 - [ ] `batch_id` sorgusu kabul edilen kişileri ve durumlarını döner; sorgunun hata vermesi senaryoyla üretilebilir
 - [ ] Sorgu varsayılan 50'şer kişi döner ve sayfalama çalışır
+- [ ] Senaryo sorgunun sayfa boyutunu düşürebilir ve seçilen sayfaya hata verdirebilir
 - [ ] Yeniden başlayan mock, tanımadığı eski batch için boş liste değil 503 döner
 - [ ] İstek, hata, sorgu ve webhook ortak örnek dosyalarına, imza sabit örneğe uyar; uygulama paketleri import edilmez
 - [ ] Yeniden denenen webhook yeni zaman damgasıyla imzalanır
