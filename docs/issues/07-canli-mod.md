@@ -25,5 +25,6 @@ Status: ready-for-agent
 - [ ] 20 eşzamanlı istek günlük tavanı aşamaz; tavan dolunca ekranda nedeni yazılır
 - [ ] Yarıda kalan çağrının ayırdığı bütçe sonsuza dek kilitli kalmaz
 - [ ] Fiyatı bilinmeyen modelle uygulama açılmaz
+- [ ] Limit dolunca `GET` ve elle düzenleme çalışmaya devam eder; 429 `Retry-After` taşır
 - [ ] Kimlik ve IP limitleri çalışır; uydurma `X-Forwarded-For` limiti aşamaz
 - [ ] Her çağrının token'ı ve maliyeti kaydedilir; istek metni loglarda bulunmaz

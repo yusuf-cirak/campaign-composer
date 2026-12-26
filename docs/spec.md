@@ -64,7 +64,7 @@ Kampanyanın durumu, onu değiştiren transaction'da koşullu olarak yazılır; 
 | `deliveries` | `id`, `campaign_id`, `customer_id`, `channel`, `status`, `reason`, `attempts`, `ambiguous_attempts`, `next_attempt_at`, `batch_id`, `provider_sent_at`, `next_check_at`. Unique: `campaign_id + customer_id + channel` |
 | `webhook_events` | `event_id` (PK), `delivery_id`, `batch_id`, `status`, `error_code`, `occurred_at`, `received_at`, `processed_at`. Telefon, email ve ham gövde saklanmaz |
 | `channel_state` | `channel`, `next_send_at`, `turn_no`, `paused_until`, `pause_reason`, `consecutive_failures` |
-| `ai_calls` | `id`, `campaign_id`, `kind`, `instruction`, `model`, `status` (`queued`, `running`, `succeeded`, `failed`), `runs`, `raw_response`, `error`, token sayıları, `cost_usd`. Bir satır bir üretimdir; otomatik düzeltme ve retry aynı satıra eklenir |
+| `ai_calls` | `id`, `campaign_id`, `kind`, `instruction`, `model`, `status` (`queued`, `running`, `succeeded`, `failed`), `runs`, `retry_base`, `raw_response`, `error`, token sayıları, `cost_usd`. Bir satır bir üretimdir; otomatik düzeltme ve retry aynı satıra eklenir |
 | `ai_budget` | `day`, `reserved_usd`, `spent_usd` |
 
 - `campaigns.channels` seçili kanalları tutar; kapatılan kanalın metni silinmez. `email_content` konu, başlık, paragraflar ve buton yazısını ayrı alanlar olarak saklar (D30).
@@ -205,16 +205,16 @@ Elle düzenleme de 3. maddeden geçer. Kurala uymayan metin saklanır ve göster
 - `ai_calls.error` kodları: `provider_unavailable`, `truncated`, `refused`, `invalid_output`, `budget_exhausted`, `interrupted` (iki çalıştırma da yarıda kaldı). **Tekrar dene**, `truncated`, `refused` ve `invalid_output` için `raw_response` değerini siler. Tekrar kararını use case verir.
 - Yarıda kesilen çağrının gerçek maliyeti bilinmediği için ayrılan tutar harcanmış sayılır.
 - Bifrost retry'ı kapalıdır. 429 ve 5xx için 1 kez tekrar edilir, `Retry-After` uygulanır. Timeout ve ekrana metin akmaya başladıktan sonraki hatalar tekrar edilmez.
-- İstek limiti: kimlik başına dakikada 10, IP başına dakikada 30. IP yalnızca kendi nginx'imizin başlığından okunur.
+- İstek limiti: kimlik başına dakikada 10, IP başına dakikada 30. Yalnızca AI çağrısı başlatabilen isteklere uygulanır, **Tekrar dene** dahil; `GET` ve elle düzenleme sayılmaz. 429 yanıtı `Retry-After` taşır. IP yalnızca kendi nginx'imizin başlığından okunur.
 
 ### Tekrarlanan istekler
 
 AI çağrısı başlatabilen istekler `Idempotency-Key` başlığında UUIDv7 taşır. Kampanya oluştururken bu değer `campaigns.id`, diğerlerinde `ai_calls.id` olur. İsteğin kendi açmadığı ek üretimlerin ID'sini backend üretir.
 
-1. **Key kontrolü `version`'dan önce yapılır.** Satır varsa ve aynı kimliğe aitse: üretim sürüyorsa 409 `generation_in_progress`, bittiyse kayıtlı sonuç döner. Satır başka kimliğe aitse 409 `invalid_key` döner, başka bilgi verilmez.
+1. **Key kontrolü `version`'dan önce yapılır.** Satır aynı kimliğe, aynı kampanyaya ve aynı tür işleme aitse, üretim sürse de bitse de 200 ve kampanyanın güncel hali döner. Aksi halde 409 `invalid_key` döner, başka bilgi verilmez. 409 `generation_in_progress` yalnızca başka bir üretim sürerken gelir.
 2. **Kilit:** Tek transaction'da `UPDATE campaigns SET generation_id = key` yalnızca `status = 'ready'`, `version` uyuyor ve kilit boşsa çalışır; ardından `ai_calls` satırı ve `ai.generate` River işi yazılır. Yeni kampanya kilitli oluşur. Hiç satır değişmezse iş eklenmez, 409 döner.
 3. **Sonuç** yalnızca `generation_id` hâlâ bu üretime aitse yazılır, `version` artar ve kilit açılır. Başarısız üretim de kilidi açar.
-4. **Tekrar dene:** Tek transaction'da `failed` olan satır `queued` yapılır, `runs` sıfırlanır, kilit alınır ve yeni River işi yazılır. Sorun yanıtın kendisindeyse `raw_response` silinir. Yalnızca kampanya `ready` ise veya `failure_stage = 'rule'` ile `failed` ise çalışır. Satır değişmezse 409 döner.
+4. **Tekrar dene:** Tek transaction'da istekteki `run` satırdaki `runs` ile aynıysa `failed` olan satır `queued` yapılır, `retry_base = runs` yazılır, kilit alınır ve yeni River işi yazılır. Sorun yanıtın kendisindeyse `raw_response` silinir. Yalnızca kampanya `ready` ise veya `failure_stage = 'rule'` ile `failed` ise çalışır. Satır değişmezse 409 döner.
 5. Elle düzenleme, kanal değiştirme ve başlatma, kilit doluyken 409 alır. Koşul, `campaigns` satırını değiştiren `UPDATE` içindedir.
 
 Ekran key'i niyet başına üretir. Bağlantı hatasında aynı key ile tekrar dener. Kullanıcı yeni bir talimat verirse, metni öncekiyle aynı olsa bile yeni key üretir.
@@ -223,8 +223,8 @@ Ekran key'i niyet başına üretir. Bağlantı hatasında aynı key ile tekrar d
 
 `ai.generate` işi ayrı bir River kuyruğundadır. İşin içinde yalnızca üretim ID'si bulunur. Zaman aşımı 2 dakikadır.
 
-1. **Kayıtlı yanıt:** `raw_response` doluysa 5. adıma geçilir. Boşsa ve Valkey'de bu üretimin `done` kaydı varsa oradaki yanıt Postgres'e yazılır ve 5. adıma geçilir.
-2. **Çağrı hakkı:** Koşullu `UPDATE` ile `runs` artırılır. 2'yi aşacaksa üretim `failed` olur. Bu sayı River'ın deneme sayısından bağımsızdır.
+1. **Kayıtlı yanıt:** `raw_response` doluysa 5. adıma geçilir. Boşsa ve Valkey'de bu üretimin `retry_base`'den büyük numaralı bir çalıştırmasının `done` kaydı varsa oradaki yanıt Postgres'e yazılır ve 5. adıma geçilir.
+2. **Çağrı hakkı:** Koşullu `UPDATE` ile `runs` artırılır. `runs - retry_base` 2'yi aşacaksa üretim `failed` olur. `runs` hiç sıfırlanmaz. Bu sayı River'ın deneme sayısından bağımsızdır.
 3. **Akış:** AI çağrılır. Gelen JSON'dan ayıklanan metin parçaları `gen:{id}:{run}` Valkey Stream'ine yazılır. Yanıt tamamlanınca ham hali `done` kaydı olarak eklenir. Stream 1 saat sonra silinir.
 4. **Ham yanıt** doğrulanmadan önce Postgres'e yazılır.
 5. **Sonuç** doğrulanır. Kampanya, üretim satırı ve kilit tek transaction'da güncellenir. İçerik üretimi gerekiyorsa sonraki `ai.generate` işi aynı transaction'da eklenir ve kilit korunur.
@@ -378,14 +378,17 @@ D21'deki tabloya ek olarak:
 | POST | `/api/campaigns/:id/launch` | Başlatır |
 | POST | `/api/campaigns/:id/channels/:channel/cancel` | Gönderimi iptal eder, geri alınamaz |
 
-- `GET /api/campaigns`, kampanyaları yeniden eskiye sıralar.
+- `GET /api/campaigns`, son 50 kampanyayı yeniden eskiye sıralar.
 - Liste her kampanya için istek, `created_at`, kanallar ve durum döner. Alıcıları hazırlanmışsa kanal başına `target_count` da gelir; taslak için kitle sorgusu çalışmaz.
 - Test modunda örnek dışı metin 422 `test_mode_example_only` alır (§5, Test modu).
 - Kampanya oluşturma, `content/generate`, iki `revise` ve `acknowledge-unsupported` AI çağrısı başlatabildiği için `Idempotency-Key` ister (§5).
 - Başlatılmamış kampanyayı değiştiren her istek `version` taşır, eskiyse 409 döner. İptal isteğinin koşulu kanalın durumudur (§6).
 - Kitle değişirse desteklenmeyen koşul onayı sıfırlanır.
 - Başkasının kampanyası 404 döner.
-- Cookie `HttpOnly` ve `SameSite=Strict`; değiştiren isteklerde `Origin` kontrol edilir.
+- Cookie `HttpOnly` ve `SameSite=Strict`'tir; `GET /api/meta` ve kampanya oluşturma verir. Cookie yoksa liste boş, kampanya 404 döner.
+- Değiştiren isteklerde `Origin`, isteğin `Host` değeriyle aynı değilse 403 döner. `Origin` yoksa istek kabul edilir; tarayıcı `POST` ve `PATCH`'te onu hep yollar. nginx `Host` başlığını port dahil olduğu gibi geçirir.
+- Bütün başarılı istekler 200 döner.
+- İstek metni en fazla 2.000, talimat en fazla 500 karakterdir (Unicode). Boş veya uzun metin 400, 64 KB'tan büyük gövde 413 alır.
 - `/livez`, `/readyz` ve `/metrics` web adresinden değil, servislerin kendi yerel portlarından açılır. Adresler README'de yazar.
 
 ### `GET /api/campaigns/:id`
@@ -396,7 +399,7 @@ D21'deki tabloya ek olarak:
   "server_time": "…",
   "rejection_reason": null,
   "failure": null,
-  "generation": {"id": "0199…", "kind": "content", "status": "running", "run": 1, "error": null},
+  "generation": {"id": "0199…", "kind": "content", "status": "running", "run": 1, "restarted": false, "error": null},
   "audience": {
     "description": "Son 30 günde sepetine ürün ekleyen …",
     "everyone": false,
@@ -421,7 +424,7 @@ D21'deki tabloya ek olarak:
 }
 ```
 
-- `generation` süren üretimdir; süren yoksa sonuncusudur. `kind`: `rule`, `content`, `audience_revision`, `sms_revision`, `email_revision`. `status` değerleri `ai_calls` ile aynıdır.
+- `generation` süren üretimdir; süren yoksa sonuncusudur. `kind`: `rule`, `content`, `audience_revision`, `sms_revision`, `email_revision`. `status` değerleri `ai_calls` ile aynıdır. `run`, `runs` değeridir; ilk çalıştırmadan önce 0'dır. `restarted`, son denemenin ilk çalıştırması yarıda kaldıysa `true`'dur.
 - `failure`: `{"stage": "rule" | "expansion", "code": "…"}`. `wait`: `{"reason": "rate_limited" | "unavailable" | "auth", "until": "…"}`.
 - `delivery` başlatmadan önce, `content` metin yokken `null`'dır. `failure`, `wait` ve `cancel_reason` yalnızca geçerliyken doludur. `delivery.status`: `sending`, `cancelling`, `cancelled`, `completed`.
 - Email'in `content` alanları: `subject`, `heading`, `paragraphs`, `button_text`, `button_url`, `opt_out_text`, `issues`. `issues[].severity`: `error` başlatmayı engeller, `warning` engellemez.
@@ -432,7 +435,8 @@ D21'deki tabloya ek olarak:
   - `unconfirmed`: `no_result`
 - `cancel_reason`: pazarlamacı iptal ettiyse `user`, sistem iptal ettiyse `content_rejected` veya `request_rejected`.
 - Yedi sayıyı backend hazır verir, toplamları her yanıtta `target` değerine eşittir; ekran gönderim durumlarını toplamaz. Neden kodlarının Türkçesi ekrandadır, bilinmeyen kodlar "Diğer nedenler" altında toplanır.
-- `cancel` gövdesi `{}`'dir.
+- Gövdeler: `cancel` `{}`; `retry` `{"run": 2}` (ekranda görülen numara, eskiyse 409 `stale_version`); kampanya oluşturma `{"prompt"}`; `revise` `{"version", "instruction"}`; `content/generate`, `acknowledge-unsupported` ve `launch` `{"version"}`; `channels` `{"version", "channels"}`; `audience` `{"version", "include_blocked"}`.
+- Elle düzenleme `version` ile yalnızca yazılabilen alanları taşır ve hepsi zorunludur. SMS: `text`. Email: `subject`, `heading`, `paragraphs`, `button_text`.
 - Kampanyayı değiştiren her istek, commit'ten sonraki tam durumu döner.
 - `unsupported`, desteklenmeyen koşulların Türkçe metinlerinin listesidir.
 - `server_time`, durumun veritabanından okunduğu andır (DB saati). Geri sayımı bilgisayarın yanlış saatinden korur; ekran, gösterdiğinden eski `server_time` taşıyan durumu atar. Tek başına değişmesi `state` olayı yollatmaz.
@@ -467,12 +471,17 @@ Gövde: `{"code": "…"}`; 500'de ayrıca `trace_id` bulunur. Fiber'ın kendi ha
 | Olay | `id` | İçerik |
 |---|---|---|
 | `state` | Yok | `GET /api/campaigns/:id` ile aynı tam durum. Her bağlantının ilk olayıdır, sonra her değişiklikte gelir |
-| `draft` | Çalıştırma numarası ve Valkey kayıt ID'si | `run`, `field`, `delta` ve `replay`. `replay`, bağlantı açılırken gönderilen eski parçalarda `true`'dur; ekran bunları harf harf oynatmadan gösterir. `field`: `sms.text`, `email.subject`, `email.heading`, `email.paragraphs.N`, `email.button_text` |
-| `draft_reset` | Yok | Ekrandaki taslağı siler; çalıştırma numarasını taşır. Numara 1'den büyükse ekran yazımın baştan başladığını yazar |
+| `draft` | `{üretim}.{çalıştırma}.{Valkey kayıt ID'si}` | `run`, `field`, `delta` ve `replay`. `replay`, bağlantı açılırken gönderilen eski parçalarda `true`'dur; ekran bunları harf harf oynatmadan gösterir. `field`: `sms.text`, `email.subject`, `email.heading`, `email.paragraphs.N`, `email.button_text` |
+| `draft_reset` | Yok | Ekrandaki taslağı siler; `run` ve `restarted` taşır. `restarted` `true` ise ekran yazımın baştan başladığını yazar |
 | `ping` | Yok | 15 saniyede bir. Yorum satırı değil olaydır, çünkü JavaScript yorum satırını göremez |
 
-- `state` olayından sonra süren üretim varsa taslak gelir. `Last-Event-ID` süren çalıştırmaya aitse yalnızca sonraki parçalar gider. Başlık yoksa, eski çalıştırmaya aitse veya kayıt bulunamıyorsa önce `draft_reset`, sonra taslağın tamamı gider.
+- `state` olayından sonra süren üretim varsa taslak gelir. `Last-Event-ID` süren üretimin süren çalıştırmasına aitse yalnızca sonraki parçalar gider. Başlık yoksa, eski çalıştırmaya aitse veya kayıt bulunamıyorsa önce `draft_reset`, sonra taslağın tamamı gider.
 - `state`, `ping` ve `draft_reset` olaylarının kimliği yoktur; devam noktasını bozmazlar.
+- `state` üretimin bittiğini söyledikten sonra o üretimin taslağı yollanmaz.
+- Yeni bağlantının ilk `state` olayı, bir saniyeden yeni ortak okuma varsa odur, yoksa taze okumadır.
+- Kampanya 10 saniye boyunca Postgres'ten okunamazsa `api` onun akışlarını kapatır; tek bir hatalı okuma akışı kapatmaz.
+- Her yazmanın süresi 10 saniyedir; okumayan istemcinin akışı kapanır. Kimlik başına en fazla 20 akış açılır, fazlası 429 alır.
+- Fiber'ın yorum satırı olan kendi sinyali kapatılır. İstek timeout'u bu yola uygulanmaz.
 - Ekranın yeniden bağlanma, sekme ve cache kuralları D52'dedir.
 
 ## 9. Mock provider

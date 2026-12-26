@@ -1,6 +1,6 @@
 # Backend: kod düzeni
 
-Karar: [DECISIONS.md](../../DECISIONS.md) D38, D54, D55, D56, D57, D58, D59. Elenen seçenekler: [ADR 0012](../adr/0012-modular-monolith.md), [ADR 0027](../adr/0027-domain-modeli.md), [ADR 0028](../adr/0028-kilit-sirasi.md), [ADR 0029](../adr/0029-postgres-semasi.md), [ADR 0030](../adr/0030-kutuphaneler-ve-kurulum.md), [ADR 0031](../adr/0031-hata-yonetimi.md). Davranışın tek kaynağı [spec.md](../spec.md)'dir; bu dosya yalnızca kodun nerede durduğunu anlatır.
+Karar: [DECISIONS.md](../../DECISIONS.md) D38, D54, D55, D56, D57, D58, D59, D60. Elenen seçenekler: [ADR 0012](../adr/0012-modular-monolith.md), [ADR 0027](../adr/0027-domain-modeli.md), [ADR 0028](../adr/0028-kilit-sirasi.md), [ADR 0029](../adr/0029-postgres-semasi.md), [ADR 0030](../adr/0030-kutuphaneler-ve-kurulum.md), [ADR 0031](../adr/0031-hata-yonetimi.md). Davranışın tek kaynağı [spec.md](../spec.md)'dir; bu dosya yalnızca kodun nerede durduğunu anlatır.
 
 ## Klasörler
 
@@ -63,7 +63,7 @@ internal/
 - Onu kullanan `application` paketi tanımlar. Küçüktür ve use case'in ihtiyacına göredir; tablo başına repository yazılmaz.
 - Metot adı bir iş adımıdır: `ClaimBatch`, `SaveTurn`.
 - "Bu olay bu durumu neye çevirir?" kararını `domain` verir. SQL yalnızca seçer, kilitler ve koşullu yazar.
-- LLM'in gerçek ve mock hali aynı interface'i uygular; `AI_API_KEY` varsa `cmd` gerçeğini bağlar (D37). Mesaj provider'ının tek uygulaması HTTP istemcisidir; her iki modda da `mock-provider` programına gider. Sözleşme örnekleri `internal/contract/testdata/provider/` altındaki elle yazılmış JSON dosyaları ve sabit bir imza örneğidir; istemci, webhook girişi ve mock bunlara karşı test edilir.
+- LLM'in gerçek ve mock hali aynı interface'i uygular; `AI_API_KEY` varsa `cmd` gerçeğini bağlar (D37). Mesaj provider'ının tek uygulaması HTTP istemcisidir; her iki modda da `mock-provider` programına gider. Sözleşme örnekleri `internal/contract/testdata/provider/` altındaki elle yazılmış JSON dosyaları ve sabit bir imza örneğidir; istemci, webhook girişi ve mock bunlara karşı test edilir. Ekranla ortak örnekler `internal/contract/testdata/api/` altındadır: yanıtları Go testi, istekleri `web/` testi üretir, öteki taraf okur (D60).
 
 ## Kurulum ve yaşam döngüsü
 

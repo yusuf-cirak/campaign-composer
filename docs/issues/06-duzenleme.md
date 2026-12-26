@@ -29,7 +29,8 @@ Pazarlamacı metni elle değiştirir veya kitle, SMS ve email kartlarına ayrı 
 - [ ] Üretim sürerken kaydetme, talimat, anahtar ve başlatma düğmeleri kapalıdır, nedeni yazar ve yazılan metin korunur
 - [ ] Kaydedilmemiş değişiklik varken başlatma ve o kartın talimatı kapalıdır
 - [ ] Başarısız talimat önceki kural ve metni değiştirmez
-- [ ] Üretim sürerken gelen istek, key aynı da olsa farklı da olsa 409 alır ve AI çağrısı yapmaz
+- [ ] Üretim sürerken farklı key 409 alır, aynı key güncel durumu döner; ikisi de AI çağrısı yapmaz
+- [ ] Başka kampanyada veya başka işlemde kullanılmış key 409 `invalid_key` alır
 - [ ] Üretim bittikten sonra aynı key kayıtlı sonucu döner, yeni key aynı talimatla bile yeniden üretir
 - [ ] Üretim sürerken elle düzenleme ve kanal değişikliği 409 alır
 - [ ] River işi kalmamış üretimin kilidi en geç 2 dakikada açılır; geç gelen sonuç yazılmaz

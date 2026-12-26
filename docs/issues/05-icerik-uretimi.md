@@ -39,3 +39,7 @@ Kitle hazır olunca SMS ve email metni ekrana akarak yazılır. Email önizlemes
 - [ ] İçerik üretimi başarısız olunca kampanya `ready` kalır, kitle kartı çalışır ve hata yalnızca metin kartlarında görünür
 - [ ] 0 kişilik kanal için metin üretilmez
 - [ ] Başarısız üretimde Tekrar dene butonuna 20 eşzamanlı basış tek iş açar
+- [ ] `invalid_output` sonrası **Tekrar dene** AI'ı gerçekten çağırır; Valkey'de duran eski yanıt kullanılmaz
+- [ ] İkinci deneme de başarısız olduktan sonra gelen gecikmiş ilk **Tekrar dene** 409 alır ve AI çağrılmaz
+- [ ] Başka bir üretimden kalan `Last-Event-ID` ile bağlanan ekran taslağın tamamını alır
+- [ ] Üretimin bittiğini söyleyen `state` olayından sonra o üretimin taslağı gelmez

@@ -36,4 +36,7 @@ Pazarlamacı başlattığı kampanyanın hedef, teslim edilen, sonuç bekleyen, 
 - [ ] Aynı kampanyayı 5 sekme izlerken DB'ye saniyede en fazla 1 sayaç sorgusu gider
 - [ ] SMS ve email sayıları ayrı görünür; kampanya ancak seçili bütün kanallar tamamlanınca "Tamamlandı" olur
 - [ ] Her kanalın durumu, çubuğu ve sayıları kendi kartındadır; 360 px genişlikte yatay taşma olmaz
+- [ ] Postgres 10 saniyeden uzun kapalı kalınca ekran bağlantının koptuğunu yazar, geri gelince sayılar kendiliğinden güncellenir
+- [ ] Okumayan istemcinin akışı kapanır ve diğer izleyicileri yavaşlatmaz
+- [ ] Bir kimliğin 21. akışı 429 alır
 - [ ] Farklı kişi sayısı başlıkta görünür ve gönderim sürerken değişmez

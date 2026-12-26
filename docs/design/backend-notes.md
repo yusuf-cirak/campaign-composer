@@ -28,10 +28,17 @@ Spec §8'e yazıldı, backend bu adları üretmelidir.
 - [ ] **nginx, `/events` yolunda tamponlama yapmaz** (`proxy_buffering off`) ve okuma zaman aşımı 15 saniyelik `ping`'den uzundur. Yoksa canlı ekran susar ve her 35 saniyede yeniden bağlanır. Ticket [02](../issues/02-proje-iskeleti.md).
 - [ ] **nginx, bilinmeyen yolda `index.html` döner.** `/campaigns/:id` adresi yenilenince 404 olmamalıdır. Ticket [02](../issues/02-proje-iskeleti.md).
 - [ ] **Go testi örnek yanıtlar üretir**, bunlar `web/src/api/schema.ts` ile denetlenir (D53). Ticket [04](../issues/04-istekten-kitleye.md).
+- [ ] **`web/` testi yolladığı istek gövdelerini `internal/contract/testdata/api/` altındaki örneklerle karşılaştırır**, Go testi aynı dosyaları okur (D60). Backend bilinmeyen alanı reddettiği için bir yazım farkı düğmeyi tamamen bozar. Ticket [04](../issues/04-istekten-kitleye.md).
 
 ## Ekranda değişecekler
 
 Prototip onaylandıktan sonra değişen kararlar. Backend yazılırken `web/` buna uydurulur.
+
+- [ ] **Tekrar dene `{"run": generation.run}` yollar** (`actions.ts`, `retry-notice.tsx`, `stopped.tsx`). Boş gövde 400 alır. Ticket [05](../issues/05-icerik-uretimi.md).
+- [ ] **"Yazım yarıda kaldı" yazısı `restarted` alanına bağlanır** (`live-writing.tsx`, `schema.ts`). `run` artık sıfırlanmadığı için `run > 1`, her **Tekrar dene**'den sonra bu yazıyı yanlışlıkla gösterir. Ticket [05](../issues/05-icerik-uretimi.md).
+- [ ] **`generation.run` 0 olabilir** (kuyrukta, daha başlamamış). `schema.ts` bugün yalnızca pozitif sayı kabul eder ve ekran yanıtı reddeder. Ticket [04](../issues/04-istekten-kitleye.md).
+- [ ] **Kampanya oluştururken `generation_in_progress` artık yutulmaz** (`request-form.tsx`, sahte API). Aynı key 200 döner. Ticket [04](../issues/04-istekten-kitleye.md).
+- [ ] **Metin kutuları sınırı bilir:** istek 2.000, talimat 500 karakter. Yoksa uzun metin genel bir hata gösterir. Ticket [04](../issues/04-istekten-kitleye.md), [06](../issues/06-duzenleme.md).
 
 - [ ] **Durdur, Devam et ve Bitir yerine tek İptal et** (D44). Karar kutusu, geri sayım, "Karar bekliyor" yazısı ve bu kampanyaları listenin başına alma kalkar. `schema.ts`, `actions.ts`, `use-channel-control.tsx`, `delivery-card.tsx`, sahte API senaryoları ve testleri değişir. Ticket [20](../issues/20-iptal.md).
 - [ ] **İptal edilen kanal nedenini gösterir:** pazarlamacı, metin herkeste reddedildi veya provider isteği reddetti. Ticket [20](../issues/20-iptal.md).

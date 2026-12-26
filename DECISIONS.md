@@ -110,9 +110,10 @@ Terimler [GLOSSARY.md](GLOSSARY.md) dosyasındadır.
 
 | Gelen istek | Durum | Sonuç |
 |---|---|---|
-| Aynı key | Üretim sürüyor | Reddedilir, yeni çağrı yok |
-| Aynı key | Üretim bitti | Kayıtlı sonuç döner, yeni çağrı yok |
-| Tekrar dene | Üretim başarısız | Aynı satır yeniden kuyruğa girer |
+| Aynı key | Üretim sürüyor veya bitti | Kampanyanın güncel hali döner, yeni çağrı yok |
+| Tekrar dene | Üretim başarısız, çalıştırma numarası güncel | Aynı satır yeniden kuyruğa girer |
+| Tekrar dene | Çalıştırma numarası eski | Reddedilir; geç gelen ikinci istek yeni çağrı açmaz |
+| Başka kampanyanın veya işlemin key'i | Herhangi biri | Reddedilir |
 | Yeni key | Üretim sürüyor | Reddedilir |
 | Yeni key | Üretim bitti | Niyet yenidir, kabul edilir |
 | Herhangi biri | Kampanya başlatıldı | Reddedilir; kampanya bir daha değişmez ve gönderilmez |
@@ -378,7 +379,7 @@ Nedeni tanınmayan toplu hatada iptal etmez; kanal durur ve dakikada bir denenir
 ## Güvenlik
 
 ### D23. Login yoktur, anonim kimlik vardır
-**Karar:** Sunucu kimliği üretir ve imzalı, `HttpOnly` cookie olarak verir. Kampanyayı yalnızca oluşturan kimlik görür. İstek limiti kimliğe ve IP'ye göredir. Tüm sistem için günlük AI harcama tavanı vardır.
+**Karar:** Sunucu kimliği üretir ve imzalı, `HttpOnly` cookie olarak verir. Kampanyayı yalnızca oluşturan kimlik görür. AI çağrısı başlatabilen isteklerin limiti kimliğe ve IP'ye göredir. Tüm sistem için günlük AI harcama tavanı vardır.
 
 **Neden:** Case login istemiyor. Tarayıcının ürettiği ID değiştirilebilir. Cookie de silinebildiği için asıl maliyet koruması IP limiti ve harcama tavanıdır.
 
@@ -421,7 +422,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Çökmeden sonra sıra:** Postgres'te ham yanıt varsa oradan, yoksa Valkey'de tamamlanmış yanıt varsa oradan devam edilir. İkisi de yoksa AI otomatik olarak en fazla bir kez daha çağrılır.
 
-**Tekrar dene:** Başarısız üretimi aynı satırla yeniden kuyruğa koyar. Yanıt kayıtlıysa ve sorun yanıtta değilse AI çağrılmaz.
+**Tekrar dene:** Başarısız üretimi aynı satırla yeniden kuyruğa koyar. Yanıt kayıtlıysa ve sorun yanıtta değilse AI çağrılmaz. Çalıştırma numarası hiç sıfırlanmaz; önceki denemenin Valkey'deki yanıtı yeni denemede kullanılmaz.
 
 **Valkey kapalıysa:** Üretim durmaz. Canlı metin görünmez, sonuç bitince Postgres'ten gelir.
 
@@ -518,6 +519,18 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 **Bilinen sınır:** Aynı anda görünen altı pencere bütün istekleri bekletir. Süreler başlangıç değeridir, ölçülmedi.
 
 **Elenen seçenekler:** [ADR 0025](docs/adr/0025-canli-veri.md)
+
+### D60. API sözleşmesi spec'tedir, iki taraf aynı örnekleri okur
+**Karar:** API'nin tek kaynağı [spec §8](docs/spec.md)'dir, OpenAPI yazılmaz. Yanıt örneklerini Go testi, istek örneklerini ekranın testi üretir; öteki taraf onları okur.
+
+- **Yanıt:** Kampanyayı değiştiren her başarılı istek 200 ve tam durumu döner.
+- **Akış:** Postgres 10 saniye okunamazsa `api` akışı kapatır; ekran kopuk olduğunu gösterir. Okumayan istemci 10 saniyede kapanır. Kimlik başına en fazla 20 akış açılır.
+- **Limit:** İstek limiti yalnızca AI çağrısı başlatabilen isteklere uygulanır.
+- **Kimlik:** Cookie'yi `GET /api/meta` ve kampanya oluşturma verir. `Origin`, isteğin `Host` değeriyle karşılaştırılır.
+
+**Neden:** Backend bilinmeyen alanı reddeder; istekteki bir yazım farkı düğmeyi tamamen bozardı. Yalnızca `ping` yollayan bir akış, veritabanı kapalıyken eski sayıları canlı gösterirdi.
+
+**Elenen seçenekler:** [ADR 0033](docs/adr/0033-http-api-sozlesmesi.md)
 
 ### D53. Arayüz az kütüphane kullanır
 **Karar:**

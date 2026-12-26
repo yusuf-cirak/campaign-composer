@@ -37,6 +37,9 @@ Pazarlamacı örnek bir istek yazar. Ekranda segment kuralının Türkçe açık
 - [ ] Geçmiş listesinde isteğin başı, tarih ve saat, kanallar ve durum görünür; liste kitle sorgusu çalıştırmaz
 - [ ] Aynı `Idempotency-Key` ile gelen 20 eşzamanlı istek tek kampanya ve tek AI üretimi oluşturur
 - [ ] Kampanyanın ID'si gelen key'dir; UUIDv7 olmayan key reddedilir
+- [ ] Üretim sürerken aynı key ile gelen istek 200 ve aynı kampanyayı döner
+- [ ] Yanıt ve istek örnekleri iki tarafın testinde de okunur; adı değişen alan testi düşürür (D60)
+- [ ] 2.000 karakterlik istek kabul edilir, 2.001 karakterlik istek 400 alır
 - [ ] Başka kimliğin key'i kullanılınca kampanya hakkında bilgi dönmez
 - [ ] Cevabı kaybolan istek aynı key ile tekrarlanınca aynı kampanya açılır
 - [ ] Üretim satırı veya River işi yazılamazsa ikisi de oluşmaz
