@@ -29,7 +29,7 @@ Kararlar [DECISIONS.md](../DECISIONS.md) dosyasında, elenen seçenekler [adr/](
 
 `api` ve `worker` aynı Go modülündedir. İkisi de açılırken Postgres kilidi altında migration'ı ve tablo boşsa seed'i çalıştırır.
 
-`.env` içinde `AI_API_KEY` varsa canlı mod, yoksa test modu (mock LLM) çalışır. `GET /api/meta` modu ve modeli döner, key'i asla dönmez; arayüz bunu rozet olarak gösterir. `.env` git'e girmez, `.env.example` girer.
+`.env` içinde `AI_API_KEY` varsa canlı mod, yoksa test modu (mock LLM) çalışır. `GET /api/meta` modu, modeli ve örnekleri döner, key'i asla dönmez; arayüz modu rozet olarak gösterir. `.env` git'e girmez, `.env.example` girer.
 
 **Düzgün kapanma:** Servis kapanma sinyali alınca hazır olmadığını bildirir. `worker` yeni iş almaz ve süren 100 kişilik işi bitirir; zincirin sonraki işini başka worker alır. Süren AI üretimini de bitirir. Compose bekleme süresi, AI üretiminin 2 dakikalık sınırından uzundur.
 
@@ -54,9 +54,9 @@ River tabloları ayrı `river` şemasındadır. Durum olayları (`campaign.launc
 |---|---|
 | `customers` | `id`, `first_name`, `last_name`, `email`, `phone`, `city`, `birth_date`, `gender`, `registered_at`, `sms_consent`, `email_consent` |
 | `customer_behaviors` | `event_id`, `customer_id`, `behavior_type`, `behavior_key`, `value_text`, `value_numeric`, `occurred_at`. PK: `event_id + behavior_key`. Değer kolonlarından tam olarak biri doludur |
-| `campaigns` | `id`, `owner_id`, `prompt`, `status`, `version`, `generation_id`, `brief`, `rule`, `unsupported`, `unsupported_ack_at`, `include_blocked`, `sms_text`, `email_subject`, `email_body`, `launched_at`, `finished_at` |
+| `campaigns` | `id`, `owner_id`, `prompt`, `status`, `version`, `generation_id`, `brief`, `rule`, `unsupported`, `unsupported_ack_at`, `include_blocked`, `sms_text`, `email_subject`, `email_body`, `created_at`, `launched_at`, `finished_at` |
 | `address_blocks` | `id`, `customer_id`, `channel`, `address_hash`, `reason`, `provider_code`, `campaign_id`, `created_at`, `blocked_at`, `lifted_at`. Unique: `campaign_id + customer_id + channel` |
-| `jobs` | `campaign_id` (PK), kural, metin, kanallar ve `include_blocked` değerinin başlatma anındaki kopyası, `launched_at`, `expanded_at`, `finished_at` |
+| `jobs` | `campaign_id` (PK), kural, metin, kanallar ve `include_blocked` değerinin başlatma anındaki kopyası, `unique_recipient_count`, `launched_at`, `expanded_at`, `finished_at` |
 | `campaign_channels` | `campaign_id`, `channel`, `status`, `target_count`, `last_served_at`, `pause_reason`, `accepted_reason`, `paused_at`, `expires_at`, `finished_at` |
 | `campaign_stats` | `campaign_id`, `channel`, `status`, `reason`, `count`. PK: ilk dört kolon |
 | `deliveries` | `id`, `campaign_id`, `customer_id`, `channel`, `status`, `reason`, `attempts`, `ambiguous_attempts`, `next_attempt_at`, `batch_id`, `provider_sent_at`, `next_check_at`. Unique: `campaign_id + customer_id + channel` |
@@ -75,7 +75,9 @@ River tabloları ayrı `river` şemasındadır. Durum olayları (`campaign.launc
 `generating` → `ready` → `queued` → `sending` → `completed`
 
 - `generating` → `rejected`: istek kampanya değildir.
-- `generating` → `failed`: AI çağrısı başarısızdır. Pazarlamacı yeniden dener.
+- `generating` yalnızca ilk kural çağrısını kapsar. Kural geçerliyse kampanya `ready` olur; metinler o anda henüz olmayabilir ve içerik üretimi kilidi tutarak sürer.
+- `generating` → `failed`: ilk kural çağrısı başarısızdır. **Tekrar dene** kampanyayı yeniden `generating` yapar.
+- İçerik üretimi başarısız olursa kampanya `ready` kalır; hata yalnızca ilgili metin kartlarında görünür (D48).
 - `queued` → `failed`: alıcı hazırlama 5 denemede başarılamadı. Hiç mesaj gitmemiştir, neden ekranda gösterilir.
 - `ready` durumunda düzenleme yapılabilir; `queued` ve sonrası değiştirilemez.
 - Dakikada bir çalışan üretim kontrolü, `queued` veya `running` görünen ama yaşayan River işi kalmamış üretimi `failed` yapar ve kilidi açar. Kampanya hâlâ `generating` ise o da `failed` olur.
@@ -134,6 +136,8 @@ AI şemaları iç içe (recursive) yapıyı desteklemez. Kural bu yüzden iki se
 
 **Kapalı adresler:** Sayım, hazırlama ve son kontrol, o kanalda adresi kapalı müşterileri dışarıda bırakır. `include_blocked` açıksa dahil edilirler. Ekran, dışarıda kalanları nedene göre sayar.
 
+**Farklı kişi:** Kanal sayılarını hesaplayan sorgu, seçili kanalların en az birinde sayılan farklı müşterileri de döner (`unique_recipient_count`). Ekran bu sayıyı kendisi hesaplamaz.
+
 **SQL:** Kolon adları ve operatörler koddaki sabitlerden, bütün değerler parametreden gelir. Aynı `event_id` satırları `where` koşullarını birlikte sağlamalıdır.
 
 **Zaman:** Pencere başlangıcı kampanyanın başlatıldığı ana göre sabitlenir, bitişi açıktır. Böylece başlatmadan sonraki alışveriş de görülür.
@@ -174,8 +178,17 @@ Elle düzenleme de 3. maddeden geçer. Elle değiştirilen indirim yüzdesi enge
 - Başarısız talimat kampanyayı bozmaz; önceki kural ve metin kalır.
 - Kampanyada aynı anda tek üretim çalışır (Tekrarlanan istekler).
 - Desteklenmeyen koşul varsa içerik çağrısı pazarlamacının onayından sonra yapılır.
-- Kitle 0 olduğu için içerik üretilmediyse, kitle düzeltilip sayı 0'dan büyük olunca içerik üretilir.
+- Kitle 0 olduğu için içerik üretilmediyse, kitle talimatı sayıyı 0'dan büyük yapınca içerik üretilir.
+- İçerik yalnızca kişi sayısı 0'dan büyük olan seçili kanallar için üretilir.
+- Kanal ve kapalı adres anahtarları AI çağrısı başlatmaz. Metin eksik kalırsa pazarlamacı **Metni üret** ile `content/generate` isteğini yollar; tek çağrı bütün eksik metinleri üretir. Var olan metin değişmez, kapatılan kanalın metni silinmez.
 - Kitle 0 iken veya günlük tavan dolunca ekranda nedeni yazılır.
+
+### Test modu
+
+- Go kodundaki tek liste, örnek istekleri (kısa başlık ve tam metin) ve kitle, SMS, email kartlarının ikişer örnek talimatını tutar. Mock LLM, testler ve `GET /api/meta` bu listeyi kullanır.
+- Kitle örnek talimatı mevcut kurala koşul ekler; koşul zaten varsa kural değişmez. Sayı gerçek SQL ile yenilenir. SMS ve email örnek talimatı, o örnek kampanyanın hazır ikinci metnini döner.
+- Örneklerle birebir eşleşmeyen metin (baştaki ve sondaki boşluk önemsizdir) 422 `test_mode_example_only` alır. Kontrol, var olan key kontrolünden sonra ve satır açılmadan önce yapılır; kampanya, üretim satırı ve River işi oluşmaz.
+- Örnekten oluşmamış bir kampanyada, örneğin canlı modda açılıp key kaldırıldıysa, AI çağrısı gerektiren her istek aynı yanıtı alır.
 
 ### Maliyet ve retry
 
@@ -217,14 +230,14 @@ Sonuç yalnızca `generation_id` ve `runs` hâlâ bu çalıştırmaya aitse yaz�
 
 ### Başlatma
 
-Önce kampanya okunur ve kontroller bellekte yapılır (optimistic concurrency). Sonra tek transaction: `UPDATE campaigns SET status = 'queued', version = version + 1 ... WHERE id, owner_id, status = 'ready', version uyuyor ve üretim kilidi boşsa`, ardından `campaign.launched` River işi. Hiç satır değişmezse iş eklenmez ve 409 döner. Başlatma öncesinde içerik geçerli, desteklenmeyen koşullar onaylı ve sayı 0'dan büyük olmalıdır.
+Önce kampanya okunur ve kontroller bellekte yapılır (optimistic concurrency). Sonra tek transaction: `UPDATE campaigns SET status = 'queued', version = version + 1 ... WHERE id, owner_id, status = 'ready', version uyuyor ve üretim kilidi boşsa`, ardından `campaign.launched` River işi. Hiç satır değişmezse iş eklenmez ve 409 döner. Başlatma öncesinde içerik geçerli, desteklenmeyen koşullar onaylı ve seçili her kanalın sayısı 0'dan büyük olmalıdır.
 
 ### Hazırlama
 
 1. River işi bir worker'a verir. Aynı kampanya için ikinci bir iş açılmaz.
 2. Worker, işteki kural, metin, kanallar ve `include_blocked` değerini `jobs` tablosuna kopyalar.
 3. Her kanal için kurala uyan, izni olan ve adresi açık kişilerin ID'lerini 5.000'erlik sayfalarla alır, `ON CONFLICT DO NOTHING` ile `deliveries` tablosuna yazar.
-4. Son sayfadan sonra tek transaction'da `campaign_channels` satırı (`sending`, `expires_at` başlatmadan 24 saat sonra), `target_count`, `pending` sayacı, `expanded_at`, `delivery.expanded` işi ve kanalın gönderim işi yazılır. Gönderim ancak bundan sonra başlar.
+4. Son sayfadan sonra tek transaction'da `campaign_channels` satırı (`sending`, `expires_at` başlatmadan 24 saat sonra), `target_count`, `pending` sayacı, `jobs.unique_recipient_count` (yazılan `deliveries` satırlarındaki farklı müşteri sayısı), `expanded_at`, `delivery.expanded` işi ve kanalın gönderim işi yazılır. Gönderim ancak bundan sonra başlar.
 5. `expanded_at` doluysa iş tekrar yapılmaz. Yarıda kalırsa baştan çalışması zararsızdır.
 6. İş zaman aşımı 5 dakika, deneme sayısı 5'tir; çöken iş en geç 6 dakikada yeniden başlar. Hakkı biten işin kampanyasını dakikada bir çalışan kontrol `failed` yapar; böylece son denemede çöken worker kampanyayı askıda bırakmaz.
 
@@ -315,7 +328,10 @@ D21'deki tabloya ek olarak:
 
 - `api`, ekranı açık olan her kampanyanın sayılarını `campaign_stats` tablosundan saniyede bir okur ve değiştiyse SSE ile yollar.
 - Aynı kampanyayı izleyen bütün sekmeler tek okumayı paylaşır. İzleyen yoksa okuma yapılmaz.
-- Ekran: hedef, teslim edilen, sonuç bekleyen, tekrar denenecek, bekleyen, atlanan, başarısız ve doğrulanamayan sayıları; nedenler; kanalın bekleme nedeni ve bitiş anı.
+- Üstte kanal başına hedef ve farklı kişi sayısı durur: "3.000 SMS, 5.000 email, 6.200 farklı kişi". Farklı kişi sayısı sabittir, sonuçlarla değişmez.
+- SMS ve email ayrı izlenir. Her kanal için ekran: hedef, teslim edilen, sonuç bekleyen, tekrar denenecek, bekleyen, atlanan, başarısız ve doğrulanamayan sayıları; nedenler; kanalın bekleme nedeni ve bitiş anı.
+- Sonuç bekleyen sayısı `provider_sent`, `sending` ve `unknown` satırların toplamıdır. Tekrar denenecek sayısı `reason = 'retry'` olan `pending` satırlar, bekleyen sayısı diğer `pending` satırlardır. Bitir penceresindeki kalan kişi sayısı bu iki `pending` sayısının toplamıdır.
+- Hazırlama bitince durum sayılarının toplamı her an hedefe eşittir. `queued` sırasında sayılar yerine "Alıcılar hazırlanıyor" yazar.
 - `paused` kanalda neden, etkilenen sayı, kalan karar süresi ve **Devam et**, **Bitir** düğmeleri görünür. Devam etmenin sonucu düğmenin yanında yazar.
 - Tamamlanmış kampanyada sonuç bekleyen varsa ayrıca yazılır ve sayılar güncellenmeye devam eder.
 
@@ -324,10 +340,11 @@ D21'deki tabloya ek olarak:
 | Yöntem | Yol | İş |
 |---|---|---|
 | POST | `/api/campaigns` | İstekten kampanya oluşturur |
-| GET | `/api/meta` | Çalışma modu ve model |
+| GET | `/api/meta` | Çalışma modu, model, örnek istekler ve örnek talimatlar |
 | GET | `/api/campaigns`, `/api/campaigns/:id` | Yalnızca kendi kampanyaları |
 | GET | `/api/campaigns/:id/events` | SSE |
 | POST | `/api/campaigns/:id/audience/revise` | Kitleyi talimatla değiştirir |
+| POST | `/api/campaigns/:id/content/generate` | Seçili kanalların eksik metinlerini tek çağrıda üretir |
 | POST | `/api/campaigns/:id/content/:channel/revise` | Metni talimatla değiştirir |
 | POST | `/api/campaigns/:id/generations/:generationId/retry` | Başarısız üretimi yeniden kuyruğa koyar |
 | PATCH | `/api/campaigns/:id/content/:channel` | Elle düzenler |
@@ -339,7 +356,10 @@ D21'deki tabloya ek olarak:
 | POST | `/api/campaigns/:id/channels/:channel/resume` | Durdurulan gönderimi sürdürür |
 | POST | `/api/campaigns/:id/channels/:channel/finish` | Durdurulan gönderimi bitirir |
 
-- Kampanya oluşturma, iki `revise` ve `acknowledge-unsupported` AI çağrısı başlatabildiği için `Idempotency-Key` ister (§5).
+- `GET /api/campaigns`, durdurulmuş kanalı olan kampanyaları başta döner ve en yakın karar süresinin bitişini ekler. Liste bunları "Karar bekliyor" olarak gösterir.
+- Liste her kampanya için istek, `created_at`, kanallar ve durum döner. Alıcıları hazırlanmışsa kanal başına `target_count` da gelir; taslak için kitle sorgusu çalışmaz.
+- Test modunda örnek dışı metin 422 `test_mode_example_only` alır (§5, Test modu).
+- Kampanya oluşturma, `content/generate`, iki `revise` ve `acknowledge-unsupported` AI çağrısı başlatabildiği için `Idempotency-Key` ister (§5).
 - Başlatılmamış kampanyayı değiştiren her istek `version` taşır, eskiyse 409 döner. Durdurma isteklerinin koşulu kanalın durumudur (§6), uymazsa 409 döner.
 - Kitle değişirse desteklenmeyen koşul onayı sıfırlanır.
 - Başkasının kampanyası 404 döner.
@@ -369,7 +389,7 @@ Davranışı Twilio'yu örnek alır (D42), birebir kopyası değildir.
 ## 10. Seed
 
 - 10.000 müşteri, sabit rastgelelik anahtarı, kurulum anına göre tarihler.
-- D25'teki kitleler tam sayıyla üretilir; örnek prompt'lar arayüzde tıklanabilir.
+- D25'teki kitleler tam sayıyla üretilir; örnek istekler arayüzde tıklanabilir ve yalnızca kutuyu doldurur.
 - Pencereli kurallar için olaylar pencere sınırından en az 7 gün uzağa yerleştirilir; kitleler kurulumdan sonraki hafta boyunca değişmez.
 - İzin değiştirici varsayılan olarak 5 saniyede 10 rastgele müşterinin iznini tersine çevirir ve 2 dakika sonra eski haline döndürür. Aynı anda en fazla yaklaşık 240 müşteri değişiktir. Geri dönüş bilgisi DB'de tutulur. Ayarla kapanır. River'ın periyodik işi olduğu için birden çok worker'da tek kopya çalışır.
 

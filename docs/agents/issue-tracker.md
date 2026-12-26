@@ -17,3 +17,14 @@ Create a new file in `docs/issues/` with the next free number.
 ## When a skill says "fetch the relevant ticket"
 
 Read the file in `docs/issues/`. The user will normally pass the path or the number.
+
+## Wayfinding operations
+
+Used by `/wayfinder`. Kept apart from `docs/issues/`, because these tickets are decisions, not implementation work.
+
+- **Map**: `docs/wayfinder/<effort>/map.md`
+- **Child ticket**: `docs/wayfinder/<effort>/issues/NN-<slug>.md`, numbered from `01`. `Type:` is `research`, `prototype`, `grilling` or `task`. `Status:` is `open`, `claimed` or `resolved`
+- **Blocking**: a `Blocked by: NN, NN` line near the top. A ticket is unblocked when every file it lists is `resolved`
+- **Frontier**: open, unblocked files; first by number wins
+- **Claim**: set `Status: claimed` and save before any work
+- **Resolve**: append the answer under `## Answer`, set `Status: resolved`, then add a one-line gist and link to the map's Decisions so far

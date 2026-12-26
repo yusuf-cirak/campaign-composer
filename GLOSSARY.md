@@ -23,6 +23,10 @@ _Kullanma_: filtre, sorgu
 Bir segment kuralına uyan, kanala izin vermiş ve o kanalda adresi açık müşteriler.
 _Kullanma_: liste, segment
 
+**Farklı kişi** (`unique recipient`):
+Seçili kanalların en az birinden mesaj alacak müşteri. İki kanaldan da mesaj alacak kişi bir kez sayılır.
+_Kullanma_: toplam kişi
+
 **İzin** (`consent`):
 Müşterinin bir kanaldan mesaj almayı kabul etmesi. Her kanal için ayrıdır.
 
@@ -40,6 +44,9 @@ _Kullanma_: kullanıcı, müşteri
 
 **İstek** (`prompt`):
 Pazarlamacının kampanyayı anlattığı serbest metin.
+
+**Örnek** (`example`):
+Sistemle gelen hazır istek veya talimat. Test modunda yalnızca örnekler çalışır.
 
 **Talimat** (`instruction`):
 Pazarlamacının var olan kitleyi veya metni değiştirmek için yazdığı metin.
@@ -95,6 +102,9 @@ Provider'ın mesajı alıp almadığının bilinmediği durum.
 **Kabul** (`provider sent`):
 Provider'ın mesajı göndermek üzere alması. Mesajın alıcıya ulaştığı anlamına gelmez.
 _Kullanma_: gönderildi
+
+**Sonuç bekleyen** (`awaiting result`):
+Yola çıkmış olabilecek ama sonucu henüz bilinmeyen gönderim: yoldaki, belirsiz veya kabul edilmiş. Durdurma ve bitirme bunları geri alamaz.
 
 **Teslim** (`delivered`):
 Provider'ın, mesajın alıcıya ulaştığını bildirmesi.

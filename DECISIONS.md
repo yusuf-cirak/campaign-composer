@@ -25,9 +25,13 @@ Terimler [GLOSSARY.md](GLOSSARY.md) dosyasındadır.
 **Elenen seçenekler:** [ADR 0001](docs/adr/0001-davranis-verisi-key-value.md)
 
 ### D3. Kitle sayısı başlatmadan önce gösterilir
-**Karar:** Sayı; segment kuralı, kanal izni ve kapalı adresler (D45) birlikte uygulanarak hesaplanır. Sayı 0 ise kampanya başlatılamaz.
+**Karar:** Sayı; segment kuralı, kanal izni ve kapalı adresler (D45) birlikte uygulanarak hesaplanır. Sayı 0 ise kampanya başlatılamaz. Seçili kanallardan yalnızca biri 0 kişiyse o kanala metin üretilmez ve kanal kapatılana kadar başlatma kapalı kalır.
 
-**Neden:** Pazarlamacı yanlış veya boş bir kitleyi para harcanmadan ve mesaj gitmeden görür.
+**Farklı kişi sayısı:** Kanal sayılarının yanında, seçili kanalların en az birinden mesaj alacak farklı kişi sayısı da gösterilir. Backend hesaplar. Hazırlama bitince bir kez daha sayılıp saklanır ve takipte sabit hedef olarak görünür. Teslim ve diğer sonuçlar yalnızca kanal başına izlenir.
+
+**Neden:** Pazarlamacı yanlış veya boş bir kitleyi para harcanmadan ve mesaj gitmeden görür. Bir kişi iki kanaldan da mesaj alabildiği için kanal sayılarının toplamı kişi sayısı değildir.
+
+**Elenen seçenekler:** [ADR 0022](docs/adr/0022-farkli-kisi-sayisi.md)
 
 ### D4. Desteklenmeyen koşullar gösterilir ve onaylatılır
 **Karar:** AI uygulayamadığı koşulları yanıtında listeler. Pazarlamacı onaylamadan içerik üretilmez ve kampanya başlatılamaz.
@@ -74,9 +78,13 @@ Terimler [GLOSSARY.md](GLOSSARY.md) dosyasındadır.
 ## AI
 
 ### D37. Test modu ve canlı mod
-**Karar:** `.env` dosyasında `AI_API_KEY` varsa canlı mod, yoksa test modu çalışır. Arayüz modu sürekli gösterir. Test modunda mock LLM yalnızca hazır örnek istekleri yanıtlar; başka istekte bunu açıklar ve örnekleri gösterir. İki modda da mesajlar yalnızca mock provider'a gider.
+**Karar:** `.env` dosyasında `AI_API_KEY` varsa canlı mod, yoksa test modu çalışır. Arayüz modu sürekli gösterir. Test modunda mock LLM yalnızca hazır örnek istekleri ve kart başına 2 örnek talimatı yanıtlar. Başka metni API hiçbir kayıt açmadan reddeder; ekran yazılanı korur, bunu açıklar ve örnekleri gösterir. İki modda da mesajlar yalnızca mock provider'a gider.
 
 **Neden:** Uygulama key olmadan da denenebilmelidir. Mock LLM'in rastgele kural üretmesi gerçek AI hatası sanılabilir.
+
+**Örneklerin tek kaynağı Go kodudur.** Mock LLM, testler ve ekran aynı listeyi kullanır; ekran onu `GET /api/meta` ile alır. Örneğe tıklamak yalnızca kutuyu doldurur, çünkü canlı modda göndermek para harcar.
+
+**Elenen seçenekler:** [ADR 0020](docs/adr/0020-test-modu-ornekleri.md)
 
 ### D9. AI iki adımda çalışır
 **Karar:** Önce kural (geçerli kampanya mı, segment, kanallar, desteklenmeyen koşullar), sonra içerik. Kanalları prompt belirler. Arada backend doğrular ve sayar.
@@ -372,6 +380,66 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 **Bilinen sınır:** `worker`, AI yazarken çökerse yarım yanıt kullanılamaz ve ikinci çağrının parası ödenir. Claude'un kopan akışına [yeniden bağlanma yolu bulunamadı](https://platform.claude.com/docs/en/build-with-claude/streaming).
 
 **Elenen seçenekler:** [ADR 0015](docs/adr/0015-ai-uretimi-river-valkey.md)
+
+## Arayüz
+
+### D46. Arayüz iki sayfadır
+**Karar:** `/` istek kutusunu, örnek istekleri ve geçmiş kampanyaları gösterir. `/campaigns/$id` kampanyanın durumuna göre hazırlık veya canlı takip görünümünü açar; başlatma onayı bu sayfada bir penceredir. Her işlem telefonda da çalışır, ama tasarım masaüstü önceliklidir. Telefonda takip, **Durdur**, **Devam et** ve **Bitir** ayrıca tasarlanır.
+
+**Kampanyanın adı yoktur.** Listede isteğin başı, oluşturma tarihi ve saati, kanallar ve durum görünür; alıcıları hazırlanmış kampanyada kanal başına hedef de yazar. Elenen seçenekler: [ADR 0021](docs/adr/0021-kampanya-adi-yoktur.md)
+
+**Neden:** Tek adres, sayfa yenilenince kampanyanın güncel halini açar. Dashboard'da gösterilecek toplu veri yoktur. Sohbet ekranı, kitle, SMS ve email'in ayrı talimat kutularına (D8) uymaz. Telefonda acil olan iş, süren gönderime müdahaledir.
+
+### D47. Arayüz hazır template üzerine kurulmaz
+**Karar:** Boş bir Vite projesine shadcn'in yalnızca gereken bileşenleri eklenir. Template'ler kod düzeni ve görsel kalite için referanstır, kodları kopyalanmaz.
+
+**Neden:** Uygun template'ler 10-30 sayfalık admin panelleridir, bizde iki sayfa vardır. Kodun çoğu silinir ve seçmediğimiz kütüphaneler devralınırdı.
+
+**Elenen seçenekler:** [ADR 0018](docs/adr/0018-hazir-template-kullanilmaz.md)
+
+### D48. Hazırlık ekranı üretim bitene kadar bekler
+**Karar:**
+- **`generating` yalnızca ilk kural çağrısıdır.** Kural geçerliyse kampanya `ready` olur. İçerik hatası bütün sayfada değil, yalnızca metin kartlarında görünür.
+- **Anahtarlar AI çağrısı başlatmaz.** Kanal veya kapalı adres anahtarı metni eksik bırakırsa kart **Metni üret** düğmesi gösterir. Düğme bütün eksik metinleri tek çağrıda üretir. Kapatılan kanalın metni saklanır.
+- **Üretim sürerken** diğer kartlara yazılabilir, ama kaydetme, talimat, anahtarlar ve başlatma bitene kadar kapalıdır. Beklerken basılan işlem sıraya alınmaz.
+- **Elle düzenleme** Kaydet ve Vazgeç ile yapılır. Kaydedilmemiş değişiklik varken başlatma ve o kartın talimatı kapalıdır.
+- **409 gelince** yazılan metin silinmez. Başlatma hiçbir zaman otomatik tekrarlanmaz.
+- **Başlat, Durdur, Devam et ve Bitir** onay penceresi ister.
+
+**Neden:** Hazır kitle, içerik hatası yüzünden kaybolmamalıdır. Bir anahtar habersiz para harcamamalıdır. Sıraya alınan işlem, AI'ın yeni metni görülmeden onu silebilir veya binlerce kişiye gönderebilirdi. Otomatik kayıt, üretimle ve `version` ile sürekli çakışırdı.
+
+**Ayrıntı:** [Ekranların durumları ve akışı](docs/wayfinder/frontend/issues/01-ekran-durumlari.md)
+
+### D49. Görsel yön "Sayım"dır, yalnızca açık tema vardır
+**Karar:**
+- **Ana fikir:** Kitledeki her kişinin hesabı verilir. Kitle kartındaki hedef sayı, gönderimde durumlara göre dolan çubuğa dönüşür. Durum sayılarının toplamı her an hedefe eşittir. Çubuk tek başına kullanılmaz, yanında işaretli liste durur.
+- **Durumlar renksiz de ayrılır:** Her durumun kendi şekli, dolgu deseni ve yazısı vardır. Durdurma kişinin değil kanalın durumudur; sayı olarak değil, kanalın üstünde şerit olarak görünür.
+- **Her rengin tek anlamı vardır:** Petrol teslim, çizgili petrol sonuç bekleyen, kırmızı başarısızlık ve form hatası, hardal doğrulanamayandır. Düğmeler koyu yazı rengindedir. Kanalların kendi rengi yoktur.
+- **"Sonuç bekleniyor"** sayısı kabul edilenleri (`provider_sent`), yoldakileri (`sending`) ve belirsizleri (`unknown`) birlikte gösterir.
+- **Tema:** Yalnızca açık. Renkler anlamlarıyla adlandırılır, koyu tema sonradan ekran kodu değişmeden eklenebilir.
+- **Yazı tipi:** Geologica. `@fontsource-variable/geologica` paketiyle uygulamanın içinden yüklenir.
+- **Hareket:** Yalnızca bir değişikliği anlatır. Rakamlar sayarak artmaz, sayfa açılışında animasyon yoktur.
+
+**Neden:** Gönderim binlerce kişiye gider ve geri alınamaz; pazarlamacı kimin ne olduğunu eksiksiz görmelidir. "Kabul edildi" müşterinin kabulü, "gönderildi" ise ulaştı sanılır. Yoldaki kişi "gönderilecek" sayılsaydı **Bitir** penceresi, mesajı alabilecek kişiler için "gönderilmeyecek" derdi. Tek tema, her durumun iki kez denetlenmesini önler.
+
+**Bilinen sınır:** Çubukta çok küçük parçalar zor görünür. Doğru sayı listeden okunur. Belirsiz kişi provider'da bulunamazsa yeniden sıraya girer ve "Sonuç bekleniyor" sayısı azalır.
+
+**Ayrıntı:** [Görsel yön ve tema](docs/wayfinder/frontend/issues/02-gorsel-yon.md)
+
+**Elenen seçenekler:** [ADR 0019](docs/adr/0019-gorsel-yon-sayim.md)
+
+### D50. Hazırlık önce canlı yazılır, sonra üç adımda kontrol edilir
+**Karar:**
+- **Canlı yazım:** İstek gönderilince kitle, SMS ve email aynı ekranda açılır ve sırayla dolar: önce kitle, sonra SMS, sonra email. Yazılan metin hep görünür; dar ekranda sayfa yazıyı izler, pazarlamacı kaydırınca bırakır. Yazım bitince ekran kendiliğinden değişmez.
+- **Daktilo görünümü:** Gelen metin parçası ekrana birkaç harflik adımlarla dökülür. Gelmemiş metin gösterilmez.
+- **Üç adım:** 1 Kitle, 2 Mesajlar (SMS ve email yan yana), 3 Kontrol. Adımların durumu üstte hep görünür, geri dönmek serbesttir. İleri gidilemiyorsa nedeni düğmenin yanında yazar.
+- **Kart düğmeleri:** Metnin altında **Düzenleme iste** ve **Elle düzelt** durur; kitle kartında yalnızca **Düzenleme iste** vardır. Talimat kutusu ve örnekleri **Düzenleme iste**'ye basınca açılır, kapatılınca yazılan kaybolmaz. Düğmeler yazım bitince canlı ekranda da görünür.
+- **Kaydırma:** Masaüstünde sayfa kaymaz, uzun içerik kendi kartında kayar. Küçük pencerede ve telefonda sayfa kayabilir.
+- **Başlatma:** Son metinler, sayılar ve uyarılar Kontrol adımındadır. Onay penceresi yalnızca sayıyı, mesajın geri alınamayacağını ve **Vazgeç** ile **Gönder** düğmelerini gösterir.
+
+**Neden:** Metnin yazılışı canlı görünmelidir; yalnızca adımlar olsaydı pazarlamacı 1. adımdayken metinler görünmeden yazılırdı. Sıralı akış tek AI çağrısıyla olur. Onay penceresi kalır, çünkü **Kontrole geç** ve **Gönderimi başlat** aynı yerdedir; çift tıklama gönderimi başlatmamalıdır.
+
+**Elenen seçenekler:** [ADR 0023](docs/adr/0023-hazirlik-yerlesimi.md)
 
 ## Test
 

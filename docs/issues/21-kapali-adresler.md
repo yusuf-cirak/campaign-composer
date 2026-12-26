@@ -24,7 +24,7 @@ Kalıcı hata veren adrese sonraki kampanyalar mesaj yollamaz ve ekran kaç kiş
 - [ ] Telefon kapalı, posta kutusu dolu ve içerik reddi adresi kapatmaz
 - [ ] Kapatma kaydında neden, provider kodu, kampanya ve tarih bulunur; adresin kendisi bulunmaz
 - [ ] Önizleme, hazırlama ve son kontrol kapalı adresi dışarıda bırakır; ekranda nedenlere göre sayı görünür
-- [ ] "Kapalı adresleri de dene" açılınca hedef sayı artar; anahtar başlatmadan sonra değişmez
+- [ ] "Kapalı adresleri de dene" açılınca hedef sayı artar; anahtar başlatmadan sonra değişmez ve AI çağrısı yapmaz
 - [ ] Anahtar açıkken de izni kapalı kişiye mesaj gitmez
 - [ ] Yeniden denenen adrese teslim edilirse adres açılır, hata alırsa kapalı kalır
 - [ ] Müşterinin adresi değişince eski kapatma geçersiz olur

@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §5 (Talimatla düzeltme), §8; D8, D10, D11, D40
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §5 (Talimatla düzeltme), §8; D8, D10, D11, D40, D48
 
 ## Ne yapılacak
 
@@ -18,13 +18,20 @@ Pazarlamacı metni elle değiştirir veya kitle, SMS ve email kartlarına ayrı 
 
 ## Kabul kriterleri
 
+- [ ] Talimat kutusu **Düzenleme iste** ile açılır; kapatılıp açılınca yazılan metin durur (D50)
 - [ ] Elle düzenleme hiçbir AI çağrısı yapmaz ve aynı kurallarla doğrulanır
 - [ ] Metin talimatı yalnızca ilgili kanalı değiştirir
 - [ ] Kitle talimatı sayıyı yeniler, metinleri korur ve desteklenmeyen koşul onayını sıfırlar
-- [ ] Kitle 0'dan büyük olunca eksik içerik üretilir
+- [ ] Kitle talimatı sayıyı 0'dan büyük yapınca eksik içerik üretilir
+- [ ] Kanal anahtarı AI çağrısı yapmaz; eksik metin **Metni üret** ile tek çağrıda üretilir ve var olan metin değişmez
+- [ ] Kapatılıp açılan kanalın metni aynen geri gelir
+- [ ] Üretim sürerken kaydetme, talimat, anahtar ve başlatma düğmeleri kapalıdır, nedeni yazar ve yazılan metin korunur
+- [ ] Kaydedilmemiş değişiklik varken başlatma ve o kartın talimatı kapalıdır
 - [ ] Başarısız talimat önceki kural ve metni değiştirmez
 - [ ] Üretim sürerken gelen istek, key aynı da olsa farklı da olsa 409 alır ve AI çağrısı yapmaz
 - [ ] Üretim bittikten sonra aynı key kayıtlı sonucu döner, yeni key aynı talimatla bile yeniden üretir
 - [ ] Üretim sürerken elle düzenleme ve kanal değişikliği 409 alır
 - [ ] River işi kalmamış üretimin kilidi en geç 2 dakikada açılır; geç gelen sonuç yazılmaz
-- [ ] Eski `version` ile gelen değişiklik 409 alır ve ekran güncel hali gösterir
+- [ ] Eski `version` ile gelen değişiklik 409 alır; ekran güncel hali gösterir ve yazılan metni silmez. Aynı metin değişmişse iki hal de görünür ve pazarlamacı seçer
+- [ ] Test modunda her karttaki 2 örnek talimat çalışır; örnek dışı talimat 422 alır ve üretim satırı oluşmaz
+- [ ] Test modunda örnekten oluşmamış kampanyada AI çağrısı gerektiren istek 422 alır

@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Durdurma ve bitiş), §7, §8; D44
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Durdurma ve bitiş), §7, §8; D44, D48
 
 ## Ne yapılacak
 
@@ -30,4 +30,6 @@ Metni herkeste reddedilen kampanyanın kanalı kendiliğinden durur. Pazarlamac�
 - [ ] Eşzamanlı Devam et ve Bitir isteklerinden yalnızca biri başarılı olur
 - [ ] Geç gelen eski Devam et isteği yeni bir durdurmayı kaldırmaz
 - [ ] Yoldaki istek sırasında durdurulunca sonuçlar yine doğru yazılır
+- [ ] Durdur, Devam et ve Bitir onay ister; Bitir kaç kişiye gönderilmeyeceğini yazar
+- [ ] Durdurulmuş kanalı olan kampanya geçmiş listesinin başında "Karar bekliyor" olarak görünür
 - [ ] Başka kimliğin kampanyası durdurulamaz, 404 döner

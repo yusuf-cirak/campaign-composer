@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Başlatma, Hazırlama); D13, D15, D16, D18, D38, D40
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Başlatma, Hazırlama); D13, D15, D16, D18, D38, D40, D48
 
 ## Ne yapılacak
 
@@ -20,7 +20,11 @@ Pazarlamacı Başlat'a basar. Kampanya sıraya girer, alıcılar hazırlanır ve
 ## Kabul kriterleri
 
 - [ ] 20 eşzamanlı başlatma isteğinden tam biri başarılı olur, diğerleri 409 alır
-- [ ] Geçersiz metin, onaysız desteklenmeyen koşul veya 0 kişi varken API de başlatmayı reddeder
+- [ ] Geçersiz metin, onaysız desteklenmeyen koşul veya seçili bir kanalda 0 kişi varken API de başlatmayı reddeder
+- [ ] Hazırlama bitince `unique_recipient_count`, `deliveries` satırlarındaki farklı müşteri sayısına eşittir
+- [ ] Kontrol adımı kanal başına kişi sayısını, farklı kişi sayısını, ret metni dahil son metinleri ve uyarıları gösterir (D50)
+- [ ] Onay penceresi kanal başına kişi sayısını ve mesajın geri alınamayacağını gösterir; **Kontrole geç** düğmesine çift tıklamak gönderimi başlatmaz
+- [ ] Başlatma yanıtı kaybolunca ekran kampanyanın gerçek durumunu gösterir; başlatma otomatik tekrarlanmaz
 - [ ] Hiç worker yokken başlatılan kampanya, worker açılınca kendiliğinden ilerler
 - [ ] Hazırlama işi iki kez çalışınca gönderim sayısı değişmez
 - [ ] Hazırlama yarıda öldürülünce en geç 6 dakikada yeniden başlar; kimse eksik veya çift olmaz

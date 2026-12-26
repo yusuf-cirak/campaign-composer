@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §5, §7; D6, D7, D10, D12, D26, D27, D30, D36
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §5, §7; D6, D7, D10, D12, D26, D27, D30, D36, D48, D50
 
 ## Ne yapılacak
 
@@ -15,11 +15,12 @@ Kitle hazır olunca SMS ve email metni ekrana akarak yazılır. Email önizlemes
 ## Dikkat
 
 - İçerik çağrısına ham istek değil `brief` gider.
-- Structured output büyük parçalarla gelir; akış harf harf olmayabilir.
+- Structured output büyük parçalarla gelir; akış harf harf olmayabilir. Ekran gelen parçayı küçük adımlarla döker (D50).
 
 ## Kabul kriterleri
 
 - [ ] Metin üretim bitmeden ekranda görünmeye başlar ve doğrulanana kadar taslak olarak işaretlidir
+- [ ] İlk üretimde kitle, SMS ve email aynı ekranda sırayla dolar; yazılan son karakter masaüstünde ve telefonda görünür kalır
 - [ ] Sekme üretim sırasında kapatılıp açılınca metin tamamlanmış görünür ve ikinci AI çağrısı yapılmaz
 - [ ] Bağlantı koparsa ekran son aldığı parçadan devam eder; metin eksik veya çift olmaz
 - [ ] Yanıt Valkey'de tamamlanmış ama Postgres'e yazılmadan `worker` ölmüşse sonuç Valkey'den kurtarılır, AI çağrılmaz
@@ -31,4 +32,6 @@ Kitle hazır olunca SMS ve email metni ekrana akarak yazılır. Email önizlemes
 - [ ] Metne veya isme yazılan HTML çalışmaz, metin olarak görünür
 - [ ] Desteklenmeyen koşul onaylanmadan veya sayı 0 iken içerik çağrısı yapılmaz
 - [ ] Üretim sırasında çıkıp geri gelen pazarlamacı hazır sonucu görür
+- [ ] İçerik üretimi başarısız olunca kampanya `ready` kalır, kitle kartı çalışır ve hata yalnızca metin kartlarında görünür
+- [ ] 0 kişilik kanal için metin üretilmez
 - [ ] Başarısız üretimde Tekrar dene butonuna 20 eşzamanlı basış tek iş açar

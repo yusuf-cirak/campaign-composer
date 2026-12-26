@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §7; D17, D26, D43, D44
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §7; D17, D26, D43, D44, D49
 
 ## Ne yapılacak
 
@@ -23,8 +23,12 @@ Pazarlamacı başlattığı kampanyanın hedef, teslim edilen, sonuç bekleyen, 
 - [ ] Ekrandaki son sayılar DB ile aynıdır
 - [ ] Sekme yenilenince veya bağlantı kopunca güncel sayılar görünür
 - [ ] Sayılar en geç 2 saniyede güncellenir
-- [ ] "Provider kabul etti" ile "teslim edildi" ayrı görünür
+- [ ] "Sonuç bekleniyor" ile "Teslim edildi" ayrı görünür
+- [ ] Hazırlama bitince durum sayılarının toplamı her an hedefe eşittir; `sending` ve `unknown` satırlar "Sonuç bekleniyor" sayısındadır
+- [ ] Durumlar renkler kapalıyken de ayrılır
 - [ ] Tamamlanmış kampanyada sonuç bekleyenler yazılır ve sayılar güncellenmeye devam eder
 - [ ] Atlanan ve başarısız sayıları nedenlerine göre ayrılır
 - [ ] 429'da kanalın durduğu ve kalan süre görünür
 - [ ] Aynı kampanyayı 5 sekme izlerken DB'ye saniyede en fazla 1 sayaç sorgusu gider
+- [ ] SMS ve email sayıları ayrı görünür; kampanya ancak seçili bütün kanallar tamamlanınca "Tamamlandı" olur
+- [ ] Farklı kişi sayısı başlıkta görünür ve gönderim sürerken değişmez

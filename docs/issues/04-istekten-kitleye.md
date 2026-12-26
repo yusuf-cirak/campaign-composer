@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §4, §5, §8; D2, D3, D4, D9, D10, D12, D23, D27, D37, D40
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §4, §5, §8; D2, D3, D4, D9, D10, D12, D23, D27, D37, D40, D48
 
 ## Ne yapılacak
 
@@ -28,8 +28,11 @@ Pazarlamacı örnek bir istek yazar. Ekranda segment kuralının Türkçe açık
 - [ ] Geçersiz kuralda tam bir düzeltme çağrısı yapılır, ikincisi yapılmaz
 - [ ] Kampanya olmayan istek nedeniyle birlikte reddedilir
 - [ ] Desteklenmeyen koşul ekranda uyarı olarak görünür ve onay ister
-- [ ] Sayı 0 ise bu açıkça yazılır ve başlatma kapalıdır
-- [ ] Test modunda örnek dışı istek, yalnızca örneklerin çalıştığını açıklar
+- [ ] Sayı 0 ise bu açıkça yazılır ve başlatma kapalıdır; yalnızca bir kanal 0 ise ekran o kanalı kapatmayı önerir
+- [ ] Test modunda örnek dışı istek 422 alır, hiçbir satır veya iş oluşmaz; ekran yazılanı korur ve yalnızca örneklerin çalıştığını açıklar
+- [ ] Ekrandaki her örnek istek `GET /api/meta` yanıtından gelir ve test modunda çalışır; tıklamak yalnızca kutuyu doldurur
+- [ ] Farklı kişi sayısı, iki kanaldan da mesaj alacak kişiyi bir kez sayar ve SQL ile hesaplanan sayıya eşittir
+- [ ] Geçmiş listesinde isteğin başı, tarih ve saat, kanallar ve durum görünür; liste kitle sorgusu çalıştırmaz
 - [ ] Aynı `Idempotency-Key` ile gelen 20 eşzamanlı istek tek kampanya ve tek AI üretimi oluşturur
 - [ ] Kampanyanın ID'si gelen key'dir; UUIDv7 olmayan key reddedilir
 - [ ] Başka kimliğin key'i kullanılınca kampanya hakkında bilgi dönmez
