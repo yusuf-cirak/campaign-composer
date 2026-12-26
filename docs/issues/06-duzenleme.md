@@ -34,5 +34,6 @@ Pazarlamacı metni elle değiştirir veya kitle, SMS ve email kartlarına ayrı 
 - [ ] Üretim sürerken elle düzenleme ve kanal değişikliği 409 alır
 - [ ] River işi kalmamış üretimin kilidi en geç 2 dakikada açılır; geç gelen sonuç yazılmaz
 - [ ] Eski `version` ile gelen değişiklik 409 alır; ekran güncel hali gösterir ve yazılan metni silmez. Aynı metin değişmişse iki hal de görünür ve pazarlamacı seçer
+- [ ] Araya giren istek yüzünden satır değişmeyince doğru neden döner ve yazma tekrarlanmaz; `rejected` kampanya `not_editable` alır
 - [ ] Test modunda her karttaki 2 örnek talimat çalışır; örnek dışı talimat 422 alır ve üretim satırı oluşmaz
 - [ ] Test modunda örnekten oluşmamış kampanyada AI çağrısı gerektiren istek 422 alır

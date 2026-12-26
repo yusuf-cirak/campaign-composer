@@ -1,6 +1,6 @@
 # Backend: kod düzeni
 
-Karar: [DECISIONS.md](../../DECISIONS.md) D38, D54, D55, D56, D57. Elenen seçenekler: [ADR 0012](../adr/0012-modular-monolith.md), [ADR 0027](../adr/0027-domain-modeli.md), [ADR 0028](../adr/0028-kilit-sirasi.md), [ADR 0029](../adr/0029-postgres-semasi.md), [ADR 0030](../adr/0030-kutuphaneler-ve-kurulum.md). Davranışın tek kaynağı [spec.md](../spec.md)'dir; bu dosya yalnızca kodun nerede durduğunu anlatır.
+Karar: [DECISIONS.md](../../DECISIONS.md) D38, D54, D55, D56, D57, D58. Elenen seçenekler: [ADR 0012](../adr/0012-modular-monolith.md), [ADR 0027](../adr/0027-domain-modeli.md), [ADR 0028](../adr/0028-kilit-sirasi.md), [ADR 0029](../adr/0029-postgres-semasi.md), [ADR 0030](../adr/0030-kutuphaneler-ve-kurulum.md), [ADR 0031](../adr/0031-hata-yonetimi.md). Davranışın tek kaynağı [spec.md](../spec.md)'dir; bu dosya yalnızca kodun nerede durduğunu anlatır.
 
 ## Klasörler
 
@@ -84,6 +84,36 @@ func run() error {
 - `Run`; `signal.NotifyContext`, `WithCancelCause` ve `WaitGroup.Go` ile yazılır. İlk hata hepsini durdurur. Kapanma süresi, iptal edilmiş context'ten değil `WithoutCancel` üzerinden kurulur. Süreler [spec §2](../spec.md)'dedir.
 - SSE okuyucusu isteğin context'ine bağlıdır. Arka plan yazmaları (kabul kaydı) `WaitGroup` ile beklenir.
 - Her programın kendi config tipi vardır. Use case config almaz, gereken değeri alır; testler süreleri de böyle verir.
+
+## Hatalar
+
+```go
+// domain: no HTTP here
+var ErrStaleVersion = &Error{Kind: Conflict, Code: "stale_version"}
+```
+
+| `Kind` | HTTP |
+|---|---|
+| `Invalid` | 400 |
+| `NotFound` | 404 |
+| `Conflict` | 409 |
+| `Unprocessable` | 422 |
+| Diğer her hata | 500 `internal` |
+
+- **Çeviri** yalnızca `httpapi`'deki Fiber `ErrorHandler`'dadır; Fiber'ın 404 ve 413 yanıtları da oradan geçer. Kodlar [spec §8](../spec.md)'dedir.
+- **Provider sonucu Go hatası değil, `domain` değeridir:** `Accepted`, `RateLimited`, `Unavailable`, `AuthFailed`, `Misconfigured`, `RecipientInvalid`, `RequestRejected`, `Unknown`. `infrastructure/provider` HTTP yanıtını buna çevirir, sonraki durumu `domain` seçer. Varsayılan `Unknown`'dır.
+- **AI hatası** `infrastructure/llm`'de tipli hale gelir. Tek tekrara `application/composer` karar verir, çünkü metnin akmaya başlayıp başlamadığını o bilir.
+- **River:** Hata yalnızca veritabanı hatası, beklenmeyen hata veya kapanmada döner. `JobSnooze` ve `JobCancel` kullanılmaz. İş içindeki tek veritabanı tekrarı, provider yanıtından sonraki kayıttır; HTTP isteğinde tekrar yoktur.
+- **Log:** Alt katman `%w` ile sarar, loglamaz. HTTP `ErrorHandler`, worker middleware'i veya hatayı bilerek yutan kod loglar.
+
+| Durum | Düzey |
+|---|---|
+| Beklenen 4xx | `info`, yalnızca kod |
+| River'ın yeniden deneyeceği hata; yutulan Valkey hatası (sayaçla) | `warn` |
+| 500, işin son denemesi, panic | `error` |
+
+- **Kişisel veri:** `json/v2` hatası ve provider'ın hata gövdesi `%w` veya `%v` ile sarılmaz; yerine kod ve bayt konumu yazılır.
+- **Panic:** HTTP'de `recover` middleware'i, işte River yakalar. `Run`'ın parçalarında yakalanmaz; Compose süreci yeniden başlatır (`restart: unless-stopped`). Tek istisna kabul kaydını yazan goroutine'dir: yakalar, loglar ve sayar. Kodumuz `panic` çağırmaz.
 
 ## Kütüphane ayarları
 

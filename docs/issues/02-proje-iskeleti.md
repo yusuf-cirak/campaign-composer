@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §2, §8, §12; D15, D31, D32, D34, D37, D38, D41, D56, D57
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §2, §8, §12; D15, D31, D32, D34, D37, D38, D41, D56, D57, D58
 
 ## Ne yapılacak
 
@@ -29,6 +29,7 @@ Ticket yok.
 - [ ] Servisler Valkey kapalıyken de açılır, Valkey gelince yeniden başlatılmadan bağlanır
 - [ ] Hatalı değer veya bilinmeyen `SCC_*` adı açılışı durdurur, bütün hatalar birlikte yazılır; boş değer varsayılanı kullanır
 - [ ] `AI_API_KEY` yalnızca `worker` container'ında bulunur; `Secret` tipi zap, `fmt` ve JSON çıktısında görünmez
+- [ ] Bilinmeyen yol, fazla büyük gövde, beklenmeyen hata ve panic `{"code"}` gövdesiyle döner; iç hata metni yanıtta yoktur, 500 `trace_id` taşır
 - [ ] SIGTERM alan servis süresi içinde kapanır, süren River işi biter
 - [ ] `make lint` sabit sürümlü `golangci-lint` imajıyla Go 1.27 kodunda çalışır
 - [ ] `AI_API_KEY` yokken sayfada test modu, varken canlı mod rozeti görünür; key hiçbir yanıtta yer almaz

@@ -35,4 +35,5 @@ Prototip onaylandıktan sonra değişen kararlar. Backend yazılırken `web/` bu
 
 - [ ] **Durdur, Devam et ve Bitir yerine tek İptal et** (D44). Karar kutusu, geri sayım, "Karar bekliyor" yazısı ve bu kampanyaları listenin başına alma kalkar. `schema.ts`, `actions.ts`, `use-channel-control.tsx`, `delivery-card.tsx`, sahte API senaryoları ve testleri değişir. Ticket [20](../issues/20-iptal.md).
 - [ ] **İptal edilen kanal nedenini gösterir:** pazarlamacı, metin herkeste reddedildi veya provider isteği reddetti. Ticket [20](../issues/20-iptal.md).
+- [ ] **Yeni AI hata kodları** `refused` ve `interrupted` ile API kodları `not_editable` ve `not_launchable` için Türkçe metin (`web/src/lib/messages.ts`). Yoksa ekran genel mesaj gösterir. Ticket [05](../issues/05-icerik-uretimi.md), [09](../issues/09-baslatma-ve-hazirlama.md).
 - [ ] **Hedefi 0 olan kanal** takipte tamamlanmış ve boş görünür; izinler hazırlama sırasında kapanırsa olur (D18). Ticket [14](../issues/14-canli-takip.md).

@@ -43,4 +43,5 @@ Pazarlamacı örnek bir istek yazar. Ekranda segment kuralının Türkçe açık
 - [ ] `api` üretim sırasında öldürülünce üretim tamamlanır ve ikinci AI çağrısı yapılmaz
 - [ ] `worker` ham yanıt kaydedildikten sonra öldürülünce sonuç yeni AI çağrısı olmadan yazılır
 - [ ] `worker` AI yazarken öldürülünce AI yalnızca bir kez daha çağrılır; o da yarıda kalırsa üretim `failed` olur
+- [ ] Bozuk AI çıktısındaki telefon ve email loglarda, span'lerde ve River'ın hata kaydında bulunmaz (D58)
 - [ ] Başka kimliğin kampanyası 404 döner

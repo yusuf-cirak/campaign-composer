@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Gönderim zinciri, Hata sınıfları); D19, D21
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Gönderim zinciri, Hata sınıfları); D19, D21, D44, D58
 
 ## Ne yapılacak
 
@@ -32,6 +32,10 @@ Provider hata verdiğinde yalnızca işe yarayacak tekrarlar yapılır. Hatalı 
 - [ ] Kalıcı adres hatası tekrar denenmez ve `failed` olur
 - [ ] STOP `skipped` olur, spam şikâyetinde gönderim `delivered` kalır; ikisi de yalnızca o kanalın iznini kapatır
 - [ ] Kişiyi gösteren 400'de yalnızca o kişi `failed` olur, diğer 99 kişiye mesaj gider
-- [ ] Kişiyi göstermeyen 400'de yalnızca o kampanyanın o kanalı iptal edilir
+- [ ] Provider'ın hata biçiminde olup kişiyi göstermeyen 400'de yalnızca o kampanyanın o kanalı iptal edilir
+- [ ] HTML gövdeli 400, 3xx ve listede olmayan 4xx kanalı durdurur; kanal iptal edilmez, kimsenin hakkı yanmaz, düzelince gönderim sürer
+- [ ] Kanalda hiç teslim yokken batch'in tamamı tanınmayan hata alırsa kanal bir dakika durur; bir teslim varsa durmaz
+- [ ] 408 ve tanınmayan sonuç belirsiz sayılır; gövdesi okunamayan 202 kabul sayılır ve ikinci istek gitmez
+- [ ] 400 gövdesindeki telefon ve email loglarda, span'lerde ve River'ın hata kaydında bulunmaz
 - [ ] Başlatmadan 24 saat sonra bekleyen kişi `failed` olur
 - [ ] 401 kanalı bekletir, kimseyi `failed` yapmaz; düzelince gönderim sürer

@@ -274,7 +274,9 @@ Hatanın bir kısmı istek yanıtında, kişiye ait olanlar webhook ile sonradan
 | Belirsiz: timeout, 500, 502, 504, çökme | D22 | Gidip gitmediği bilinmiyor |
 | 401, 403 | Kanal durur, alarm verir | Hata bizde; alıcılar `failed` olmamalı |
 | Tüm istek 400, hatalı kişi belli | O kişi `failed`, kalanlar yeniden sıraya girer | Tek bozuk kayıt diğerlerini engellemez |
-| Tüm istek 400, hatalı kişi belli değil | Kampanyanın o kanalı iptal edilir (D44) | İstek tek kampanyaya aittir, sorun içeriktedir |
+| Tüm istek 400, neden provider'ın hata biçiminde ama kişi belli değil | Kampanyanın o kanalı iptal edilir (D44) | İstek tek kampanyaya aittir, sorun içeriktedir |
+| Tüm istek reddedildi, neden tanınmıyor: okunamayan 400, 3xx, diğer 4xx | Kanal durur, dakikada bir denenir, kimsenin hakkı yanmaz | Nedeni bilinmeyen hatada geri alınamaz iptal yapılmaz |
+| Batch'teki herkes sonradan tanınmayan hata aldı, kanalda hiç teslim yok | O kişiler `failed`, kanal bir dakika durur | Aynı hatayla binlerce kişi harcanmaz |
 
 Başlatmadan 24 saat sonra hâlâ gönderilememiş kişi `failed` olur. `Retry-After` saniye ve HTTP tarihi formatlarında okunur. Sınıf yalnızca HTTP koduna değil, provider'ın hata koduna da bakılarak seçilir.
 
@@ -318,7 +320,9 @@ Başlatmadan 24 saat sonra hâlâ gönderilememiş kişi `failed` olur. `Retry-A
 
 **Sistem**, iki durumda kendisi iptal eder:
 - Kanalda henüz hiç teslim yokken bir batch'in tamamı içerik nedeniyle (örneğin spam filtresi) reddedilirse.
-- Provider isteğin tamamını reddeder ve hatalı kişiyi göstermezse.
+- Provider isteğin tamamını kendi hata biçimiyle reddeder ve hatalı kişiyi göstermezse.
+
+Nedeni tanınmayan toplu hatada iptal etmez; kanal durur ve dakikada bir denenir (D21).
 
 **Sonra:** Bekleyenler `skipped` olur, yoldaki mesajların sonucu işlenir. Diğer kanal ve diğer kampanyalar sürer. Ekran iptal nedenini gösterir.
 
@@ -603,6 +607,21 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 **Neden:** Sessizce 0 olan bir limit veya gizli bir HTTP tekrarı, yanlış veya çift gönderime yol açar. İnternete açık süreçte AI anahtarı bulunmamalıdır. Provider'ın gövdeye alan eklemesi sonuçları kaybettirmemelidir.
 
 **Elenen seçenekler:** [ADR 0030](docs/adr/0030-kutuphaneler-ve-kurulum.md)
+
+### D58. Beklenen hata tiplidir, bir kez loglanır ve kişisel veri taşımaz
+**Karar:**
+
+- **Tip:** Beklenen hata `domain`'de tür ve kod taşır. HTTP koduna yalnızca `httpapi`'deki tek işleyici çevirir. Tanınmayan hata 500 olur, metni dışarı gitmez.
+- **Yazma satır değiştirmezse** kampanya bir kez okunur ve aynı `domain` kontrolü nedeni bulur. Yazma tekrarlanmaz.
+- **Provider ve AI yanıtını** `infrastructure` sınıflandırır, ne yapılacağına `domain` ve use case karar verir. Tanınmayan sonuç "gitmedi" değil, belirsiz sayılır.
+- **River'a hata** yalnızca iş yarım kaldıysa döner. 429 veya AI reddi gibi sonuçlar kaydedilir ve iş başarılı biter.
+- **Log:** Hatayı yalnızca son bulduğu yer loglar.
+- **Kişisel veri:** JSON hatasının metni ve provider'ın hata gövdesi hiçbir hataya, loga veya span'e girmez; yalnızca kod ve konum yazılır.
+- **Panic:** İstek ve River işi panic'i yakalanır. Süreç boyu çalışan parçada yakalanmaz, süreç yeniden başlar.
+
+**Neden:** JSON kütüphanesinin hata metni girdiyi aynen içerir (ölçüldü) ve River bu metni saklar. Aynı hatanın her katmanda loglanması gerçek nedeni gizler. Yazmayı kendiliğinden tekrarlamak, pazarlamacının görmediği bir değişikliği ezebilir.
+
+**Elenen seçenekler:** [ADR 0031](docs/adr/0031-hata-yonetimi.md)
 
 ### D32. Migration ve seed Go kodundan, servis açılırken çalışır
 **Karar:** Migration dosyaları binary'nin içindedir. `api` ve `worker` açılırken migration'ı çalıştırır; Postgres kilidi aynı anda yalnızca birinin çalıştırmasını sağlar. Sıra aynı kilit altında şudur: uygulama migration'ları, River migration'ı, müşteri tablosu boşsa seed. Seed tek transaction'dır. Geri alma migration'ı yazılmaz. Servis bunlar bitmeden hazır sayılmaz.

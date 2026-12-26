@@ -202,6 +202,7 @@ Elle düzenleme de 3. maddeden geçer. Kurala uymayan metin saklanır ve göster
 
 - Çağrıdan önce en yüksek olası maliyet `ai_budget` içinde tek bir koşullu `UPDATE` ile ayrılır. Yer yoksa çağrı yapılmaz. Sonuçta gerçek maliyet yazılır.
 - Fiyatı bilinmeyen model ile uygulama açılmaz; bedava sayılmaz.
+- `ai_calls.error` kodları: `provider_unavailable`, `truncated`, `refused`, `invalid_output`, `budget_exhausted`, `interrupted` (iki çalıştırma da yarıda kaldı). **Tekrar dene**, `truncated`, `refused` ve `invalid_output` için `raw_response` değerini siler. Tekrar kararını use case verir.
 - Yarıda kesilen çağrının gerçek maliyeti bilinmediği için ayrılan tutar harcanmış sayılır.
 - Bifrost retry'ı kapalıdır. 429 ve 5xx için 1 kez tekrar edilir, `Retry-After` uygulanır. Timeout ve ekrana metin akmaya başladıktan sonraki hatalar tekrar edilmez.
 - İstek limiti: kimlik başına dakikada 10, IP başına dakikada 30. IP yalnızca kendi nginx'imizin başlığından okunur.
@@ -324,7 +325,10 @@ D21'deki tabloya ek olarak:
 - 503 ve bağlantı hatasında kanal `min(2^consecutive_failures saniye, 60)` ve jitter kadar bekler. Satırlar `pending` olur, `attempts` artmaz.
 - `Retry-After` yoksa veya okunamıyorsa kanal 5 saniye durur. Yeni süre öncekini kısaltamaz.
 - 401 ve 403'te kanal `auth` nedeniyle durur, dakikada bir denenir ve ekranda gösterilir.
-- 400 yanıtındaki `context` (örneğin `$.to[17].address`) hatalı kişiyi gösterir. O kişi `failed` olur, diğerleri `pending` durumuna döner ve hakları yanmaz. `context` bir kişiyi göstermiyorsa kampanya kanalı `request_rejected` nedeniyle iptal edilir ve satırlar `skipped` olur.
+- **Tanınmayan toplu hata:** Gövdesi provider'ın hata biçiminde olmayan 400, 3xx ve listede olmayan 4xx kanalı `unavailable` nedeniyle bir dakika durdurur. Satırlar `pending` olur, `attempts` artmaz, kanal iptal edilmez.
+- **Sonradan gelen toplu bilinmeyen hata:** Kanalda hiç `delivered` yokken bir batch'in bütün kişileri `unrecognized_error` alırsa ve bekleyen varsa kanal aynı biçimde bir dakika durur. O kişiler `failed` kalır. Yazma kilit sırasına uyar.
+- 408 ve tanınmayan her başka sonuç belirsizdir. Yalnızca bağlantı hiç kurulamadıysa mesaj kesin gitmemiştir. 202 gelip gövdesi okunamazsa istek kabul edilmiş sayılır, `operationId` boş kalır.
+- Provider'ın hata biçimindeki 400 yanıtında `context` (örneğin `$.to[17].address`) hatalı kişiyi gösterir. O kişi `failed` olur, diğerleri `pending` durumuna döner ve hakları yanmaz. `context` bir kişiyi göstermiyorsa kampanyanın o kanalı `request_rejected` nedeniyle iptal edilir ve satırlar `skipped` olur.
 
 ### Belirsiz sonuç
 
@@ -440,7 +444,23 @@ D21'deki tabloya ek olarak:
 
 ### Hata yanıtları
 
-Gövde: `{"code": "…"}`. 409 kodları: `generation_in_progress`, `stale_version`, `already_launched`, `channel_state_changed`, `invalid_key`. Ekran 409 alınca güncel durumu ister.
+Gövde: `{"code": "…"}`; 500'de ayrıca `trace_id` bulunur. Fiber'ın kendi hataları da bu biçimdedir. İç hata metni dönmez.
+
+| HTTP | Kodlar |
+|---|---|
+| 400 | `invalid_request` |
+| 403 | `forbidden` (`Origin` yanlış) |
+| 404 | `not_found` |
+| 409 | `generation_in_progress`, `stale_version`, `already_launched`, `not_editable`, `channel_state_changed`, `invalid_key` |
+| 422 | `test_mode_example_only`, `not_launchable` |
+| 413 | `too_large` |
+| 429 | `rate_limited` |
+| 500 | `internal` |
+
+- `not_editable`: `rejected` veya `failed` kampanya değiştirilmek istendi. `not_launchable`: metin hatalı, kitle 0 veya koşul onaylanmamış.
+- Birden çok neden varsa sıra `already_launched`, `not_editable`, `generation_in_progress`, `stale_version`'dır, çünkü ekran `stale_version` alınca değişikliği bir kez yeniden yollar.
+- Koşullu `UPDATE` satır değiştirmezse kampanya bir kez okunur ve aynı `domain` kontrolü nedeni bulur; kontrol temizse `stale_version` döner. Yazma tekrarlanmaz.
+- Ekran 409 alınca güncel durumu ister.
 
 ### SSE olayları
 

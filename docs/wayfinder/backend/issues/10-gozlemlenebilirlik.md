@@ -28,3 +28,8 @@ Her katman izlenir. Bu, kod tekrarı ve gürültü olmadan nasıl yapılır?
 "Clean architecture'ın klasör ve katman yapısı" kararından gelenler:
 
 - `application` yalnızca OpenTelemetry ve zap API'sini kullanır, kurulum `infrastructure/telemetry` içindedir. Ortak alanları context'e ekleyen küçük yardımcı nerede durur?
+
+"Hata yönetimi" kararından gelenler:
+
+- River işin hatasını kendisi de loglar; bizim kaydımızla çift olmaması için ne yapılmalı?
+- `otelriver` hata metnini span durumuna yazar. Metin temizdir (D58), ama bu testle korunmalıdır.
