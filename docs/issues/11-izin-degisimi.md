@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Son kontrol), §10; D5, D15, D25
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Son kontrol), §10; D5, D15, D25, D56
 
 ## Ne yapılacak
 
@@ -24,4 +24,5 @@ Kampanya sürerken iznini kapatan veya kurala artık uymayan müşteriye mesaj g
 - [ ] Bir kanalın izninin kapanması diğer kanalı etkilemez
 - [ ] İzin değiştirici ayarla kapanır; birden çok worker'da tek kopya çalışır
 - [ ] Yeniden başlatmadan sonra da değişiklikler geri alınır
+- [ ] İzin değiştirici izni kapattıktan sonra başka bir yazma `updated_at` değerini yenilerse geri alma işi izni açmaz
 - [ ] 1 saat hızlandırılmış çalışmada izin oranı başlangıçtan en fazla %3 sapar

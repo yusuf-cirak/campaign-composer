@@ -27,7 +27,7 @@ Kararlar [DECISIONS.md](../DECISIONS.md) dosyasında, elenen seçenekler [adr/](
 
 **Teknolojiler:** Go 1.27.4+, Fiber v3, pgx, goose, River, valkey-go, Bifrost; React, TypeScript, Vite, TanStack Router ve Query, shadcn (Base UI), Zod; testte Vitest, Playwright, MSW (D53).
 
-`api` ve `worker` aynı Go modülündedir. İkisi de açılırken Postgres kilidi altında migration'ı ve tablo boşsa seed'i çalıştırır.
+`api` ve `worker` aynı Go modülündedir. İkisi de açılırken aynı Postgres kilidi altında sırayla goose migration'larını, River migration'ını ve `customers` boşsa seed'i çalıştırır. Seed tek transaction'dır, `down` migration'ı yazılmaz.
 
 `.env` içinde `AI_API_KEY` varsa canlı mod, yoksa test modu (mock LLM) çalışır. `GET /api/meta` modu, modeli ve örnekleri döner, key'i asla dönmez; arayüz modu rozet olarak gösterir. `.env` git'e girmez, `.env.example` girer.
 
@@ -39,12 +39,12 @@ Kod düzeni [design/backend.md](design/backend.md) dosyasındadır (D38). Aşağ
 
 | Alan | Tablolar | Sorumluluğu |
 |---|---|---|
-| `audience` | `customers`, `customer_behaviors`, `address_blocks` | Katalog, kural doğrulama, sayma, ID listesi, son kontrol, izin ve adres kapatma |
+| `audience` | `customers`, `customer_consents`, `customer_behaviors`, `address_blocks` | Katalog, kural doğrulama, sayma, ID listesi, son kontrol, izin ve adres kapatma |
 | `composer` | `ai_calls`, `ai_budget` | Kural üretme, içerik üretme, içerik doğrulama |
 | `campaign` | `campaigns` | Kampanya durumu, düzenleme, başlatma |
 | `delivery` | `campaign_channels`, `campaign_stats`, `deliveries`, `channel_state`, `webhook_events` | Hazırlama, gönderim, webhook, kontrol işi, iptal, sayaçlar |
 
-River tabloları ayrı `river` şemasındadır.
+Postgres 18 kullanılır. Uygulama tabloları `public`, River tabloları `river` şemasındadır (D56).
 
 Kampanyanın durumu, onu değiştiren transaction'da koşullu olarak yazılır; ayrı durum olayı yoktur (D54).
 
@@ -52,8 +52,9 @@ Kampanyanın durumu, onu değiştiren transaction'da koşullu olarak yazılır; 
 
 | Tablo | Kolonlar ve kurallar |
 |---|---|
-| `customers` | `id`, `first_name`, `last_name`, `email`, `phone`, `city`, `birth_date`, `gender`, `registered_at`, `sms_consent`, `email_consent` |
-| `customer_behaviors` | `event_id`, `customer_id`, `behavior_type`, `behavior_key`, `value_text`, `value_numeric`, `occurred_at`. PK: `event_id + behavior_key`. Değer kolonlarından tam olarak biri doludur |
+| `customers` | `id`, `first_name`, `last_name`, `email`, `phone`, `city`, `birth_date`, `gender`, `registered_at` |
+| `customer_consents` | `customer_id`, `channel`, `allowed`, `updated_at`. PK: `customer_id + channel`. Yalnızca anlık değer; satır yoksa izin yoktur |
+| `customer_behaviors` | `id`, `customer_id`, `behavior_type`, `occurred_at`, `properties` (JSONB). Bir olay bir satırdır |
 | `campaigns` | `id`, `owner_id`, `prompt`, `status`, `version`, `generation_id`, `brief`, `rule`, `unsupported`, `unsupported_ack_at`, `include_blocked`, `channels`, `recipient_counts`, `rejection_reason`, `failure_stage` (`rule`, `expansion`), `failure_code`, `sms_text`, `email_content`, `unique_recipient_count`, `created_at`, `launched_at`, `expanded_at`, `finished_at` |
 | `address_blocks` | `id`, `customer_id`, `channel`, `address_hash`, `reason`, `provider_code`, `campaign_id`, `created_at`, `blocked_at`, `lifted_at`. Unique: `campaign_id + customer_id + channel` |
 | `campaign_channels` | `campaign_id`, `channel`, `status`, `target_count`, `last_served_at`, `cancel_reason` (`user`, `content_rejected`, `request_rejected`), `finished_at` |
@@ -65,11 +66,14 @@ Kampanyanın durumu, onu değiştiren transaction'da koşullu olarak yazılır; 
 | `ai_budget` | `day`, `reserved_usd`, `spent_usd` |
 
 - `campaigns.channels` seçili kanalları tutar; kapatılan kanalın metni silinmez. `email_content` konu, başlık, paragraflar ve buton yazısını ayrı alanlar olarak saklar (D30).
-- Birlikte dolan kolonlar `CHECK` ile korunur: `cancel_reason` yalnızca `cancelling` ve `cancelled` kanalda, `failure_stage` ve `failure_code` yalnızca `failed` kampanyada doludur.
+- Birlikte dolan kolonlar `CHECK` ile korunur: `cancel_reason` yalnızca `cancelling` ve `cancelled` kanalda, `failure_stage` ve `failure_code` yalnızca `failed` kampanyada doludur. `deliveries.next_attempt_at` yalnızca `reason = 'retry'` olan `pending` satırda doludur.
 - `campaigns.recipient_counts`, hazırlıkta gösterilen sayılardır: kanal başına kişi, nedene göre kapalı adres ve farklı kişi. Kural, kanal veya `include_blocked` değişince aynı transaction'da yeniden hesaplanır; canlı yayın kitle sorgusu çalıştırmaz. Başlatma sayıyı yeniden hesaplar, kesin hedefi alıcı hazırlama belirler.
-- Her davranış olayı, özelliklerine ek olarak `behavior_key = 'event'`, `value_numeric = 1` satırı yazar. Özelliksiz koşullar bu satırı sayar.
-- `customer_behaviors` index'leri: `(behavior_type, behavior_key, value_text, occurred_at, customer_id)` ve aynı sırayla `value_numeric`. İkisi de yalnızca dolu değerleri kapsar.
-- Sıradaki kişileri seçmek için `deliveries` üzerinde yalnızca `pending` satırları kapsayan `(channel, campaign_id, next_attempt_at)` index'i vardır. `batch_id` ve sonuç bekleyenlerin `next_check_at` kolonu da index'lidir.
+- **Tipler:** `customers.id` ve `customer_behaviors.id` seed'in verdiği `bigint`, diğer ID'ler UUIDv7'dir. `deliveries.id` değerini veritabanı `uuidv7()` ile üretir. Durum, kanal ve nedenler `text`'tir; durum ve kanal `CHECK` ile sınırlanır. Zamanlar `timestamptz`'dir.
+- **JSONB alanlar:** `brief`, `rule`, `unsupported`, `recipient_counts`, `email_content`, `properties`. `ai_calls.raw_response` düz `text`'tir, çünkü yarıda kesilmiş yanıt geçerli JSON değildir.
+- **Foreign key'ler** tablolar arasındaki bütün ID'lerde vardır. `webhook_events.delivery_id` ve `batch_id` hariçtir. `campaigns.generation_id` commit anında denetlenir (`DEFERRABLE INITIALLY DEFERRED`), çünkü yeni kampanya üretim satırından önce yazılır.
+- `customer_behaviors` üzerinde primary key dışında tek index vardır: `(customer_id, behavior_type, occurred_at)`. Özellik başına index açılmaz. Özellik değerlerinin tipini yazarken katalog doğrular.
+- Sıradaki kişileri seçmek için `deliveries` üzerinde yalnızca `pending` satırları kapsayan `(channel, campaign_id, next_attempt_at)` index'i vardır. `batch_id`, sonuç bekleyenlerin `next_check_at` kolonu ve yalnızca `sending` satırlar için `channel` de index'lidir.
+- Diğer index'ler: `campaigns (owner_id, created_at DESC)`, `ai_calls (campaign_id)`, işlenmemiş `webhook_events (received_at)`, kapalı `address_blocks (customer_id, channel)`.
 - `address_blocks`: `blocked_at` dolu, `lifted_at` boş ve `address_hash` müşterinin şimdiki adresiyle aynıysa adres kapalıdır. `blocked_at` boş satır, 30005 için sayılan ilk hatadır.
 
 ### Kampanya durumları
@@ -106,7 +110,7 @@ Kampanyanın durumu, onu değiştiren transaction'da koşullu olarak yazılır; 
 | `skipped` | İzin, kural veya iptal nedeniyle gönderilmedi | Evet |
 | `unconfirmed` | Sonuç hiç gelmedi, tekrar gönderilmez | Yalnızca geç gelen sonuçla `delivered`, `failed` veya `skipped` olur |
 
-Tekrar bekleyen kişi `pending` durumunda, `reason = 'retry'` ile durur; sayaçta ilk gönderimlerden bu şekilde ayrılır.
+Tekrar bekleyen kişi `pending` durumunda, `reason = 'retry'` ve dolu `next_attempt_at` ile durur; sayaçta ilk gönderimlerden bu şekilde ayrılır. İlk gönderimde `next_attempt_at` boştur. Kanal beklemesi (429, 503) kişiyi önceki haline döndürür: ilk gönderim ilk, tekrar tekrar kalır.
 
 ## 4. Segment kuralı
 
@@ -140,7 +144,7 @@ AI şemaları iç içe (recursive) yapıyı desteklemez. Kural bu yüzden iki se
 
 **Farklı kişi:** Kanal sayılarını hesaplayan sorgu, seçili kanalların en az birinde sayılan farklı müşterileri de döner (`unique_recipient_count`). Ekran bu sayıyı kendisi hesaplamaz.
 
-**SQL:** Kolon adları ve operatörler koddaki sabitlerden, bütün değerler parametreden gelir. Aynı `event_id` satırları `where` koşullarını birlikte sağlamalıdır.
+**SQL:** Kolon adları ve operatörler koddaki sabitlerden, bütün değerler parametreden gelir. `where` koşullarının hepsini aynı olay, yani aynı satır sağlamalıdır. Olaylar bir kez okunur ve her koşul müşteri başına `count(*) FILTER (…)` veya `sum(…) FILTER (…)` ile hesaplanır; eşleşen olayı olmayan müşterinin değeri 0'dır. Sayım, hazırlama ve son kontrol aynı SQL'i kullanır; son kontrol buna en fazla 100 müşteri ID'si ekler.
 
 **Zaman:** Pencere başlangıcı kampanyanın başlatıldığı ana göre sabitlenir, bitişi açıktır. Böylece başlatmadan sonraki alışveriş de görülür.
 
@@ -269,7 +273,7 @@ Her kanalın kendi River kuyruğu ve aynı anda en fazla bir gönderim işi vard
 Gönderim işinin zaman aşımı 30 saniye, kurtarma süresi 60 saniyedir; çöken iş yaklaşık 60-95 saniyede yeniden başlar. Hata alan iş 2, 4, 8… saniye, en fazla 30 saniye sonra yeniden denenir (`NextRetry`); gönderim zincirindeki 2. adım çift gönderimi önler.
 
 **Kilitler (D55):**
-1. **Sıra:** `webhook_events` → `campaign_channels` → `deliveries` → `campaign_stats` → `address_blocks` → `customers` → `campaigns` → `ai_calls` → `channel_state` → River işleri. Her transaction yalnızca gerekenleri, bu sırayla kilitler. Aynı tablonun satırları primary key sırasıyla kilitlenir. Tek istisna alıcı hazırlamadır: `campaigns` satırını başta kilitler, çünkü kanal satırları henüz yoktur.
+1. **Sıra:** `webhook_events` → `campaign_channels` → `deliveries` → `campaign_stats` → `address_blocks` → `customer_consents` → `campaigns` → `ai_calls` → `channel_state` → River işleri. Her transaction yalnızca gerekenleri, bu sırayla kilitler. Aynı tablonun satırları primary key sırasıyla kilitlenir. Tek istisna alıcı hazırlamadır: `campaigns` satırını başta kilitler, çünkü kanal satırları henüz yoktur.
 2. **Önce kilit, sonra okuma:** Kilit `FOR NO KEY UPDATE` ile alınır, satırlar ve sayılar ardından ayrı sorguyla okunur. Tek sorguda birleşirse kilitten önceki eski veri okunabilir. İzolasyon düzeyi `READ COMMITTED`'dır.
 3. **İptal edilen kanalda kimse `pending` olmaz:** 429, 503, kaçırılan sıra, kişiyi gösteren 400 veya "provider'da bulunamadı" sonucu kişiyi `pending` yapacakken kanal `sending` değilse kişi `skipped` (`cancelled`) olur.
 4. **Kapanış kontrolü:** Kanalı kilitleyen her transaction en sonda, yapılacak iş kaldı mı diye bakar (Tamamlanma).
@@ -295,8 +299,8 @@ Gönderim işinin zaman aşımı 30 saniye, kurtarma süresi 60 saniyedir; çök
 | `undelivered`, telefona ulaşılamadı (SMS) | Tekrar hakkı varsa `pending` ve `retry`, yoksa `failed` |
 | `deferred` (email) | Durum değişmez, beklenir |
 | Kalıcı adres hatası | `failed`; adres D45'e göre kapatılır |
-| STOP | `skipped`, kanal izni kapanır |
-| `spamreport` | Durum değişmez, kanal izni kapanır |
+| STOP | `skipped`, kanal izni kapanır; izin zaten kapalıysa da `updated_at` yenilenir |
+| `spamreport` | Durum değişmez, kanal izni STOP'taki gibi kapanır |
 | İçerik reddi | `failed`, neden `content_rejected`; iptal kontrolü yapılır |
 | Tanınmayan hata kodu | `failed`, neden `unrecognized_error`; kod loglanır ve metrikte sayılır |
 
@@ -325,7 +329,7 @@ D21'deki tabloya ek olarak:
 1. Yanıtsız kalan veya `sending` durumunda kalıp Valkey'de kabul kaydı bulunmayan satır `unknown` olur. Valkey kapalıysa kayıt yok sayılır.
 2. En az 10 saniye sonra provider'a `batch_id` ile sorulur, bulunamazsa 10 saniye sonra bir kez daha.
 3. Bulunan kişiler `provider_sent` veya bildirilen sonuç olur. Sorgunun kendisi hata alırsa "bulunamadı" sayılmaz, beklenip yeniden sorulur.
-4. Bulunamayan satır `pending` olur ve izin kontrolü dahil zincire yeniden girer. İki tekrardan sonra hâlâ belirsizse `failed`, neden `unknown_outcome`.
+4. Bulunamayan satır hemen denenecek tekrar olur (`pending`, `retry`) ve izin kontrolü dahil zincire yeniden girer. İki tekrardan sonra hâlâ belirsizse `failed`, neden `unknown_outcome`.
 
 ### İptal ve bitiş
 
@@ -474,7 +478,7 @@ Davranışı Twilio'yu örnek alır (D42), birebir kopyası değildir.
 - 10.000 müşteri, sabit rastgelelik anahtarı, kurulum anına göre tarihler.
 - D25'teki kitleler tam sayıyla üretilir; örnek istekler arayüzde tıklanabilir ve yalnızca kutuyu doldurur.
 - Pencereli kurallar için olaylar pencere sınırından en az 7 gün uzağa yerleştirilir; kitleler kurulumdan sonraki hafta boyunca değişmez.
-- İzin değiştirici varsayılan olarak 5 saniyede 10 rastgele müşterinin iznini tersine çevirir ve 2 dakika sonra eski haline döndürür. Aynı anda en fazla yaklaşık 240 müşteri değişiktir. Geri dönüş bilgisi DB'de tutulur. Ayarla kapanır. River'ın periyodik işi olduğu için birden çok worker'da tek kopya çalışır.
+- İzin değiştirici varsayılan olarak 5 saniyede 10 rastgele müşterinin iznini tersine çevirir ve 2 dakika sonra eski haline döndürür. Aynı anda en fazla yaklaşık 240 müşteri değişiktir. Geri alma, 2 dakika sonrasına kurulmuş bir River işidir ve değişiklikle aynı transaction'da yazılır; izni yalnızca `updated_at` hâlâ kendi yazdığı değerse geri alır. Böylece araya giren STOP korunur. Ayarla kapanır. River'ın periyodik işi olduğu için birden çok worker'da tek kopya çalışır.
 
 ## 11. Gözlemlenebilirlik
 

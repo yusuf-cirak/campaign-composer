@@ -1,6 +1,6 @@
 # Backend: kod düzeni
 
-Karar: [DECISIONS.md](../../DECISIONS.md) D38, D54, D55. Elenen seçenekler: [ADR 0012](../adr/0012-modular-monolith.md), [ADR 0027](../adr/0027-domain-modeli.md), [ADR 0028](../adr/0028-kilit-sirasi.md). Davranışın tek kaynağı [spec.md](../spec.md)'dir; bu dosya yalnızca kodun nerede durduğunu anlatır.
+Karar: [DECISIONS.md](../../DECISIONS.md) D38, D54, D55, D56. Elenen seçenekler: [ADR 0012](../adr/0012-modular-monolith.md), [ADR 0027](../adr/0027-domain-modeli.md), [ADR 0028](../adr/0028-kilit-sirasi.md), [ADR 0029](../adr/0029-postgres-semasi.md). Davranışın tek kaynağı [spec.md](../spec.md)'dir; bu dosya yalnızca kodun nerede durduğunu anlatır.
 
 ## Klasörler
 
@@ -82,6 +82,14 @@ err := s.store.SaveTurn(ctx, batchID, func(ch domain.CampaignChannel, rows []dom
 - River işi aynı transaction'a `infrastructure/river` üzerinden eklenir. Sıra `JobCompleteTx`, bekleyene bakış, `InsertTx`'tir. Bu sıra `postgres` içinde tek yerdedir.
 - Aynı kayıttaki kendi sorgularımız pgx `SendBatch` ile birlikte gönderilebilir. River çağrıları, `BEGIN` ve `COMMIT` ayrı round trip'tir.
 - `JobCompleteTx`, client'ı River'ın worker context'inden alır. Onu çağıran metotların testi gerçek bir River worker'ı içinde çalışır.
+
+## Sorgular ve migration'lar
+
+- Bütün SQL `infrastructure/postgres` içinde pgx ile elle yazılır, sqlc yoktur. Her sorgu gerçek Postgres'le test edilir.
+- Segment kuralını SQL'e çeviren tek fonksiyon vardır. Sayım, hazırlama ve son kontrol onun ürettiği parçayı kullanır.
+- Kolon ve operatör adları koddaki sabitlerden, değerler `$1` parametrelerinden gelir.
+- Migration dosyaları `infrastructure/postgres/migrations/` altındadır ve binary'ye gömülür. River'ın tabloları `rivermigrate` ile, `Schema: "river"` ayarıyla kurulur.
+- Açılış sırası tek fonksiyondadır; `api` ve `worker` aynısını çağırır: kilit, goose, River, seed, kilidi bırakma.
 
 ## Üç akış
 

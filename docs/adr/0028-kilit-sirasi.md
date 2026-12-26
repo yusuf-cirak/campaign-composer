@@ -44,4 +44,4 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D55, D18 ve D19.
 
 ## Bilinmeyen
 
-Son kontroldeki segment kuralı sorgusunun süresi ölçülmedi. Sırasına 50 ms'den fazla geç kalan tur göndermediği için bu sorgu kanalı yavaşlatabilir.
+Yok. Son kontroldeki segment kuralı sorgusu sonradan ölçüldü: 100 kişi için en büyük kuralda 4,8 ms ([ADR 0001](0001-davranis-verisi-jsonb.md)).

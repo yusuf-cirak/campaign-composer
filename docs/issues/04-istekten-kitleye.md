@@ -23,6 +23,8 @@ Pazarlamacı örnek bir istek yazar. Ekranda segment kuralının Türkçe açık
 - [ ] İstanbul örneği beklenen müşterileri seçer; ekrandaki sayı SQL ile hesaplanan sayıya eşittir
 - [ ] VE, VEYA, tersleme, `within_days`, `where`, `count` ve `sum` her biri testlidir
 - [ ] Aynı olaya ait olmayan iki özellik tek olay gibi eşleşmez
+- [ ] Hiç olayı olmayan müşteri, `count = 0` koşuluna ve terslenmiş koşula uyar
+- [ ] 10×10'luk en büyük kuralın sayım süresi 10.000 müşteride ölçülür ve [ADR 0001](../adr/0001-davranis-verisi-jsonb.md) ile karşılaştırılır
 - [ ] Katalog dışı alan, yanlış tip, sınır dışı değer ve boş kural reddedilir
 - [ ] Değerin içine yazılan SQL parçası parametre olarak kalır ve hiçbir şey çalıştırmaz
 - [ ] Geçersiz kuralda tam bir düzeltme çağrısı yapılır, ikincisi yapılmaz

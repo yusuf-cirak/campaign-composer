@@ -36,5 +36,6 @@ Hazırlanan gönderimler mock provider'a gider ve provider hepsini kabul eder. H
 - [ ] 5.000 kişilik kampanya sürerken başlatılan 50 kişilik kampanyanın mesajları 10 saniyede provider'a gider
 - [ ] İki büyük kampanya turları sırayla alır
 - [ ] Sayaçların toplamı her an gönderim satırı sayısına eşittir
+- [ ] Son kontrol, sayımla aynı kural SQL'ini kullanır; veri değişmediyse sayılan herkes son kontrolden geçer
 - [ ] İsmi boş müşteriye "Değerli Müşterimiz" yazılır; işlenmemiş değişken içeren mesaj gitmez
 - [ ] İşlenmemiş değişken içeren mesajın nedeni `unresolved_variable` olur

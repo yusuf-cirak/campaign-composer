@@ -10,19 +10,21 @@ Terimler [GLOSSARY.md](GLOSSARY.md) dosyasındadır.
 
 ## Kitle
 
-### D1. Davranışlar key-value satırları olarak tutulur
-**Karar:** `customer_behaviors(event_id, customer_id, behavior_type, behavior_key, value_text, value_numeric, occurred_at)`. Bir olayın her özelliği ayrı satırdır; `event_id` aynı olayın satırlarını birleştirir.
+### D1. Davranışlar olay başına tek satır ve JSONB olarak tutulur
+**Karar:** `customer_behaviors(id, customer_id, behavior_type, occurred_at, properties)`. Kategori, marka ve fiyat gibi özellikler aynı satırdaki JSONB alanındadır. Sayım, hazırlama ve son kontrol aynı SQL'i kullanır: olaylar bir kez okunur ve kuralın bütün koşulları birlikte sayılır.
 
-**Neden:** Müşterinin analitik verisi sınırsız çeşittedir, sabit kolonlar yetmez. AI hangi özelliği sorgulayacağını önceden bilmediğimiz kurallar üretir; bu yapıda yeni bir özellik, yeni index gerektirmeden hızlı sorgulanır. Değerlerin metin ve sayı olarak ayrılması `"900" > "1200"` gibi metin karşılaştırması hatalarını önler.
+**Neden:** Müşterinin analitik verisi sınırsız çeşittedir, sabit kolonlar yetmez; yeni özellik migration ve index gerektirmez. Aynı olayın özellikleri tek satırda olduğu için eşleştirmek ek sorgu istemez. İzin verilen en büyük kural 10.000 müşteride 162 ms, 100 kişilik son kontrolde 5 ms sürdü; özellik başına bir satır tutan önceki tasarım sayımda 3 saniyede bitmedi.
 
-**Elenen seçenekler:** [ADR 0001](docs/adr/0001-davranis-verisi-key-value.md)
+**Bilinen sınır:** Değerin sayı veya metin olduğunu veritabanı değil, yazarken katalog garanti eder. Sayım süresi olay sayısıyla birlikte artar.
+
+**Elenen seçenekler:** [ADR 0001](docs/adr/0001-davranis-verisi-jsonb.md)
 
 ### D2. AI SQL üretmez, JSON kuralı üretir
 **Karar:** İzinli davranış tipleri, özellikler ve operatörler Go kodunda tek katalogdur. Prompt, doğrulama ve seed bu katalogu kullanır. Backend kuralı doğrular ve parametreli SQL'i kendisi kurar.
 
 **Neden:** LLM çıktısı güvenilmeyen girdidir. Tek katalog, AI'a söylenen ile backend'in kabul ettiğinin ayrışmasını önler.
 
-**Elenen seçenekler:** [ADR 0001](docs/adr/0001-davranis-verisi-key-value.md)
+**Elenen seçenekler:** [ADR 0001](docs/adr/0001-davranis-verisi-jsonb.md)
 
 ### D3. Kitle sayısı başlatmadan önce gösterilir
 **Karar:** Sayı; segment kuralı, kanal izni ve kapalı adresler (D45) birlikte uygulanarak hesaplanır. Sayı 0 ise kampanya başlatılamaz. Seçili kanallardan yalnızca biri 0 kişiyse o kanala metin üretilmez ve kanal kapatılana kadar başlatma kapalı kalır.
@@ -378,7 +380,7 @@ Başlatmadan 24 saat sonra hâlâ gönderilememiş kişi `failed` olur. `Retry-A
 
 Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değişikliği 2 dakika sonra geri alır ve ayarla kapatılabilir.
 
-**Neden:** Rate limit, retry ve canlı takip ancak binlerce mesajlık gönderimlerde gözlemlenebilir. Sabit tarihler "son 30 gün" kurallarını zamanla boşa düşürür. İzin worker'ı açıkken kesin sayı bekleyen testler çalışamaz. Değişiklikler geri alınmazsa izin oranı saatler içinde %50'ye kayar ve hazır kitleler bozulur.
+**Neden:** Rate limit, retry ve canlı takip ancak binlerce mesajlık gönderimlerde gözlemlenebilir. Sabit tarihler "son 30 gün" kurallarını zamanla boşa düşürür. İzin worker'ı açıkken kesin sayı bekleyen testler çalışamaz. Değişiklikler geri alınmazsa izin oranı saatler içinde %50'ye kayar ve hazır kitleler bozulur. Arada STOP diyen kişinin izni geri açılmaz (D56).
 
 ## Canlı takip
 
@@ -552,8 +554,6 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Kod düzeni:** [docs/design/backend.md](docs/design/backend.md)
 
-**Henüz seçilmedi:** Postgres şema düzeni.
-
 **Elenen seçenekler:** [ADR 0012](docs/adr/0012-modular-monolith.md)
 
 ### D54. Durumu olan dört nesne vardır, geçiş kuralı yalnızca Go kodundadır
@@ -571,10 +571,25 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Elenen seçenekler:** [ADR 0027](docs/adr/0027-domain-modeli.md)
 
-### D32. Migration ve seed Go kodundan, servis açılırken çalışır
-**Karar:** Migration dosyaları binary'nin içindedir. `api` ve `worker` açılırken migration'ı çalıştırır; Postgres kilidi aynı anda yalnızca birinin çalıştırmasını sağlar. Tablo boşsa seed aynı kilit altında yüklenir. Servis bunlar bitmeden hazır sayılmaz.
+### D56. Veritabanı çelişkili kaydı kabul etmez, SQL elle yazılır
+**Karar:** Postgres 18. Uygulama tabloları `public`, River tabloları `river` şemasındadır.
 
-**Neden:** Elle yapılacak bir adım kalmaz.
+- **Gönderim ID'si** veritabanının ürettiği UUIDv7'dir. Provider'a giden etiket budur.
+- **Durumlar** düz metindir; `CHECK` yalnızca bilinen değerleri ve birlikte dolması gereken kolonları kabul eder.
+- **Foreign key'ler** kullanılır. İki istisna: webhook olayı bilinmeyen gönderimi de kaydedebilir; kampanyanın üretimi commit anında denetlenir, çünkü iki satır birbirini gösterir.
+- **İzinler** ayrı tablodadır: müşteri ve kanal başına yalnızca anlık değer. İzin değiştirici, araya STOP veya şikâyet girdiyse eski izni geri açmaz.
+- **Tekrar:** Bekleyen kişinin deneme zamanı doluysa tekrar, boşsa ilk gönderimdir. Provider'da bulunamayan belirsiz kişi tekrar sayılır.
+- **AI'ın ham yanıtı** düz metin olarak saklanır.
+- **Sorgular** pgx ile elle yazılır, sqlc kullanılmaz.
+
+**Neden:** Koddaki bir hata yanlış kaydı sessizce yazmak yerine hata almalıdır. Artan sayı ID'si olsaydı, veritabanı sıfırlanınca eski bir mesajın geç gelen sonucu başka bir kişiye yazılabilirdi. Yarıda kesilen AI yanıtı geçerli JSON değildir; JSONB olsaydı kaydedilemezdi. En kritik üç sorgu kural SQL'ini içerdiği için sqlc'ye giremez.
+
+**Elenen seçenekler:** [ADR 0029](docs/adr/0029-postgres-semasi.md)
+
+### D32. Migration ve seed Go kodundan, servis açılırken çalışır
+**Karar:** Migration dosyaları binary'nin içindedir. `api` ve `worker` açılırken migration'ı çalıştırır; Postgres kilidi aynı anda yalnızca birinin çalıştırmasını sağlar. Sıra aynı kilit altında şudur: uygulama migration'ları, River migration'ı, müşteri tablosu boşsa seed. Seed tek transaction'dır. Geri alma migration'ı yazılmaz. Servis bunlar bitmeden hazır sayılmaz.
+
+**Neden:** Elle yapılacak bir adım kalmaz. Seed parça parça yazılsaydı yarıda kesilince sonraki açılış tabloyu dolu görür ve eksik müşteriyle devam ederdi.
 
 **Elenen seçenekler:** [ADR 0013](docs/adr/0013-ek-container-eklenmez.md)
 
