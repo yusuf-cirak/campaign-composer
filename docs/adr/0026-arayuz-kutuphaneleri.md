@@ -10,7 +10,10 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D53. Boyutlar 26 Aralık 202
 - **Valibot (1,9 KB):** Zod'dan (27 KB) küçüktür, ama daha az yaygındır.
 - **Recharts (116 KB), Motion (57 KB):** Tek grafiğimiz düz HTML çubuk, hareketler CSS geçişidir.
 - **Kendi sahte Node sunucumuz:** Bağlantı davranışı gerçek olurdu, ama ikinci bir backend'e bakmak gerekirdi.
-- **jsdom:** Gerçek tarayıcı değildir; MSW'nin SSE desteği tarayıcı ister.
+- **Playwright ile gerçek tarayıcı (önceki karar):** Kullanıcı test bağımlılığını Docker ile sınırladı ve Playwright istemedi. Bedeli yerleşim testleridir: jsdom sayfayı çizmez.
+  - Ölçüldü (27 Aralık 2026, projenin kopyasında, MSW 3.0.13, `eventsource` paketi ve geçici bir uyarlama katmanıyla): 207 testin 147'si jsdom'da geçti. Canlı bağlantının dokuz testi de geçti; önceki "MSW'nin SSE desteği tarayıcı ister" gerekçesi yanlıştı.
+  - Taşma ölçen testler jsdom'da boşuna geçer, çünkü bütün ölçüler 0'dır. Bu yüzden 147 sayısı korunan davranışı olduğundan fazla gösterir.
+  - Düşen 60 testin çoğu, uyarlama katmanında olmayan `toBeInViewport` ve `toMatchTextContent` yüzünden düştü. Birkaçının nedeni incelenmedi. MSW, kapanan bağlantıda iki yakalanmamış hata verdi; taşırken çözülmelidir.
 
 ## İncelenen shadcn kayıtları
 

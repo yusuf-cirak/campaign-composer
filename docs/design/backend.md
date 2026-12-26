@@ -132,7 +132,7 @@ func (s *Service) SendTurn(ctx context.Context, channel domain.Channel) (err err
 
 ## Testler
 
-- Domain ve use case testleri kendi paketinde, süreç ve uçtan uca testler `internal/test/` altındadır. Ortak yardımcılar `internal/test/testkit`'tedir: şablondan veritabanı, kilitle yarış, worker süreci, ortak son kontrol. Yalnızca `_test.go` dosyaları import eder.
+- Domain ve use case testleri kendi paketinde, süreç testleri `internal/test/`, uçtan uca testler `internal/test/e2e/` altındadır. `make test` ikincisini çalıştırmaz. Ortak yardımcılar `internal/test/testkit`'tedir: şablondan veritabanı, kilitle yarış, worker süreci, ortak son kontrol. Yalnızca `_test.go` dosyaları import eder.
 - Türler ve kurallar [spec §12](../spec.md)'dedir.
 
 ## Kütüphane ayarları

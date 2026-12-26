@@ -20,7 +20,7 @@ Projeyi ilk kez gören biri README'yi izleyerek birkaç dakikada çalıştırır
 
 ## Kabul kriterleri
 
-- [ ] Temiz bir kopyada `docker compose up` ve `make test` README'deki haliyle çalışır
+- [ ] Temiz bir kopyada `docker compose up`, `make test` ve `make test-e2e` README'deki haliyle çalışır
 - [ ] README kurulum, kısa mimari, örnek istekler, servis adresleri ve bilinen sınırları içerir
 - [ ] `DECISIONS.md` ve `docs/adr/` son koda uyar
 - [ ] `ai-sessions/` istenen formattadır ve email, yerel yol ve anahtar içermez

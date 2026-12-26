@@ -539,12 +539,12 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 - **Formlar:** React'in kendi state'i. Elle düzeltme, yazılan metni ve başladığı `version`'ı tutar.
 - **API yanıtları:** Zod şemalarından geçer, tipler şemadan çıkar. API yanıtı ve SSE olayı aynı şemayı kullanır. Uymayan yanıtta son doğru veri kalır ve hata görünür. Backend gelince Go testinin ürettiği örnek yanıtlar aynı şemayla denetlenir.
 - **Sahte API:** MSW, yalnızca geliştirme ve testte. `docker compose up` çıktısına girmez.
-- **Test:** Vitest, Playwright ile gerçek tarayıcıda. Uçtan uca testte tarayıcı kullanılmaz (D62); kaldığı yerden devam Go testiyle, bağlantı sınırı elle denenir. Hepsi `make test` içinde, container'da çalışır.
+- **Test:** Vitest, jsdom ve Testing Library. `make test` içinde, `node` container'ında çalışır. Playwright ve gerçek tarayıcı kullanılmaz. Kaldığı yerden devam Go testiyle sınanır (D62).
 - **Eklenmeyenler:** Grafik, hareket, form ve state kütüphanesi.
 
 **Neden:** İki sayfa ve üç küçük form vardır. Çubuk düz HTML, hareketler CSS'tir. TypeScript tipi çalışırken denetlemez; adı değişen bir alan ekranda sessizce 0 görünebilirdi.
 
-**Bilinen sınır:** Test imajı `node:24-slim` ve yalnızca Chromium ile kurulur; paketler dahil gzip ile 518 MB (ölçüldü). İlk `make test` bu yüzden uzar. Resmi Playwright imajı tek başına 997 MB'dır.
+**Bilinen sınır:** jsdom sayfayı çizmez. Taşma, ekrana sığma, kaydırma, yazı tipi ve azaltılmış hareket otomatik sınanmaz; ekran değişince gözle kontrol edilir. jsdom'da `EventSource` yoktur, testte `eventsource` paketi kullanılır.
 
 **Elenen seçenekler:** [ADR 0026](docs/adr/0026-arayuz-kutuphaneleri.md)
 
@@ -590,15 +590,15 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Elenen seçenekler:** [ADR 0012](docs/adr/0012-modular-monolith.md)
 
-### D62. `make test` yalnızca Docker ister, yarış ve çökme gerçekten üretilir
+### D62. Testler yalnızca Docker ister, yarış ve çökme gerçekten üretilir
 **Karar:** Go testleri sabit sürümlü `golang` container'ında `-race` ile koşar. Test container'ı Docker soketiyle Postgres ve Valkey açar.
 
 - **Taklit:** Postgres, Valkey ve River hiçbir testte taklit edilmez. Taklit edilebilenler AI, saat ve provider'dır; provider için entegrasyondan itibaren gerçek mock provider kullanılır.
 - **Ayrılık:** Her test, hazır bir şablon veritabanının kopyasını alır ve paralel koşar.
 - **Yarış:** Test satırı kilitler, iki işin de beklediğini Postgres'ten doğrular, sonra kilidi bırakır. Sabit süre beklemek yasaktır.
 - **Çökme:** Öldürme anını satır kilidi veya provider senaryosu belirler, koda test noktası konmaz. Süreç gerçekten öldürülür.
-- **Süreler** testte kısaltılır. Gerçek ayarla tek bir çökme testi uçtan uca ortamda koşar.
-- **Uçtan uca** test tarayıcı kullanmaz; `docker compose` ortamıyla HTTP ve SSE üzerinden konuşan Go testidir.
+- **Süreler** testte kısaltılır. Gerçek ayarla tek bir çökme testi `make test-e2e` içinde koşar.
+- **Uçtan uca** test ayrı komuttur: `make test-e2e`. `docker compose` ortamıyla HTTP ve SSE üzerinden konuşan Go testidir, tarayıcı kullanmaz. `make test` onu çalıştırmaz.
 - **Ortak kontrol:** Gönderim yapan her testin sonunda sayaçlar, açık kanalın işi, kişi başına mesaj sayısı ve izinler denetlenir.
 - **Kanıt:** Beş kritik koruma bir kez bilerek bozulur ve testin düştüğü görülür. Kabul kriteri, onu kanıtlayan testin adıyla işaretlenir.
 

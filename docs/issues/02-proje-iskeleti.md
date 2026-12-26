@@ -37,6 +37,8 @@ Ticket yok.
 - [ ] `make lint` sabit sürümlü `golangci-lint` imajıyla Go 1.27 kodunda çalışır
 - [ ] `AI_API_KEY` yokken sayfada test modu, varken canlı mod rozeti görünür; key hiçbir yanıtta yer almaz
 - [ ] `make test` yalnızca Docker kurulu makinede çalışır; `-race` açıktır (D62)
+- [ ] `web/` testleri jsdom'da çalışır; `package.json`, `package-lock.json` ve `web/Dockerfile` içinde Playwright ve Chromium kalmaz (D53)
+- [ ] `make test-e2e` ayrı bir compose projesinde `api`'ye ulaşır, sonra container, ağ ve volume bırakmaz; `make test` onu çalıştırmaz
 - [ ] Aynı anda koşan iki test birbirinin satırını görmez
 - [ ] `make test` sonrasında, testler yarıda kesilse bile, testin açtığı container, ağ ve volume kalmaz
 - [ ] `make test`, izin verilmeyen bir katman import'u eklenince başarısız olur (D38)

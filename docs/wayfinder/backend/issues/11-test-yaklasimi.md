@@ -31,6 +31,6 @@ Kararlar: D62 (yeni), D28 ve D53 (değişti). Elenen seçenekler ve ölçümler:
 - **Ortam:** Yalnızca Docker. Go testleri container'da `-race` ile koşar.
 - **Taklit yasağı:** Postgres, Valkey ve River.
 - **Yarış ve çökme:** Satır kilidi ve provider senaryosu anı belirler.
-- **Uçtan uca:** Tarayıcısız Go testi. Kullanıcı Playwright istemedi.
+- **Uçtan uca:** Tarayıcısız Go testi, ayrı komutta: `make test-e2e`.
 - **D28 karşılığı:** Sekiz durumun her birinin 04, 05, 09, 10, 11, 12, 13 veya 19 numaralı ticket'ta kriteri vardır; eksik bulunmadı.
-- **Açık:** `web/` altındaki mevcut bileşen testleri Vitest'i Playwright'ın Chromium'uyla, container içinde çalıştırır. Kalıp kalmayacağı kullanıcıya soruldu.
+- **Arayüz testleri:** Playwright kullanıcı kararıyla çıkar, testler jsdom'a taşınır (D53, [ADR 0026](../../../adr/0026-arayuz-kutuphaneleri.md)). İş ticket 02'dedir.

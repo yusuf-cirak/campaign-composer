@@ -28,6 +28,7 @@ Spec §8'e yazıldı, backend bu adları üretmelidir.
 - [ ] **nginx, `/events` yolunda tamponlama yapmaz** (`proxy_buffering off`) ve okuma zaman aşımı 15 saniyelik `ping`'den uzundur. Yoksa canlı ekran susar ve her 35 saniyede yeniden bağlanır. Ticket [02](../issues/02-proje-iskeleti.md).
 - [ ] **nginx, bilinmeyen yolda `index.html` döner.** `/campaigns/:id` adresi yenilenince 404 olmamalıdır. Ticket [02](../issues/02-proje-iskeleti.md).
 - [ ] **Go testi örnek yanıtlar üretir**, bunlar `web/src/api/schema.ts` ile denetlenir (D53). Ticket [04](../issues/04-istekten-kitleye.md).
+- [ ] **`web/` testleri Playwright'tan jsdom'a taşınır** (D53). `playwright`, `@vitest/browser-playwright` ve `vitest-browser-react` kaldırılır; `web/Dockerfile` Chromium kurmaz. Yalnızca yerleşim ölçen testler silinir, çünkü jsdom'da her zaman geçerler ([ADR 0026](../adr/0026-arayuz-kutuphaneleri.md)). Ticket [02](../issues/02-proje-iskeleti.md).
 - [ ] **`web/` testi yolladığı istek gövdelerini `internal/contract/testdata/api/` altındaki örneklerle karşılaştırır**, Go testi aynı dosyaları okur (D60). Backend bilinmeyen alanı reddettiği için bir yazım farkı düğmeyi tamamen bozar. Ticket [04](../issues/04-istekten-kitleye.md).
 
 ## Ekranda değişecekler

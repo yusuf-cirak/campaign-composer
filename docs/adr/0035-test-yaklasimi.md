@@ -8,6 +8,7 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D62 ve D28.
 
 - **Go testlerini doğrudan makinede koşmak (önceki karar):** Windows'ta `-race` C derleyicisi ister ve sürece SIGTERM yollanamaz. Postgres container'ı ile saat farkı 265 ms ölçülmüştü, hız testlerini yanıltır.
 - **Uçtan uca testte Playwright:** Kullanıcı yalnızca Docker bağımlılığını kabul etti. Uçtan uca test HTTP ve SSE ile konuşan bir Go programıdır.
+- **Uçtan uca testi `make test` içinde koşmak:** Bütün servisleri açar ve gerçek ayarla çökme yaklaşık 80 saniye sürer. Ayrı komut `make test`'i kısa tutar.
 - **Postgres, Valkey veya River'ı taklit etmek:** Taklit, kilitleri ve koşullu `UPDATE`'i göstermez; test yanlış yere güven verir.
 - **Bütün testlere tek veritabanı:** Testler paralel koşamaz, biri diğerinin satırını görür.
 - **Yarışı tekrar sayısına bırakmak:** Hata bazen çıkar, bazen çıkmaz.

@@ -24,7 +24,7 @@ Provider yanıt vermezse veya worker gönderirken ölürse sistem mesajın akıb
 - [ ] Valkey kapalı veya yavaşken gönderim hızı düşmez ve herkes tam bir mesaj alır
 - [ ] Önceki denemenin kabul kaydı yeni deneme için kullanılmaz
 - [ ] Yeniden başlayan iş `provider_sent` ve kesinleşmiş kişiler için provider'a hiç istek atmaz
-- [ ] Çökmeden sonra kanal en geç 2 dakikada gönderime devam eder; bu test gerçek ayarlarla uçtan uca ortamda koşar
+- [ ] Çökmeden sonra kanal en geç 2 dakikada gönderime devam eder; bu test gerçek ayarlarla `make test-e2e` içinde koşar
 - [ ] Provider kabul edip yanıt vermezse `batch_id` sorgusuyla `provider_sent` olur ve ikinci mesaj gitmez
 - [ ] İki sorguda da bulunmayan mesaj en fazla 2 kez yeniden gönderilir ve olası çift gönderim metrikte sayılır
 - [ ] Satır `unknown` iken gelen webhook sonucu geçerli sayılır ve yeniden gönderim yapılmaz

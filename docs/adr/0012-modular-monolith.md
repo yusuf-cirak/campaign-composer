@@ -18,7 +18,7 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D38.
 - EF Core benzeri kütüphaneler (26 Aralık 2026'da bakıldı, denenmedi):
   - [ant](https://github.com/skudra-go/ant): `SaveChanges` vardır, ama 8 haftalıktır (v0.11.1). `database/sql` ister; River'ın [ana sürücüsü pgx'tir](https://riverqueue.com/docs/database-drivers). Yükümüz toplu SQL olduğu için değişiklik takibinin faydası azdır.
   - [sorm](https://github.com/dvislobokov/sorm): tek geliştiricisi vardır, kullanımı görünmüyor.
-- `depguard` linter kuralı: `make test` yalnızca Docker ve Go ister; linter çalıştırılmazsa kural sessizce devre dışı kalır.
+- `depguard` linter kuralı: `make test` yalnızca Docker ister; linter çalıştırılmazsa kural sessizce devre dışı kalır.
 
 ## Bedeli
 

@@ -25,7 +25,7 @@ Kararlar [DECISIONS.md](../DECISIONS.md) dosyasında, elenen seçenekler [adr/](
 | `valkey` | Süren AI üretiminin canlı metni ve provider'ın kabul kayıtları. AOF `everysec` açıktır, verisi volume'da durur, bellek dolunca kayıt silmez (`noeviction`) |
 | `otel-lgtm` | İz, metrik, log ve hazır dashboard |
 
-**Teknolojiler:** Go 1.27.4+, Fiber v3, pgx, goose, River, valkey-go, Bifrost, koanf, zap, OpenTelemetry, `encoding/json/v2` (D57); React, TypeScript, Vite, TanStack Router ve Query, shadcn (Base UI), Zod; testte Vitest, Playwright, MSW (D53).
+**Teknolojiler:** Go 1.27.4+, Fiber v3, pgx, goose, River, valkey-go, Bifrost, koanf, zap, OpenTelemetry, `encoding/json/v2` (D57); React, TypeScript, Vite, TanStack Router ve Query, shadcn (Base UI), Zod; testte Vitest, jsdom, Testing Library, MSW (D53).
 
 `api` ve `worker` aynı Go modülündedir. İkisi de açılırken aynı Postgres kilidi altında sırayla goose migration'larını, River migration'ını ve `customers` boşsa seed'i çalıştırır. Seed tek transaction'dır, `down` migration'ı yazılmaz.
 
@@ -605,7 +605,8 @@ Satırdan ilgili ize gidilir. Tempo araması varsayılan olarak 20 iz döner; sa
 
 ## 12. Testler
 
-- `make test`: bütün testler. Yalnızca Docker gerekir, API key gerekmez. Go testleri `golang` container'ında `-race` ile, arayüz testleri kendi container'ında, aynı anda koşar. Açılan container, ağ ve volume'lar silinir; derleme önbelleği repodaki `.cache/` klasöründedir ve git'e girmez.
+- `make test`: bütün backend ve arayüz testleri. Yalnızca Docker gerekir, API key gerekmez. Go testleri `golang` container'ında `-race` ile, arayüz testleri `node` container'ında jsdom ile, aynı anda koşar. Açılan container, ağ ve volume'lar silinir; derleme önbelleği repodaki `.cache/` klasöründedir ve git'e girmez.
+- `make test-e2e`: ayrı bir `docker compose` projesi açar, uçtan uca Go testini koşar ve açtıklarını siler. Yalnızca Docker gerekir, tarayıcı kullanılmaz.
 - `make eval`: gerçek LLM, yaklaşık 40 örnek. API key ister, başlamadan tahmini maliyeti yazar.
 
 | Tür | Neyi kanıtlar | Dış servis |
@@ -614,7 +615,7 @@ Satırdan ilgili ize gidilir. Tempo araması varsayılan olarak 20 iz döner; sa
 | Use case | AI tekrarı, hata yolları, AI çağrı sayısı | AI ve saat taklidi; veritabanı gerekiyorsa gerçeği |
 | Entegrasyon | SQL, kilit, tekillik, River zinciri, SSE, webhook | Gerçek Postgres ve Valkey, mock provider |
 | Süreç | Öldürme, SIGTERM, 5 worker ile limit | Ayrı süreç olarak gerçek worker |
-| Uçtan uca | Oluşturma, başlatma, iptal, gerçek ayarla çökme | `docker compose`, HTTP ve SSE konuşan Go testi |
+| Uçtan uca (`make test-e2e`) | Oluşturma, başlatma, iptal, gerçek ayarla çökme | `docker compose`, HTTP ve SSE konuşan Go testi |
 
 - **Veritabanı:** Paket başına bir Postgres container'ı; migration'lı ve seed'li iki şablon. Her test birinin kopyasını alır. Valkey'i kapatan test kendi container'ını açar.
 - **Yarış:** Test satırı kilitler, işleri başlatır, `pg_blocking_pids` ile hepsinin beklediğini görür ve kilidi bırakır. `time.Sleep` ile bekleme yoktur; koşul yoklanır.
