@@ -21,6 +21,8 @@ Hazırlanan gönderimler mock provider'a gider ve provider hepsini kabul eder. H
 
 ## Kabul kriterleri
 
+- [ ] Kanal kilidi, tekil anahtar, `batch_id` koşulu ve saniyede 100 limiti birer kez kaldırılınca bir test düşer; testlerin adı buraya yazılır (D62)
+- [ ] Ortak son kontrol gönderim yapan her testin sonunda çalışır (spec §12)
 - [ ] İsmi `<a href=…>` veya `{{last_name}}` olan müşteriye giden email'de isim düz metin görünür
 - [ ] İstek ortak örnek dosyasına uyar (D59)
 - [ ] Bağlantı istek ortasında koparsa veya provider 307 dönerse HTTP istemcisi isteği kendiliğinden tekrar yollamaz

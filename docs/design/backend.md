@@ -1,6 +1,6 @@
 # Backend: kod düzeni
 
-Karar: [DECISIONS.md](../../DECISIONS.md) D38, D54, D55, D56, D57, D58, D59, D60, D61. Elenen seçenekler: [ADR 0012](../adr/0012-modular-monolith.md), [ADR 0027](../adr/0027-domain-modeli.md), [ADR 0028](../adr/0028-kilit-sirasi.md), [ADR 0029](../adr/0029-postgres-semasi.md), [ADR 0030](../adr/0030-kutuphaneler-ve-kurulum.md), [ADR 0031](../adr/0031-hata-yonetimi.md). Davranışın tek kaynağı [spec.md](../spec.md)'dir; bu dosya yalnızca kodun nerede durduğunu anlatır.
+Karar: [DECISIONS.md](../../DECISIONS.md) D38, D54, D55, D56, D57, D58, D59, D60, D61, D62. Elenen seçenekler: [ADR 0012](../adr/0012-modular-monolith.md), [ADR 0027](../adr/0027-domain-modeli.md), [ADR 0028](../adr/0028-kilit-sirasi.md), [ADR 0029](../adr/0029-postgres-semasi.md), [ADR 0030](../adr/0030-kutuphaneler-ve-kurulum.md), [ADR 0031](../adr/0031-hata-yonetimi.md). Davranışın tek kaynağı [spec.md](../spec.md)'dir; bu dosya yalnızca kodun nerede durduğunu anlatır.
 
 ## Klasörler
 
@@ -129,6 +129,11 @@ func (s *Service) SendTurn(ctx context.Context, channel domain.Channel) (err err
 - **Kurulum** `infrastructure/telemetry`'dedir: iz başlatma kuralı (sampler), `batch_id`'yi iz kimliği yapan üretici ve ortak alanları span'e ve loga kopyalayan işleyiciler.
 - **River:** Logger'ı `warn` düzeyindedir; iş hatasını bizim middleware'imiz iziyle bir kez loglar. Aynı middleware işi, onu ekleyen isteğin izine bağlar ve `otelriver`'dan önce durur.
 - **Fiber:** OTel eklentisinde `WithClientIP(false)`.
+
+## Testler
+
+- Domain ve use case testleri kendi paketinde, süreç ve uçtan uca testler `internal/test/` altındadır. Ortak yardımcılar `internal/test/testkit`'tedir: şablondan veritabanı, kilitle yarış, worker süreci, ortak son kontrol. Yalnızca `_test.go` dosyaları import eder.
+- Türler ve kurallar [spec §12](../spec.md)'dedir.
 
 ## Kütüphane ayarları
 

@@ -1,0 +1,36 @@
+# Go testleri container'da koşar, gerçek servisler taklit edilmez
+
+`make test` hangi ortamda koşar, yarış ve çökme nasıl üretilir?
+
+Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D62 ve D28.
+
+## Elenen seçenekler
+
+- **Go testlerini doğrudan makinede koşmak (önceki karar):** Windows'ta `-race` C derleyicisi ister ve sürece SIGTERM yollanamaz. Postgres container'ı ile saat farkı 265 ms ölçülmüştü, hız testlerini yanıltır.
+- **Uçtan uca testte Playwright:** Kullanıcı yalnızca Docker bağımlılığını kabul etti. Uçtan uca test HTTP ve SSE ile konuşan bir Go programıdır.
+- **Postgres, Valkey veya River'ı taklit etmek:** Taklit, kilitleri ve koşullu `UPDATE`'i göstermez; test yanlış yere güven verir.
+- **Bütün testlere tek veritabanı:** Testler paralel koşamaz, biri diğerinin satırını görür.
+- **Yarışı tekrar sayısına bırakmak:** Hata bazen çıkar, bazen çıkmaz.
+- **Koda "burada öl" noktaları koymak:** Üretim koduna test kodu girer.
+- **Sürekli mutasyon aracı ve kapsama hedefi:** Yüzde, kritik korumanın sınandığını göstermez. Beş korumanın bir kez bilerek bozulması doğrudan gösterir.
+
+## Ölçümler
+
+27 Aralık 2026, atılacak kodla, tek çalıştırma. 24 çekirdek, Docker Desktop.
+
+| Deneme | Sonuç |
+|---|---|
+| `golang:1.27` container'ında `-race` | Bilerek yazılan yarışı buldu |
+| Aynı container'da SIGTERM | Sürece ulaştı |
+| Aynı container'dan Postgres ile saat farkı | 0,02 ms |
+| Test container'ından Docker soketiyle Postgres açmak | 2,7 saniye |
+| Bilerek bırakılan container | 14 saniye sonra silinmişti (Ryuk) |
+| Şablondan veritabanı kopyalama, 15 boş tablo | 28-55 ms; aynı anda 20 kopya 408 ms |
+| Aynısı, 10.000 müşteri ve 300.000 olay, 70 MB | 111-115 ms |
+| Öldürülen River işinin dönmesi (1 sn zaman aşımı, 2 sn kurtarma) | 16,4 ve 18,2 saniye |
+| Kilidi test tutar, iki `UPDATE` bekler, kilit bırakılır | 20 yarışın 20'sinde tek kazanan |
+
+- River'ın lider süresi sabit 15 saniyedir (v0.51.3 kaynağından); çökme testi bundan hızlı olamaz.
+- Kilitle yarış üretmek Postgres'in kendi yöntemidir: [isolationtester](https://github.com/postgres/postgres/blob/master/src/test/isolation/README) adımları belirli sırayla çalıştırır ve bekleyen oturumu `pg_locks` ile anlar.
+
+**Denenmedi:** Linux ve macOS'ta Docker soketi; uygulamanın kendi testleri.

@@ -18,6 +18,7 @@ Kampanya sürerken iznini kapatan veya kurala artık uymayan müşteriye mesaj g
 
 ## Kabul kriterleri
 
+- [ ] Son izin kontrolü kaldırılınca bir test düşer; testin adı buraya yazılır (D62)
 - [ ] Hazırlamadan sonra izni kapanan müşteri `skipped` olur ve provider ona ait istek almaz
 - [ ] Tekrar denemesini beklerken izni kapanan müşteriye de mesaj gitmez
 - [ ] Başlatmadan sonra alışveriş yapan müşteri sepet hatırlatması almaz

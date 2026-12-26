@@ -21,7 +21,7 @@ Bu komutlar case'in şartıdır; adları ve davranışları korunur.
 | Komut | Davranış |
 |---|---|
 | `docker compose up` | Tek komutla her şeyi açar: servisler, migration, 10.000 müşterilik seed, mock provider |
-| `make test` | Bütün testler. Docker ve Go yeterlidir, API key gerekmez. Bitince açtığı container, ağ ve volume'ları siler |
+| `make test` | Bütün testler. Docker yeterlidir, API key gerekmez. Bitince açtığı container, ağ ve volume'ları siler |
 | `make eval` | Gerçek LLM ile eval. Para harcar: çalıştırmadan önce tahmini maliyeti söyle ve onay al |
 
 ## Teslim edilecekler
@@ -93,6 +93,7 @@ Skill ile `DECISIONS.md` çelişirse karar geçerlidir.
 
 - Testler LLM interface'inin mock halini, ama gerçek Postgres ve Valkey container'ı kullanır.
 - Eşzamanlılık, retry, limit ve çökme davranışı, hatayı gerçekten üreten bir testle kanıtlanır. Mock provider bunun için senaryo alır.
+- Postgres, Valkey ve River taklit edilmez. Yarış satır kilidiyle üretilir, sabit süre beklenmez (D62).
 - Kesin sayı bekleyen testlerde izin değiştirici worker kapatılır.
 - Zamana bağlı testlerde sabit tarih yerine şimdiki ana göre hesaplanan tarih kullanılır.
 

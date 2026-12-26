@@ -25,7 +25,7 @@ Pazarlamacı başlattığı kampanyanın hedef, teslim edilen, sonuç bekleyen, 
 - [ ] Yoldaki eski API yanıtı, canlı bağlantıdan gelen yeni sayıları ezmez
 - [ ] Bir sekmede iptal edilen kanal, diğer görünür sekmede en geç 2 saniyede iptal edilmiş görünür
 - [ ] Üç başarısız bağlantı denemesinden sonra sayılar API'den güncellenir; susan bağlantı 35 saniyede yenilenir
-- [ ] Tarayıcıda 8 kampanya sekmesi açıkken (biri görünür) **İptal et** çalışır
+- [ ] Tarayıcıda 8 kampanya sekmesi açıkken (biri görünür) **İptal et** çalışır (elle denenir, D62)
 - [ ] Sayılar en geç 2 saniyede güncellenir
 - [ ] "Sonuç bekleniyor" ile "Teslim edildi" ayrı görünür
 - [ ] Hazırlama bitince durum sayılarının toplamı her an hedefe eşittir; `sending` ve `unknown` satırlar "Sonuç bekleniyor" sayısındadır

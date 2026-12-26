@@ -36,6 +36,8 @@ Ticket yok.
 - [ ] SIGTERM alan servis süresi içinde kapanır, süren River işi biter
 - [ ] `make lint` sabit sürümlü `golangci-lint` imajıyla Go 1.27 kodunda çalışır
 - [ ] `AI_API_KEY` yokken sayfada test modu, varken canlı mod rozeti görünür; key hiçbir yanıtta yer almaz
+- [ ] `make test` yalnızca Docker kurulu makinede çalışır; `-race` açıktır (D62)
+- [ ] Aynı anda koşan iki test birbirinin satırını görmez
 - [ ] `make test` sonrasında, testler yarıda kesilse bile, testin açtığı container, ağ ve volume kalmaz
 - [ ] `make test`, izin verilmeyen bir katman import'u eklenince başarısız olur (D38)
 - [ ] `.env` git'e girmez, `.env.example` bütün ayarları açıklar

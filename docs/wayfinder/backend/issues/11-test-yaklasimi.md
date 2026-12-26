@@ -1,7 +1,7 @@
 # Test yaklaşımı
 
 Type: grilling
-Status: open
+Status: resolved
 Blocked by: 01, 04, 09
 
 ## Question
@@ -23,3 +23,14 @@ Hangi davranış hangi testle kanıtlanır?
 
 - `JobCompleteTx` çağıran kayıt metotları yalnızca gerçek bir River worker'ı içinde çalışır; testleri buna göre kurulur.
 - Katmanların import yönünü denetleyen test: izin tablosu `docs/design/backend.md` içindedir.
+
+## Answer
+
+Kararlar: D62 (yeni), D28 ve D53 (değişti). Elenen seçenekler ve ölçümler: [ADR 0035](../../../adr/0035-test-yaklasimi.md). Türler ve kurallar: [spec §12](../../../spec.md).
+
+- **Ortam:** Yalnızca Docker. Go testleri container'da `-race` ile koşar.
+- **Taklit yasağı:** Postgres, Valkey ve River.
+- **Yarış ve çökme:** Satır kilidi ve provider senaryosu anı belirler.
+- **Uçtan uca:** Tarayıcısız Go testi. Kullanıcı Playwright istemedi.
+- **D28 karşılığı:** Sekiz durumun her birinin 04, 05, 09, 10, 11, 12, 13 veya 19 numaralı ticket'ta kriteri vardır; eksik bulunmadı.
+- **Açık:** `web/` altındaki mevcut bileşen testleri Vitest'i Playwright'ın Chromium'uyla, container içinde çalıştırır. Kalıp kalmayacağı kullanıcıya soruldu.

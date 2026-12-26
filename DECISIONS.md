@@ -539,7 +539,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 - **Formlar:** React'in kendi state'i. Elle düzeltme, yazılan metni ve başladığı `version`'ı tutar.
 - **API yanıtları:** Zod şemalarından geçer, tipler şemadan çıkar. API yanıtı ve SSE olayı aynı şemayı kullanır. Uymayan yanıtta son doğru veri kalır ve hata görünür. Backend gelince Go testinin ürettiği örnek yanıtlar aynı şemayla denetlenir.
 - **Sahte API:** MSW, yalnızca geliştirme ve testte. `docker compose up` çıktısına girmez.
-- **Test:** Vitest, Playwright ile gerçek tarayıcıda. Backend gelince birkaç uçtan uca Playwright testi eklenir; kaldığı yerden devam ve bağlantı sınırı orada sınanır. Hepsi `make test` içinde, container'da çalışır.
+- **Test:** Vitest, Playwright ile gerçek tarayıcıda. Uçtan uca testte tarayıcı kullanılmaz (D62); kaldığı yerden devam Go testiyle, bağlantı sınırı elle denenir. Hepsi `make test` içinde, container'da çalışır.
 - **Eklenmeyenler:** Grafik, hareket, form ve state kütüphanesi.
 
 **Neden:** İki sayfa ve üç küçük form vardır. Çubuk düz HTML, hareketler CSS'tir. TypeScript tipi çalışırken denetlemez; adı değişen bir alan ekranda sessizce 0 görünebilirdi.
@@ -555,7 +555,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Neden:** Testler ücretsiz ve tekrarlanabilir olmalıdır. Aynı kitle farklı JSON'larla yazılabildiği için metin karşılaştırması yanlış hata verirdi.
 
-**Test ortamı:** `make test` gerçek Postgres ve Valkey'i geçici container'da açar. Testler bitince container, ağ ve volume'lar silinir; test süreci çökse bile temizlik ayrı bir yardımcı container (Ryuk) tarafından yapılır.
+**Test ortamı:** `make test` gerçek Postgres ve Valkey'i geçici container'da açar, yalnızca Docker ister (D62). Testler bitince container, ağ ve volume'lar silinir; test süreci çökse bile temizlik ayrı bir yardımcı container (Ryuk) tarafından yapılır.
 
 **Kanıtlanacak durumlar:**
 - Worker gönderim ortasında ölünce kimse kaybolmaz; provider sorgusu çalışırken kimse iki mesaj almaz.
@@ -589,6 +589,24 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 **Kod düzeni:** [docs/design/backend.md](docs/design/backend.md)
 
 **Elenen seçenekler:** [ADR 0012](docs/adr/0012-modular-monolith.md)
+
+### D62. `make test` yalnızca Docker ister, yarış ve çökme gerçekten üretilir
+**Karar:** Go testleri sabit sürümlü `golang` container'ında `-race` ile koşar. Test container'ı Docker soketiyle Postgres ve Valkey açar.
+
+- **Taklit:** Postgres, Valkey ve River hiçbir testte taklit edilmez. Taklit edilebilenler AI, saat ve provider'dır; provider için entegrasyondan itibaren gerçek mock provider kullanılır.
+- **Ayrılık:** Her test, hazır bir şablon veritabanının kopyasını alır ve paralel koşar.
+- **Yarış:** Test satırı kilitler, iki işin de beklediğini Postgres'ten doğrular, sonra kilidi bırakır. Sabit süre beklemek yasaktır.
+- **Çökme:** Öldürme anını satır kilidi veya provider senaryosu belirler, koda test noktası konmaz. Süreç gerçekten öldürülür.
+- **Süreler** testte kısaltılır. Gerçek ayarla tek bir çökme testi uçtan uca ortamda koşar.
+- **Uçtan uca** test tarayıcı kullanmaz; `docker compose` ortamıyla HTTP ve SSE üzerinden konuşan Go testidir.
+- **Ortak kontrol:** Gönderim yapan her testin sonunda sayaçlar, açık kanalın işi, kişi başına mesaj sayısı ve izinler denetlenir.
+- **Kanıt:** Beş kritik koruma bir kez bilerek bozulur ve testin düştüğü görülür. Kabul kriteri, onu kanıtlayan testin adıyla işaretlenir.
+
+**Neden:** Windows'ta yarış denetimi ve SIGTERM çalışmaz. Taklit bir kayıt katmanı kilitleri göstermez. Ayrı kopya 30-115 ms sürer (ölçüldü).
+
+**Bilinen sınır:** Test container'ı Docker soketine erişir. Çökme testleri River'ın sabit lider süresi yüzünden 16-18 saniye sürer. Tarayıcının bağlantı sınırı elle denenir.
+
+**Elenen seçenekler:** [ADR 0035](docs/adr/0035-test-yaklasimi.md)
 
 ### D54. Durumu olan dört nesne vardır, geçiş kuralı yalnızca Go kodundadır
 **Karar:** Kampanya, üretim, kampanya kanalı ve gönderim. Müşteri nesne değildir; yalnızca seçilir ve okunur.

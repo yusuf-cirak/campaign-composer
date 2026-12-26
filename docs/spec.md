@@ -605,8 +605,23 @@ Satırdan ilgili ize gidilir. Tempo araması varsayılan olarak 20 iz döner; sa
 
 ## 12. Testler
 
-- `make test`: birim ve entegrasyon testleri; arayüz testleri de tarayıcı içeren bir container'da burada çalışır. Docker ve Go gerekir, API key gerekmez. Container'lar sonunda silinir.
+- `make test`: bütün testler. Yalnızca Docker gerekir, API key gerekmez. Go testleri `golang` container'ında `-race` ile, arayüz testleri kendi container'ında, aynı anda koşar. Açılan container, ağ ve volume'lar silinir; derleme önbelleği repodaki `.cache/` klasöründedir ve git'e girmez.
 - `make eval`: gerçek LLM, yaklaşık 40 örnek. API key ister, başlamadan tahmini maliyeti yazar.
+
+| Tür | Neyi kanıtlar | Dış servis |
+|---|---|---|
+| Domain | Geçişler, kural ve metin kontrolü, hata sınıfları | Yok |
+| Use case | AI tekrarı, hata yolları, AI çağrı sayısı | AI ve saat taklidi; veritabanı gerekiyorsa gerçeği |
+| Entegrasyon | SQL, kilit, tekillik, River zinciri, SSE, webhook | Gerçek Postgres ve Valkey, mock provider |
+| Süreç | Öldürme, SIGTERM, 5 worker ile limit | Ayrı süreç olarak gerçek worker |
+| Uçtan uca | Oluşturma, başlatma, iptal, gerçek ayarla çökme | `docker compose`, HTTP ve SSE konuşan Go testi |
+
+- **Veritabanı:** Paket başına bir Postgres container'ı; migration'lı ve seed'li iki şablon. Her test birinin kopyasını alır. Valkey'i kapatan test kendi container'ını açar.
+- **Yarış:** Test satırı kilitler, işleri başlatır, `pg_blocking_pids` ile hepsinin beklediğini görür ve kilidi bırakır. `time.Sleep` ile bekleme yoktur; koşul yoklanır.
+- **Çökme:** Worker, test programının ikinci süreç olarak açılmasıdır. Kilit veya bekletilen provider yanıtı onu istenen anda durdurur, sonra süreç öldürülür.
+- **Süreler** değer olarak verilir. Dakikalar süren tekrarlarda satırın zamanı geçmişe alınır.
+- **Gönderim testlerinin ortak sonu:** sayaçların toplamı satır sayısına eşittir; açık kanalın işi vardır; kimse izin verilenden fazla mesaj almamıştır; izni kapalı kişiye istek gitmemiştir.
+- **Bilerek bozma:** Kanal kilidi, tekil anahtar, son izin kontrolü, `batch_id` koşulu ve saniyede 100 limiti birer kez kaldırılır; düşen testin adı ticket'a yazılır.
 
 DECISIONS.md D28'deki durumlara ek olarak kanıtlanacaklar:
 - Eşzamanlı iki başlatma isteğinden yalnızca biri başarılı olur.
