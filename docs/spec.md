@@ -25,13 +25,15 @@ Kararlar [DECISIONS.md](../DECISIONS.md) dosyasında, elenen seçenekler [adr/](
 | `valkey` | Süren AI üretiminin canlı metni ve provider'ın kabul kayıtları. AOF `everysec` açıktır, verisi volume'da durur, bellek dolunca kayıt silmez (`noeviction`) |
 | `otel-lgtm` | İz, metrik, log ve hazır dashboard |
 
-**Teknolojiler:** Go 1.27.4+, Fiber v3, pgx, goose, River, valkey-go, Bifrost; React, TypeScript, Vite, TanStack Router ve Query, shadcn (Base UI), Zod; testte Vitest, Playwright, MSW (D53).
+**Teknolojiler:** Go 1.27.4+, Fiber v3, pgx, goose, River, valkey-go, Bifrost, koanf, zap, OpenTelemetry, `encoding/json/v2` (D57); React, TypeScript, Vite, TanStack Router ve Query, shadcn (Base UI), Zod; testte Vitest, Playwright, MSW (D53).
 
 `api` ve `worker` aynı Go modülündedir. İkisi de açılırken aynı Postgres kilidi altında sırayla goose migration'larını, River migration'ını ve `customers` boşsa seed'i çalıştırır. Seed tek transaction'dır, `down` migration'ı yazılmaz.
 
 `.env` içinde `AI_API_KEY` varsa canlı mod, yoksa test modu (mock LLM) çalışır. `GET /api/meta` modu, modeli ve örnekleri döner, key'i asla dönmez; arayüz modu rozet olarak gösterir. `.env` git'e girmez, `.env.example` girer.
 
-**Düzgün kapanma:** Servis kapanma sinyali alınca hazır olmadığını bildirir. `worker` yeni iş almaz ve süren 100 kişilik işi bitirir; zincirin sonraki işini başka worker alır. Süren AI üretimini de bitirir. Compose bekleme süresi, AI üretiminin 2 dakikalık sınırından uzundur.
+**Ayarlar (D57):** `AI_API_KEY` dışındaki adlar `SCC_` ile başlar. Key yalnızca `worker`'a verilir; Compose `api`'ye key'in var olup olmadığını `SCC_LIVE_MODE` ile bildirir. Boş değer verilmemiş sayılır. Bilinmeyen `SCC_*` adı veya hatalı değer varsa süreç açılmaz ve bütün hataları birlikte yazar.
+
+**Düzgün kapanma:** Servis kapanma sinyali alınca hazır olmadığını bildirir. `worker` yeni iş almaz ve süren 100 kişilik işi bitirir; zincirin sonraki işini başka worker alır. Süren AI üretimini de bitirir. `api` açık istekleri 10 saniye, River süren işleri 130 saniye bekler; `worker` için Compose bekleme süresi 150 saniyedir, çünkü AI üretimi 2 dakika sürebilir. Sıra: hazır değil bilgisi, HTTP veya River, arka plan yazmaları, Valkey, Postgres, telemetry.
 
 ### Sorumluluk alanları
 
@@ -258,7 +260,7 @@ Her kanalın kendi River kuyruğu ve aynı anda en fazla bir gönderim işi vard
 4. **Kişi seçimi:** O kampanyadan 90 ilk gönderim ve zamanı gelmiş 10 tekrar alınır. Dolmayan yeri diğer taraf kullanır, toplam 100'ü geçmez.
 5. **Sıra:** `channel_state.next_send_at` tek `UPDATE` ile 1,05 saniye ileri alınır. Kalan bekleme DB saatine göre döner, worker yerel monotonik saatle bekler.
 6. **Son kontrol:** Kampanya kanalı kilitlenir. Hâlâ `sending` ise izin, adres ve kural tek sorguda kontrol edilir; uygun olanların adresi ve adı alınır. Uymayanlar `skipped`, kalanlar yeni bir `batch_id` ile `sending` olur. Bu, göndermeden önce toplu olarak kaydedilir.
-7. **Çağrı:** Worker sırasına 50 ms'den fazla geç kaldıysa göndermez, satırları `pending` yapar ve yeni sıra alır (kanal iptal edildiyse Kilitler, 3. kural). İstek tek içerik, kişi başına değişkenler ve iki etiket taşır: `delivery_id` ve `batch_id`. Zaman aşımı 10 saniyedir.
+7. **Çağrı:** Worker sırasına 50 ms'den fazla geç kaldıysa göndermez, satırları `pending` yapar ve yeni sıra alır (kanal iptal edildiyse Kilitler, 3. kural). İstek tek içerik, kişi başına değişkenler ve iki etiket taşır: `delivery_id` ve `batch_id`. Zaman aşımı 10 saniyedir. `Idempotency-Key` başlığı yollanmaz ve yönlendirme izlenmez, çünkü ikisi de HTTP istemcisine POST'u kendiliğinden tekrarlatabilir.
 8. **Yazma:** 202 gelirse tek transaction'da satırlar `provider_sent` olur; sayaçlar, bu işin tamamlandığı ve sonraki gönderim işi yazılır. Satır yalnızca hâlâ `sending` ve `batch_id` aynıysa değişir; webhook daha önce geldiyse onun yazdığı sonuç korunur. DB hatasında 5 kez artan beklemeyle denenir.
 
    **Kabul kaydı:** Yanıt gelir gelmez ayrı bir goroutine `operationId` değerini tek komutla `send:{batch_id}` anahtarına yazar. Süre sınırı 100 ms, saklama süresi 24 saattir. Hata loglanır ve sayılır, gönderim beklemez. Düzgün kapanmada goroutine'in bitmesi beklenir.
@@ -285,7 +287,7 @@ Gönderim işinin zaman aşımı 30 saniye, kurtarma süresi 60 saniyedir; çök
 
 `POST /webhooks/{channel}` yalnızca iç ağdan açılır, nginx dışarı vermez.
 
-1. `api` ham gövdenin HMAC-SHA256 imzasını ve zaman damgasını kontrol eder. İmza yanlışsa veya damga 5 dakikadan eskiyse 403 döner. Gövde en fazla 1 MB'tır.
+1. `api` ham gövdenin HMAC-SHA256 imzasını ve zaman damgasını kontrol eder. İmza yanlışsa veya damga 5 dakikadan eskiyse 403 döner. Gövde en fazla 1 MB'tır. Bilinmeyen alan yok sayılır, tekrar eden alan reddedilir.
 2. Tek transaction'da olaylar `ON CONFLICT DO NOTHING` ile `webhook_events` tablosuna ve tek bir unique `webhook.process` işi yazılır. Ardından 200 döner.
 3. `worker` işlenmemiş olayları en fazla 1.000'erlik gruplarla alır. Sonuçlar, sayaçlar ve `processed_at` aynı transaction'da yazılır.
 4. 5 saniyede bir çalışan periyodik iş, işlenmemiş olay varken işi olmayan durumu düzeltir.

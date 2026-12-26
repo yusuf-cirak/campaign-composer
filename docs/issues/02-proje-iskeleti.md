@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §2, §8, §12; D15, D31, D32, D34, D37, D38, D41, D56
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §2, §8, §12; D15, D31, D32, D34, D37, D38, D41, D56, D57
 
 ## Ne yapılacak
 
@@ -26,6 +26,11 @@ Ticket yok.
 - [ ] Postgres 18 kullanılır; River `river`, uygulama tabloları `public` şemasındadır; örnek bir iş, transaction geri alınınca çalışmaz, kaydedilince çalışır
 - [ ] Valkey `kill -9` sonrası açılınca 1 saniyeden eski veriyi korur
 - [ ] Valkey kapalıyken `/readyz` 200 döner ve servisler çalışmaya devam eder
+- [ ] Servisler Valkey kapalıyken de açılır, Valkey gelince yeniden başlatılmadan bağlanır
+- [ ] Hatalı değer veya bilinmeyen `SCC_*` adı açılışı durdurur, bütün hatalar birlikte yazılır; boş değer varsayılanı kullanır
+- [ ] `AI_API_KEY` yalnızca `worker` container'ında bulunur; `Secret` tipi zap, `fmt` ve JSON çıktısında görünmez
+- [ ] SIGTERM alan servis süresi içinde kapanır, süren River işi biter
+- [ ] `make lint` sabit sürümlü `golangci-lint` imajıyla Go 1.27 kodunda çalışır
 - [ ] `AI_API_KEY` yokken sayfada test modu, varken canlı mod rozeti görünür; key hiçbir yanıtta yer almaz
 - [ ] `make test` sonrasında, testler yarıda kesilse bile, testin açtığı container, ağ ve volume kalmaz
 - [ ] `make test`, izin verilmeyen bir katman import'u eklenince başarısız olur (D38)

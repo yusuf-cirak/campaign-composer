@@ -586,6 +586,24 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Elenen seçenekler:** [ADR 0029](docs/adr/0029-postgres-semasi.md)
 
+### D57. Go'nun kendi araçları öncelikli, kurulum elle yapılır
+**Karar:** Standart kütüphanenin yettiği yerde paket eklenmez.
+
+- **Config:** koanf; koddaki varsayılanlar, sonra ortam değişkenleri. `.env` dosyasını Compose okur. Boş değer verilmemiş sayılır. Bizim ayarlarımız `SCC_` ile başlar, bilinmeyen `SCC_*` adı veya hatalı değer açılışı durdurur; bütün hatalar birlikte yazılır.
+- **Ne ayar olur:** Ortama göre değişenler ve spec'in ayar dediği değerler. Batch boyutu, tur aralığı, iş zaman aşımı ve kurtarma süresi kodda sabittir.
+- **AI anahtarı** yalnızca `worker`'a verilir. `api` modu `SCC_LIVE_MODE` ile öğrenir. Anahtarlar, yazdırılınca `[redacted]` çıkan `Secret` tipindedir.
+- **Kurulum:** `infrastructure/bootstrap` paketi telemetry, Postgres, migration, seed ve Valkey'i açar; `api` ve `worker` paylaşır. Geri kalanını her `main` kendisi bağlar.
+- **Yaşam döngüsü:** İlk hata bütün süreci durdurur, kaynaklar ters sırayla kapanır. Sahibi olmayan goroutine başlatılmaz.
+- **JSON:** Her yerde `encoding/json/v2`. AI çıktısında ve ekrandan gelen istekte bilinmeyen alan reddedilir; webhook ve provider yanıtında yok sayılır.
+- **ID:** Standart `uuid` paketi ve tek generic tip, `ID[T]`.
+- **Valkey** kapalıyken de client kurulur ve sonra kendisi bağlanır. Kütüphanenin retry'ı kapalıdır.
+- **Provider istemcisi:** `net/http`. `Idempotency-Key` başlığı yollanmaz ve yönlendirme izlenmez; ikisi de POST'u kendiliğinden tekrarlatabilir.
+- **Test ve linter:** `testing`, `testing/synctest`, `go-cmp`, `testcontainers-go`. `golangci-lint` ayrı `make lint` komutundadır, `make test`'i etkilemez.
+
+**Neden:** Sessizce 0 olan bir limit veya gizli bir HTTP tekrarı, yanlış veya çift gönderime yol açar. İnternete açık süreçte AI anahtarı bulunmamalıdır. Provider'ın gövdeye alan eklemesi sonuçları kaybettirmemelidir.
+
+**Elenen seçenekler:** [ADR 0030](docs/adr/0030-kutuphaneler-ve-kurulum.md)
+
 ### D32. Migration ve seed Go kodundan, servis açılırken çalışır
 **Karar:** Migration dosyaları binary'nin içindedir. `api` ve `worker` açılırken migration'ı çalıştırır; Postgres kilidi aynı anda yalnızca birinin çalıştırmasını sağlar. Sıra aynı kilit altında şudur: uygulama migration'ları, River migration'ı, müşteri tablosu boşsa seed. Seed tek transaction'dır. Geri alma migration'ı yazılmaz. Servis bunlar bitmeden hazır sayılmaz.
 

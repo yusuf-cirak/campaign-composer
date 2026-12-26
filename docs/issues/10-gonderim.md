@@ -21,6 +21,7 @@ Hazırlanan gönderimler mock provider'a gider ve provider hepsini kabul eder. H
 
 ## Kabul kriterleri
 
+- [ ] Bağlantı istek ortasında koparsa veya provider 307 dönerse HTTP istemcisi isteği kendiliğinden tekrar yollamaz
 - [ ] 5.000 email'lik kampanyada provider tam 5.000 farklı mesaj alır ve bütün gönderimler `provider_sent` olur
 - [ ] Bir istekte yalnızca tek kampanyanın tek kanalının kişileri bulunur
 - [ ] 5 worker ile herhangi bir 1 saniyede kanal başına en fazla 100 mesaj gönderilir

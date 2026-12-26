@@ -1,6 +1,6 @@
 # Backend: kod düzeni
 
-Karar: [DECISIONS.md](../../DECISIONS.md) D38, D54, D55, D56. Elenen seçenekler: [ADR 0012](../adr/0012-modular-monolith.md), [ADR 0027](../adr/0027-domain-modeli.md), [ADR 0028](../adr/0028-kilit-sirasi.md), [ADR 0029](../adr/0029-postgres-semasi.md). Davranışın tek kaynağı [spec.md](../spec.md)'dir; bu dosya yalnızca kodun nerede durduğunu anlatır.
+Karar: [DECISIONS.md](../../DECISIONS.md) D38, D54, D55, D56, D57. Elenen seçenekler: [ADR 0012](../adr/0012-modular-monolith.md), [ADR 0027](../adr/0027-domain-modeli.md), [ADR 0028](../adr/0028-kilit-sirasi.md), [ADR 0029](../adr/0029-postgres-semasi.md), [ADR 0030](../adr/0030-kutuphaneler-ve-kurulum.md). Davranışın tek kaynağı [spec.md](../spec.md)'dir; bu dosya yalnızca kodun nerede durduğunu anlatır.
 
 ## Klasörler
 
@@ -16,6 +16,7 @@ internal/
     postgres/        bütün SQL, migration'lar ve transaction'lar
     river/           iş tipleri, ekleme ve client
     valkey/  llm/  provider/  telemetry/  config/
+    bootstrap/       ortak açılış (`Open`) ve süreç yaşam döngüsü (`Run`)
   presentation/      dışarıdan gelen çağrıyı use case'e çevirir
     httpapi/         HTTP API, SSE, webhook girişi
     worker/          River worker'ları
@@ -28,9 +29,10 @@ internal/
 
 | Paket | İzin verilen |
 |---|---|
-| `domain` | Standart kütüphane ve UUID |
+| `domain` | Standart kütüphane (`uuid` dahil) |
 | `application/*` | `domain`; span ve log için OpenTelemetry ve zap API'si. Birbirini import etmez |
-| `infrastructure/*` | `domain`, `application` ve kendi kütüphanesi. Birbirini import etmez; tek istisna `postgres` → `river` |
+| `infrastructure/*` | `domain`, `application` ve kendi kütüphanesi. Birbirini import etmez; istisnalar `postgres` → `river` ve aşağıdaki `bootstrap` |
+| `infrastructure/bootstrap` | `telemetry`, `config`, `postgres`, `river`, `valkey`. Onu yalnızca `cmd/*` import eder |
 | `presentation/*` | `domain`, `application` ve kendi kütüphanesi. `worker` → `river` (iş tipleri), `httpapi` → `provider` (webhook gövdesi ve imza) |
 | `mockprovider` | `infrastructure/provider` (istek, yanıt, webhook ve imza), `telemetry`, `config` |
 | `cmd/*` | Hepsi |
@@ -47,7 +49,7 @@ internal/
 | `Delivery` | `deliveries` | Bir mesajın durumu ve tekrar hakkı |
 
 - Kural, metin, `brief` ve sayılar `Campaign` içindeki değerlerdir.
-- Kampanya, üretim, müşteri, gönderim ve batch ID'leri ayrı Go tipleridir.
+- Kampanya, üretim, müşteri, gönderim ve batch ID'leri ayrı Go tipleridir: `type ID[T any] uuid.UUID`, `type CampaignID = ID[campaignTag]`. `String`, `MarshalText` ve `UnmarshalText` bir kez yazılır; bunlar olmazsa JSON'a base64 yazılır.
 - `Campaign`, `Generation` ve `CampaignChannel` alanları gizlidir. Durum yalnızca `Launch`, `Cancel(reason)` gibi metotlarla değişir. Satırdan nesneyi kuran fonksiyon, çelişkili satırda hata döner.
 - `Delivery` düz değerdir. Yeni durumu saf bir fonksiyon hesaplar; webhook ve kontrol işi aynı fonksiyonu kullanır.
 - Sonuç `Skipped(SkipReason)` veya `Failed(FailReason)` ile kurulur; `failed` + `consent_revoked` derlenmez.
@@ -62,6 +64,32 @@ internal/
 - Metot adı bir iş adımıdır: `ClaimBatch`, `SaveTurn`.
 - "Bu olay bu durumu neye çevirir?" kararını `domain` verir. SQL yalnızca seçer, kilitler ve koşullu yazar.
 - LLM'in gerçek ve mock hali aynı interface'i uygular; `AI_API_KEY` varsa `cmd` gerçeğini bağlar (D37). Mesaj provider'ının tek uygulaması HTTP istemcisidir; her iki modda da `mock-provider` programına gider.
+
+## Kurulum ve yaşam döngüsü
+
+```go
+func run() error {
+	base, err := bootstrap.Open(ctx, cfg.Base) // telemetry, Postgres, migrations, seed, Valkey
+	if err != nil {
+		return err
+	}
+	defer base.Close() // reverse order, telemetry last
+	// wire use cases, adapters and presentation by hand
+	return bootstrap.Run(ctx, components...)
+}
+```
+
+- `bootstrap.Open` yalnızca `api` ve `worker`'ın ortak parçalarını açar. Fiber'ı `api`, River worker'larını ve LLM'i `worker` kendi `main` dosyasında bağlar. `mock-provider` yalnızca `Run`'ı kullanır.
+- River sırası: pool, yalnızca ekleyen client, use case'ler, worker'lar, çalışan client.
+- `Run`; `signal.NotifyContext`, `WithCancelCause` ve `WaitGroup.Go` ile yazılır. İlk hata hepsini durdurur. Kapanma süresi, iptal edilmiş context'ten değil `WithoutCancel` üzerinden kurulur. Süreler [spec §2](../spec.md)'dedir.
+- SSE okuyucusu isteğin context'ine bağlıdır. Arka plan yazmaları (kabul kaydı) `WaitGroup` ile beklenir.
+- Her programın kendi config tipi vardır. Use case config almaz, gereken değeri alır; testler süreleri de böyle verir.
+
+## Kütüphane ayarları
+
+- **JSON:** `encoding/json/v2`, Fiber'a `JSONEncoder` ve `JSONDecoder`, pgx'e `JSONBCodec` ile bağlanır. `RejectUnknownMembers` AI çıktısında ve ekran isteklerinde açık, webhook ve provider yanıtında kapalıdır. Eksik alanı hiçbir ayar yakalamaz, doğrulama kodu kontrol eder.
+- **valkey-go:** `ForceSingleClient`, `DisableRetry` ve `valkeyotel.WithClient`. İlk kurulumda client ile birlikte dönen bağlantı hatası loglanır, açılışı durdurmaz.
+- **Provider istemcisi:** Süreç başına tek `http.Client`, `CheckRedirect` yönlendirmeyi izlemez.
 
 ## Transaction
 

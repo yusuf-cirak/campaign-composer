@@ -19,6 +19,7 @@ Provider her mesajın sonucunu sonradan bildirir, sayılar buna göre ilerler ve
 
 ## Kabul kriterleri
 
+- [ ] Bilinmeyen alan taşıyan webhook işlenir, tekrar eden alan taşıyan reddedilir
 - [ ] İmzası yanlış veya 5 dakikadan eski webhook 403 alır ve hiçbir şey yazmaz
 - [ ] Aynı olay 20 kez eşzamanlı gelince tek kez işlenir, sayaç bir kez değişir
 - [ ] Sonuç, kabul kaydımızdan önce gelirse kaybolmaz ve sonradan ezilmez

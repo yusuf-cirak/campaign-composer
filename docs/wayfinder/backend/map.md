@@ -26,6 +26,7 @@ Onaylanmış klasör ve katman yapısı, domain modeli, Postgres şema düzeni, 
 - [Domain modeli](issues/03-domain-modeli.md): durumu olan dört nesne, kopya tablo ve durum olayı yok; geçiş kuralı yalnızca `domain`'de, SQL okunan eski durumu koşul yapar.
 - [Transaction ve kilit sırası](issues/04-transaction-ve-kilit.md): önce kampanya kanalı kilitlenir, karar kilit altında verilir; hazırlama tek transaction'dır, zincir önce işini bitirir sonra bekleyene bakar; durdurma ve devam yerine tek iptal vardır.
 - [Postgres şeması ve sorgu yazımı](issues/05-postgres-semasi.md): davranışlar olay başına tek JSONB satırı oldu; gönderim ID'si `uuidv7()`, durumlar `CHECK`'li metin, izinler ayrı tablo, sorgular elle pgx.
+- [Kütüphaneler, config ve bağımlılık kurulumu](issues/06-kutuphaneler-ve-kurulum.md): standart kütüphane öncelikli; ortak açılış `infrastructure/bootstrap` paketinde, AI anahtarı yalnızca `worker`'da, webhook'ta bilinmeyen alan reddedilmez.
 
 ## Not yet specified
 
