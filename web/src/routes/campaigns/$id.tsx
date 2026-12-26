@@ -6,9 +6,12 @@ import type { Campaign } from '@/api/schema'
 import { Preparation } from '@/components/campaign/preparation'
 import { Stopped } from '@/components/campaign/stopped'
 import { ConnectionNotice } from '@/components/connection-notice'
+import { Tracking } from '@/components/tracking/tracking'
 import { PageMessage } from '@/components/page-message'
 import { buttonVariants } from '@/components/ui/button'
+import { trackingTitle } from '@/lib/delivery'
 import { campaignStatusNames } from '@/lib/status-names'
+import { ServerClock } from '@/live/server-clock'
 import { type CampaignDraft, useCampaignLive } from '@/live/use-campaign-live'
 
 export const Route = createFileRoute('/campaigns/$id')({
@@ -45,18 +48,23 @@ function CampaignPage() {
 
   if (live.status === 'gone') return <CampaignNotFound />
   if (!campaign) return null
+  const launched = isLaunched(campaign)
   return (
-    <>
-      <title>{campaignStatusNames[campaign.status]}</title>
+    <ServerClock value={Date.parse(campaign.server_time) - dataUpdatedAt}>
+      <title>{launched ? trackingTitle(campaign) : campaignStatusNames[campaign.status]}</title>
       <ConnectionNotice
         lost={live.status === 'lost'}
         contractBroken={live.contractBroken}
         updatedAt={dataUpdatedAt}
+        sending={launched && campaign.status !== 'completed'}
       />
       <Screen campaign={campaign} draft={live.draft} />
-    </>
+    </ServerClock>
   )
 }
+
+const isLaunched = ({ status }: Campaign) =>
+  status === 'queued' || status === 'sending' || status === 'completed'
 
 function Screen({ campaign, draft }: { campaign: Campaign; draft: CampaignDraft | null }) {
   switch (campaign.status) {
@@ -66,9 +74,9 @@ function Screen({ campaign, draft }: { campaign: Campaign; draft: CampaignDraft 
     case 'rejected':
     case 'failed':
       return <Stopped campaign={campaign} />
-    default:
-      return (
-        <PageMessage title={campaignStatusNames[campaign.status]} description={campaign.prompt} />
-      )
+    case 'queued':
+    case 'sending':
+    case 'completed':
+      return <Tracking campaign={campaign} />
   }
 }

@@ -407,9 +407,16 @@ D21'deki tabloya ek olarak:
 - `delivery` başlatmadan önce, `content` metin yokken `null`'dır. `failure`, `wait` ve `pause` yalnızca geçerliyken doludur. `pause.by`: `system` veya `user`.
 - Email'in `content` alanları: `subject`, `heading`, `paragraphs`, `button_text`, `button_url`, `opt_out_text`, `issues`. `issues[].severity`: `error` başlatmayı engeller, `warning` engellemez.
 - `issues[].code`: `too_long`, `empty`, `unknown_variable`, `link_not_allowed` hatadır; `discount_changed` uyarıdır. `blocked[].reason`: `landline`, `invalid_format`, `unknown_number`, `mailbox_not_found`. Ekran bilmediği kodda genel bir açıklama gösterir.
-- Yedi sayıyı backend hazır verir; ekran gönderim durumlarını toplamaz. Neden kodlarının Türkçesi ekrandadır.
+- `delivery.reasons[].reason`, duruma göre:
+  - `skipped`: `consent_revoked`, `rule_mismatch`, `address_blocked`, `cancelled`, `pause_expired`
+  - `failed`: `landline`, `invalid_format`, `unknown_number`, `mailbox_not_found`, `mailbox_full`, `unreachable`, `content_rejected`, `recipient_rejected`, `unknown_outcome`, `expired`
+  - `unconfirmed`: `no_result`
+- `pause.reason`: sistem durdurduysa `content_rejected` veya `request_rejected`, pazarlamacı durdurduysa `user`. `affected`, kanalı durduran turda reddedilen kişi sayısıdır; pazarlamacı durdurduysa 0'dır.
+- Yedi sayıyı backend hazır verir, toplamları her yanıtta `target` değerine eşittir; ekran gönderim durumlarını toplamaz. Neden kodlarının Türkçesi ekrandadır, bilinmeyen kodlar "Diğer nedenler" altında toplanır.
+- `pause` gövdesi `{}`, `resume` ve `finish` gövdesi `{"paused_at": "…"}`'dir. Değer mikrosaniyesiyle, değişmeden gidip gelir.
+- Kampanyayı değiştiren her istek, commit'ten sonraki tam durumu döner.
 - `unsupported`, desteklenmeyen koşulların Türkçe metinlerinin listesidir.
-- `server_time`, geri sayımı bilgisayarın yanlış saatinden korur. Tek başına değişmesi `state` olayı yollatmaz.
+- `server_time`, durumun veritabanından okunduğu andır (DB saati). Geri sayımı bilgisayarın yanlış saatinden korur; ekran, gösterdiğinden eski `server_time` taşıyan durumu atar. Tek başına değişmesi `state` olayı yollatmaz.
 
 ### `GET /api/campaigns` ve `GET /api/meta`
 

@@ -37,6 +37,19 @@ export const setChannels = ({ id, version }: Campaign, channels: ChannelName[]) 
 export const setIncludeBlocked = ({ id, version }: Campaign, include_blocked: boolean) =>
   patch(Campaign, `${campaignPath(id)}/audience`, { version, include_blocked })
 
+const channelPath = (id: string, channel: ChannelName) => `${campaignPath(id)}/channels/${channel}`
+
+export const pauseChannel = (id: string, channel: ChannelName) =>
+  post(Campaign, `${channelPath(id, channel)}/pause`, {})
+
+/** `paused_at` goes back exactly as it came: a late request must not touch a newer pause (spec §6). */
+export const decidePause = (
+  id: string,
+  channel: ChannelName,
+  decision: 'resume' | 'finish',
+  paused_at: string,
+) => post(Campaign, `${channelPath(id, channel)}/${decision}`, { paused_at })
+
 /** The launch request got no answer. `status` is what the server says now, null if it is silent. */
 export class LaunchUnconfirmed extends Error {
   readonly status: Campaign['status'] | null

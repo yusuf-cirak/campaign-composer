@@ -15,6 +15,7 @@ Ticket yok. Backend klasör ve katman yapısı seçilmiş olmalıdır (D38).
 ## Dikkat
 
 - Katmanlar yalnızca iskelet olarak kurulur; iş kuralı içermez.
+- Ekranın backend'den beklediği bütün işler, ticket numaralarıyla: [backend-notes.md](../design/backend-notes.md).
 - `web/` hazırdır. `make test`, `web/Dockerfile` içindeki `test` hedefini de çalıştırır.
 
 ## Kabul kriterleri

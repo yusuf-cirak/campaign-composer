@@ -11,6 +11,7 @@ import {
   sms,
   smsContent,
 } from './fixtures'
+import { pausedByUser, send } from './sending'
 import { type Step, state, writeEmail, writeSms } from './steps'
 
 export type ActionName = 'create' | 'acknowledge-unsupported' | 'retry'
@@ -75,32 +76,8 @@ const unsupported = {
   audience: { ...audience, unsupported: ['Hava durumu yağmurlu olan şehirler'] },
 }
 
-/** Both channels advance once a second until nobody is left. */
-function progress(): Step[] {
-  return Array.from({ length: 41 }, (_, i) => {
-    const part = (target: number) => {
-      const done = Math.round((target * i) / 40)
-      const awaiting = i === 40 ? 0 : Math.min(done, Math.round(target * 0.04))
-      const failed = Math.round((done - awaiting) * 0.01)
-      return delivery(
-        target,
-        { delivered: done - awaiting - failed, awaiting, failed },
-        {
-          status: i === 40 ? 'completed' : 'sending',
-          reasons: failed ? [{ status: 'failed', reason: 'address_invalid', count: failed }] : [],
-        },
-      )
-    }
-    return state(
-      i === 40
-        ? campaign('completed', {
-            channels: [sms({ delivery: part(3_000) }), email({ delivery: part(5_000) })],
-          })
-        : sending(part(3_000), part(5_000)),
-      1_000,
-    )
-  })
-}
+/** Shows this state, then lets the sending go on from it. */
+const goesOn = (campaign: Campaign): Step[] => [state(campaign), ...send(campaign, Date.now())]
 
 const partial = { delivered: 612, awaiting: 88, retry: 9 }
 
@@ -296,43 +273,61 @@ export const scenarios = {
     group: 'Takip',
     steps: () => [state(campaign('queued'))],
   },
-  suruyor: { label: 'Gönderim sürüyor', group: 'Takip', steps: progress },
+  suruyor: {
+    label: 'Gönderim sürüyor',
+    group: 'Takip',
+    steps: () =>
+      goesOn(
+        sending(
+          delivery(
+            3_000,
+            { delivered: 1_240, awaiting: 186, retry: 34, skipped: 22, failed: 41 },
+            {
+              reasons: [
+                { status: 'skipped', reason: 'consent_revoked', count: 15 },
+                { status: 'skipped', reason: 'rule_mismatch', count: 7 },
+                { status: 'failed', reason: 'landline', count: 19 },
+                { status: 'failed', reason: 'unreachable', count: 12 },
+                { status: 'failed', reason: 'invalid_format', count: 10 },
+              ],
+            },
+          ),
+        ),
+      ),
+  },
   '429': {
     label: '429: limit doldu',
     group: 'Takip',
-    steps: () => [
-      state(
+    steps: () =>
+      goesOn(
         sending(
           delivery(3_000, partial, { wait: { reason: 'rate_limited', until: fromNow(45_000) } }),
         ),
       ),
-    ],
   },
   '503': {
     label: '503: servis yanıt vermiyor',
     group: 'Takip',
-    steps: () => [
-      state(
+    steps: () =>
+      goesOn(
         sending(
           delivery(3_000, partial, { wait: { reason: 'unavailable', until: fromNow(30_000) } }),
         ),
       ),
-    ],
   },
   '401': {
     label: '401: anahtar reddedildi',
     group: 'Takip',
-    steps: () => [
-      state(
+    steps: () =>
+      goesOn(
         sending(delivery(3_000, partial, { wait: { reason: 'auth', until: fromNow(MINUTE) } })),
       ),
-    ],
   },
   'sistem-durdurdu': {
     label: 'Sistem durdurdu',
     group: 'Takip',
-    steps: () => [
-      state(
+    steps: () =>
+      goesOn(
         sending(
           delivery(
             3_000,
@@ -341,7 +336,7 @@ export const scenarios = {
               status: 'paused',
               reasons: [
                 { status: 'failed', reason: 'content_rejected', count: 200 },
-                { status: 'failed', reason: 'address_invalid', count: 14 },
+                { status: 'failed', reason: 'landline', count: 14 },
               ],
               pause: {
                 by: 'system',
@@ -354,13 +349,12 @@ export const scenarios = {
           ),
         ),
       ),
-    ],
   },
   'kullanici-durdurdu': {
     label: 'Pazarlamacı durdurdu',
     group: 'Takip',
-    steps: () => [
-      state(
+    steps: () =>
+      goesOn(
         sending(
           delivery(3_000, partial, {
             status: 'paused',
@@ -374,21 +368,76 @@ export const scenarios = {
           }),
         ),
       ),
+  },
+  'eski-durdurma': {
+    label: 'Eski durdurma: başka sekme sürdürdü',
+    group: 'Takip',
+    otherTab: {
+      channels: [
+        sms({ delivery: delivery(3_000, partial) }),
+        email({ delivery: delivery(5_000, { delivered: 1_850, awaiting: 240 }) }),
+      ],
+    },
+    steps: () => [
+      state(
+        sending(delivery(3_000, partial, { status: 'paused', pause: pausedByUser(Date.now() - HOUR) })),
+      ),
+    ],
+  },
+  'butun-nedenler': {
+    label: 'Bütün nedenler, iki kanal durdu',
+    group: 'Takip',
+    steps: () => [
+      state(
+        sending(
+          delivery(
+            1_250_000,
+            { delivered: 1_000_001, awaiting: 1, retry: 1, skipped: 48_006, failed: 91_237, unconfirmed: 1_040 },
+            {
+              status: 'paused',
+              pause: {
+                ...pausedByUser(Date.now() - 23.99 * HOUR),
+                by: 'system',
+                reason: 'request_rejected',
+              },
+              reasons: [
+                { status: 'skipped', reason: 'consent_revoked', count: 33_000 },
+                { status: 'skipped', reason: 'rule_mismatch', count: 15_000 },
+                { status: 'skipped', reason: 'address_blocked', count: 6 },
+                { status: 'failed', reason: 'unreachable', count: 41_000 },
+                { status: 'failed', reason: 'unknown_outcome', count: 29_000 },
+                { status: 'failed', reason: 'expired', count: 21_000 },
+                { status: 'failed', reason: 'recipient_rejected', count: 230 },
+                { status: 'failed', reason: '63_new_provider_code', count: 7 },
+                { status: 'unconfirmed', reason: 'no_result', count: 1_040 },
+              ],
+            },
+          ),
+          delivery(
+            1,
+            { failed: 1 },
+            {
+              status: 'paused',
+              pause: { ...pausedByUser(Date.now() - 25 * HOUR), by: 'system', reason: 'content_rejected', affected: 1 },
+              reasons: [{ status: 'failed', reason: 'content_rejected', count: 1 }],
+            },
+          ),
+        ),
+      ),
     ],
   },
   'sonuc-bekleyen': {
     label: 'Bitti, sonuç bekleniyor',
     group: 'Takip',
-    steps: () => [
-      state(
+    steps: () =>
+      goesOn(
         campaign('completed', {
           channels: [
-            sms({ delivery: delivery(3_000, { delivered: 2_880, awaiting: 120 }, { status: 'completed' }) }),
+            sms({ delivery: delivery(3_000, { delivered: 2_970, unconfirmed: 30 }, { status: 'completed', reasons: [{ status: 'unconfirmed', reason: 'no_result', count: 30 }] }) }),
             email({ delivery: delivery(5_000, { delivered: 4_700, awaiting: 300 }, { status: 'completed' }) }),
           ],
         }),
       ),
-    ],
   },
   dogrulanamayan: {
     label: 'Doğrulanamayanlar',
@@ -416,14 +465,13 @@ export const scenarios = {
   'tek-kanal': {
     label: 'Tek kanal',
     group: 'Takip',
-    steps: () => [
-      state(
+    steps: () =>
+      goesOn(
         campaign('sending', {
           audience: { ...audience, unique_recipients: 3_000 },
           channels: [sms({ delivery: delivery(3_000, partial) }), email({ enabled: false })],
         }),
       ),
-    ],
   },
   'alici-hatasi': {
     label: 'Alıcılar hazırlanamadı',

@@ -35,11 +35,13 @@ Bu dosya her ekranın backend'den istediği veriyi ve spec'teki eksikleri tutar.
 | Veri | Neden |
 |---|---|
 | Kampanya durumu, `failed` ise nedeni | Alıcı hazırlama hatası |
-| Kanal durumu, `paused_at`, durdurma nedeni, karar süresinin bitişi | Durdur, Devam et ve Bitir |
+| Kanal durumu, `paused_at`, durduran, durdurma nedeni, etkilenen kişi, karar süresinin bitişi | Karar kutusu; Durdur, Devam et ve Bitir |
+| Bekleme nedeni ve bitişi | 429, 503 ve reddedilen anahtar için geri sayım |
+| `server_time` | Geri sayımlar ve geç gelen eski durumu atmak |
 | Farklı kişi sayısı, hazırlama anında sabitlenmiş | Takip başlığındaki hedef |
 | Spec §7'deki sayılar ve nedenler | Takip görünümü ve Bitir penceresindeki kalan kişi sayısı |
 | Başlatılan kural ve metinler | Salt okunur bölüm |
 
 ## Spec'te açık kalanlar
 
-Yok. Yanıtın alanları ve 409 kodları spec §8'dedir.
+Yok. Yanıtın alanları, neden kodları ve 409 kodları spec §8'dedir. Backend'de yapılacaklar: [backend-notes.md](backend-notes.md).

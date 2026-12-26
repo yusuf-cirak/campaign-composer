@@ -2,7 +2,7 @@ import { http, HttpResponse } from 'msw'
 import { sse } from 'msw/sse'
 import * as z from 'zod'
 import { campaignList, meta } from './fixtures'
-import { Change, isExample, respond } from './respond'
+import { applies, Change, isExample, respond } from './respond'
 import { type ActionName, prepare, type Scenario } from './scenarios'
 import type { Step } from './steps'
 
@@ -130,7 +130,7 @@ export function playScenario(
     if (action.name === 'change') {
       if (current && action.change) {
         draft = []
-        play(respond(current, action.change), action.at)
+        play(respond(current, action.change, action.at), action.at)
       }
       return
     }
@@ -157,7 +157,7 @@ export function playScenario(
   function refusal(version?: number) {
     if (refusing) return badGateway()
     if (scenario.otherTab && !otherTabWrote) act({ name: 'other-tab' })
-    if (current?.status !== 'ready' && version !== undefined) return refuse(409, 'already_launched')
+    if (version !== undefined && current?.status !== 'ready') return refuse(409, 'already_launched')
     if (generating()) return refuse(409, 'generation_in_progress')
     if (version !== undefined && version !== current?.version) return refuse(409, 'stale_version')
     return null
@@ -186,18 +186,32 @@ export function playScenario(
       return answer()
     }
 
+  /** Pause, resume and finish depend on the channel's state, not on the version. */
+  const control =
+    (name: 'pause' | 'resume' | 'finish') =>
+    async ({ request, params }: { request: Request; params: Record<string, unknown> }) => {
+      const body = z.looseObject({}).parse(await request.json())
+      const parsed = Change.parse({ ...body, name, channel: params.channel })
+      const refused = refusal()
+      if (refused) return refused
+      if (!current || !applies(current, parsed)) return refuse(409, 'channel_state_changed')
+      act({ name: 'change', change: parsed })
+      return answer()
+    }
+
   const handlers = [
     http.get('/api/meta', () => HttpResponse.json(meta)),
     http.get('/api/campaigns', () => {
       if (refusing) return badGateway()
       const list = scenario.list?.() ?? campaignList(5)
       if (created && current) {
-        const channels = [
-          { channel: 'sms' as const, target: null },
-          { channel: 'email' as const, target: null },
-        ]
+        const channels = current.channels
+          .filter((c) => c.enabled)
+          .map(({ channel, delivery }) => ({ channel, target: delivery?.target ?? null }))
+        const deadlines = current.channels.flatMap((c) => c.delivery?.pause?.decide_by ?? [])
+        const decide_by = deadlines.sort()[0] ?? null
         const { id, prompt, at } = created
-        list.push({ id, prompt, status: current.status, created_at: at, channels, decide_by: null })
+        list.push({ id, prompt, status: current.status, created_at: at, channels, decide_by })
         // The real server's order: waiting for a decision first, then newest.
         list.sort(
           (a, b) =>
@@ -256,6 +270,9 @@ export function playScenario(
     ),
     http.post('/api/campaigns/:id/content/generate', change(() => ({ name: 'generate' }))),
     http.post('/api/campaigns/:id/launch', change(() => ({ name: 'launch' }))),
+    http.post('/api/campaigns/:id/channels/:channel/pause', control('pause')),
+    http.post('/api/campaigns/:id/channels/:channel/resume', control('resume')),
+    http.post('/api/campaigns/:id/channels/:channel/finish', control('finish')),
   ]
 
   return {

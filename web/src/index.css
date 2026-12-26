@@ -82,3 +82,39 @@
     @apply bg-background text-foreground tabular-nums;
   }
 }
+
+/* One fill per delivery status. The patterns, not the colours, tell them apart (D49). */
+@layer components {
+  [data-status-fill] {
+    background: var(--status-fill);
+    forced-color-adjust: none;
+  }
+  [data-status-fill="delivered"] {
+    --status-fill: var(--delivered);
+  }
+  [data-status-fill="awaiting"] {
+    --status-fill: repeating-linear-gradient(135deg, var(--delivered) 0 3px, var(--background) 3px 8px);
+  }
+  [data-status-fill="pending"] {
+    --status-fill: var(--disabled);
+  }
+  [data-status-fill="retry"] {
+    --status-fill: repeating-linear-gradient(0deg, var(--muted-foreground) 0 2px, var(--background) 2px 6px);
+  }
+  [data-status-fill="skipped"] {
+    --status-fill: var(--background);
+  }
+  [data-status-fill="failed"] {
+    --status-fill: repeating-linear-gradient(90deg, var(--failed) 0 4px, var(--background) 4px 6px);
+  }
+  [data-status-fill="unconfirmed"] {
+    --status-fill: radial-gradient(var(--unconfirmed) 34%, var(--background) 38%) 0 0 / 7px 7px;
+  }
+}
+
+/* Nothing that is scrolled to or focused ends up under the sticky channel row. */
+@media (width < 64rem) {
+  html:has([data-channel-nav]) {
+    scroll-padding-top: 5.5rem;
+  }
+}

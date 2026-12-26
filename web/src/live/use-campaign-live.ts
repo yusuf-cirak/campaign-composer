@@ -28,6 +28,7 @@ export function isFinal(campaign: Campaign): boolean {
 /**
  * Returns a writer that keeps the newest streamed state in the cache. A request already on its
  * way is cancelled first: its older answer, or its rollback, would otherwise replace the new state.
+ * A state read before the one on screen is dropped: it would undo what the marketer just did.
  */
 function cacheWriter(client: QueryClient, id: string) {
   const { queryKey } = campaignQuery(id)
@@ -38,6 +39,8 @@ function cacheWriter(client: QueryClient, id: string) {
       await client.cancelQueries({ queryKey, exact: true })
       if (latest !== campaign) return
     }
+    const shown = client.getQueryData<Campaign>(queryKey)
+    if (shown && Date.parse(shown.server_time) > Date.parse(campaign.server_time)) return
     client.setQueryData(queryKey, campaign)
   }
 }

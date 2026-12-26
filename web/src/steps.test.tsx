@@ -255,7 +255,7 @@ test('a double click on send launches once', async () => {
   const send = button('Gönder').element() as HTMLElement
   send.click()
   send.click()
-  await expect.element(screen.getByText('Alıcılar hazırlanıyor')).toBeVisible()
+  await expect.element(screen.getByRole('heading', { name: 'Alıcılar hazırlanıyor' })).toBeVisible()
   expect(changes).toEqual(['POST /launch'])
 })
 
@@ -269,7 +269,7 @@ test('launching an outdated campaign asks again', async () => {
   expect(changes).toEqual(['POST /launch'])
   await button('Gönderimi başlat').click()
   await button('Gönder').click()
-  await expect.element(screen.getByText('Alıcılar hazırlanıyor')).toBeVisible()
+  await expect.element(screen.getByRole('heading', { name: 'Alıcılar hazırlanıyor' })).toBeVisible()
 })
 
 test('a change while the dialog is open closes it', async () => {
@@ -285,7 +285,7 @@ test('a lost launch answer shows what really happened, without a second launch',
   const { screen, button } = await open('baslatma-yaniti-kayboldu', 3)
   await button('Gönderimi başlat').click()
   await button('Gönder').click()
-  await expect.element(screen.getByText('Alıcılar hazırlanıyor')).toBeVisible()
+  await expect.element(screen.getByRole('heading', { name: 'Alıcılar hazırlanıyor' })).toBeVisible()
   expect(changes).toEqual(['POST /launch'])
 })
 
