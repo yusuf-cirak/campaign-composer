@@ -30,9 +30,7 @@ Onaylanmış ekranlar, kütüphaneler ve yaklaşım; `web/` altında sahte API y
 
 ## Not yet specified
 
-- **Kalıcı prototip:** Taslaklar ve kütüphaneler seçildi; bir veya birkaç ticket'a bölünecek. Sahte senaryoların listesi ve nasıl seçileceği de o zaman belli olur.
-- **Ana sayfa:** Yerleşimi hazırlık taslağında seçildi. Uzun geçmiş listesi ve boş hali kalıcı prototipte netleşir.
-- **Son kontrol:** `web-design-guidelines` ve `break-ui` bulguları ile `frontend.md` ve `spec.md` arasındaki uyum.
+Yok. Kalıcı prototip 09-13 numaralı ticket'lara bölündü: [iskelet ve sahte API](issues/09-iskelet-ve-sahte-api.md), [ana sayfa ve canlı yazım](issues/10-ana-sayfa-ve-canli-yazim.md), [hazırlık adımları](issues/11-hazirlik-adimlari.md), [takip ekranı](issues/12-takip-ekrani.md), [son kontrol](issues/13-son-kontrol.md).
 
 ## Out of scope
 
