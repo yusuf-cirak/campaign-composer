@@ -2,11 +2,11 @@ package domain
 
 import (
 	"fmt"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -138,27 +138,59 @@ func hasUnknownVariable(value string, allowsVariables bool) bool {
 	return strings.Contains(value, "{{") || strings.Contains(value, "}}") || strings.Contains(value, "{%")
 }
 
-// A host needs a last label made only of letters, so "15.000" and "1.299TL" are not links.
-var hostPattern = regexp.MustCompile(`[\p{L}\d-]+(?:\.[\p{L}\d-]+)*\.\p{L}{2,}(?:[^\p{L}\d]|$)`)
+// Phones and mail programs turn more than well-formed URLs into links, so every address anywhere in the
+// text counts, not one per word. A host needs a last label that starts with a letter: "15.000" and
+// "1.299TL" are not links.
+var (
+	hostPattern = regexp.MustCompile(`[\p{L}\p{M}\d_-]+(?:\.[\p{L}\p{M}\d_-]+)*\.\p{L}[\p{L}\p{M}\d-]+`)
+	ipPattern   = regexp.MustCompile(`\d{1,3}(?:\.\d{1,3}){3}`)
+	portPattern = regexp.MustCompile(`:\d*$`)
+)
 
 func hasForbiddenLink(value string, allowed []string) bool {
-	return slices.ContainsFunc(strings.Fields(value), func(token string) bool {
-		if !strings.Contains(token, "://") && !hostPattern.MatchString(token) {
-			return false
-		}
-		token = strings.Trim(token, `.,;:!?()[]"'`)
-		if !strings.Contains(token, "://") {
-			token = "https://" + token
-		}
-		link, err := url.Parse(token)
-		if err != nil || link.User != nil || (link.Scheme != "https" && link.Scheme != "http") {
-			return true
-		}
-		host := strings.ToLower(link.Hostname())
+	value = foldLookalikes(value)
+	isForbidden := func(host string) bool {
+		host = strings.ToLower(host)
 		return !slices.ContainsFunc(allowed, func(domain string) bool {
 			return host == domain || strings.HasSuffix(host, "."+domain)
 		})
-	})
+	}
+	if ipPattern.MatchString(value) || slices.ContainsFunc(hostPattern.FindAllString(value, -1), isForbidden) {
+		return true
+	}
+	// Addresses such as http://2130706433 or http://evil%2ecom have no visible host name.
+	parts := strings.Split(value, "//")
+	for i, rest := range parts[1:] {
+		before := strings.ToLower(parts[i])
+		if !strings.HasSuffix(before, "https:") && !strings.HasSuffix(before, "http:") {
+			return true
+		}
+		if end := strings.IndexFunc(rest, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune("/?#", r) }); end >= 0 {
+			rest = rest[:end]
+		}
+		if isForbidden(portPattern.ReplaceAllString(strings.TrimRight(rest, `.,;:!?()[]"'`), "")) {
+			return true
+		}
+	}
+	return false
+}
+
+// foldLookalikes undoes what browsers undo before they open an address: full-width letters, other
+// dots and invisible characters.
+func foldLookalikes(value string) string {
+	const fullWidthFirst, fullWidthLast, distance = '\uFF01', '\uFF5E', 0xFEE0
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\u3002' || r == '\uFF61' || r == '\u2024':
+			return '.'
+		case r >= fullWidthFirst && r <= fullWidthLast:
+			return r - distance
+		case unicode.Is(unicode.Cf, r) || r == '\u00AD':
+			return -1
+		default:
+			return r
+		}
+	}, value)
 }
 
 var discountPattern = regexp.MustCompile(`(?i)(?:%\s?|yüzde\s+)(\d{1,3})|(\d{1,3})\s?%`)
