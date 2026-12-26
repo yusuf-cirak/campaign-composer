@@ -1,0 +1,39 @@
+version: "2"
+linters:
+  enable:
+    - bodyclose
+    - errname
+    - errorlint
+    - exhaustive
+    - gocritic
+    - gosec
+    - misspell
+    - nilerr
+    - noctx
+    - revive
+    - rowserrcheck
+    - unconvert
+    - unparam
+    - usestdlibvars
+  settings:
+    exhaustive:
+      default-signifies-exhaustive: true
+    revive:
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: error-return
+        - name: error-strings
+        - name: indent-error-flow
+        - name: receiver-naming
+        - name: unused-parameter
+        - name: var-naming
+  exclusions:
+    rules:
+      - path: _test\.go|internal/test/
+        linters: [bodyclose, gosec, noctx, unparam]
+formatters:
+  enable: [gofmt, goimports]
+  settings:
+    goimports:
+      local-prefixes: [smart-campaign-composer]

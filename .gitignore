@@ -6,3 +6,4 @@ __screenshots__/
 .remember/
 .playwright-mcp/
 .tanstack/
+.cache/

@@ -1,0 +1,39 @@
+// Package worker runs background jobs by calling use cases.
+package worker
+
+import (
+	"context"
+	"time"
+
+	"github.com/riverqueue/river"
+
+	"smart-campaign-composer/internal/application/delivery"
+	jobs "smart-campaign-composer/internal/infrastructure/river"
+)
+
+// Options are the use cases the jobs call.
+type Options struct {
+	Cleanup *delivery.Cleanup
+}
+
+// New registers every job.
+func New(o Options) *river.Workers {
+	workers := river.NewWorkers()
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.CleanupArgs]) error {
+		return o.Cleanup.Run(ctx)
+	}))
+	return workers
+}
+
+// Periodic lists the jobs that start on a clock. River's leader inserts them once for all workers.
+func Periodic() []*river.PeriodicJob {
+	return []*river.PeriodicJob{
+		every(time.Hour, jobs.CleanupArgs{}),
+	}
+}
+
+func every(interval time.Duration, args river.JobArgs) *river.PeriodicJob {
+	return river.NewPeriodicJob(river.PeriodicInterval(interval),
+		func() (river.JobArgs, *river.InsertOpts) { return args, nil },
+		&river.PeriodicJobOpts{RunOnStart: true})
+}

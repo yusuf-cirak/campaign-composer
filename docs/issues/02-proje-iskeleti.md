@@ -20,26 +20,53 @@ Status: ready-for-agent
 
 ## Kabul kriterleri
 
-- [ ] Temiz kopyada tek komutla bütün servisler sağlıklı duruma gelir
-- [ ] `api` ve iki `worker` aynı anda açılınca migration bir kez çalışır
-- [ ] `/livez` DB kapalıyken 200, `/readyz` DB kapalıyken 503 döner
-- [ ] Postgres 18 kullanılır; River `river`, uygulama tabloları `public` şemasındadır; örnek bir iş, transaction geri alınınca çalışmaz, kaydedilince çalışır
-- [ ] Valkey `kill -9` sonrası açılınca 1 saniyeden eski veriyi korur
-- [ ] Valkey kapalıyken `/readyz` 200 döner ve servisler çalışmaya devam eder
-- [ ] Servisler Valkey kapalıyken de açılır, Valkey gelince yeniden başlatılmadan bağlanır
-- [ ] Hatalı değer veya bilinmeyen `SCC_*` adı açılışı durdurur, bütün hatalar birlikte yazılır; boş değer varsayılanı kullanır
-- [ ] `AI_API_KEY` yalnızca `worker` container'ında bulunur; `Secret` tipi zap, `fmt` ve JSON çıktısında görünmez
-- [ ] Bilinmeyen yol, fazla büyük gövde, beklenmeyen hata ve panic `{"code"}` gövdesiyle döner; iç hata metni yanıtta yoktur, 500 `trace_id` taşır
-- [ ] `http://localhost` ve `http://127.0.0.1` adreslerinden yollanan istek kabul edilir, başka `Origin` 403 alır
-- [ ] `obs.Start` ile açılan span'in ortak alanları alt span'lerde ve logda birer kez görünür; log `trace_id` ve `span_id` taşır (D61)
+- [x] Temiz kopyada tek komutla bütün servisler sağlıklı duruma gelir
+  - `docker compose up -d --build --wait`: 8 container `healthy`, volume'lar boşken (27 Aralık 2026)
+- [x] `api` ve iki `worker` aynı anda açılınca migration bir kez çalışır
+  - `TestMigrate_ConcurrentStartsRunItOnce`
+- [x] `/livez` DB kapalıyken 200, `/readyz` DB kapalıyken 503 döner
+  - `TestOpen_SurvivesValkeyAndReportsPostgres`
+- [x] Postgres 18 kullanılır; River `river`, uygulama tabloları `public` şemasındadır; örnek bir iş, transaction geri alınınca çalışmaz, kaydedilince çalışır
+  - `TestMigrate_ConcurrentStartsRunItOnce`, `TestJobs_FollowTheTransaction`
+- [x] Valkey `kill -9` sonrası açılınca 1 saniyeden eski veriyi korur
+  - `TestValkey_KeepsDataAfterKill`
+- [x] Valkey kapalıyken `/readyz` 200 döner ve servisler çalışmaya devam eder
+  - `TestOpen_SurvivesValkeyAndReportsPostgres`; compose'da Valkey durdurulunca `api` ve `worker` 200 döndü
+- [x] Servisler Valkey kapalıyken de açılır, Valkey gelince yeniden başlatılmadan bağlanır
+  - `TestOpen_SurvivesValkeyAndReportsPostgres`
+- [x] Hatalı değer veya bilinmeyen `SCC_*` adı açılışı durdurur, bütün hatalar birlikte yazılır; boş değer varsayılanı kullanır
+  - `config_test.go`: `ReportsEveryProblemAtOnce`, `EmptyValueKeepsDefault`, `RejectsWorkerSettings`
+- [x] `AI_API_KEY` yalnızca `worker` container'ında bulunur; `Secret` tipi zap, `fmt` ve JSON çıktısında görünmez
+  - `docker compose config` çıktısı; `config_test.go`: `Secret_NeverPrints`
+- [x] Bilinmeyen yol, fazla büyük gövde, beklenmeyen hata ve panic `{"code"}` gövdesiyle döner; iç hata metni yanıtta yoktur, 500 `trace_id` taşır
+  - `TestErrors_AlwaysHaveACodeAndNeverDetails`
+- [x] `http://localhost` ve `http://127.0.0.1` adreslerinden yollanan istek kabul edilir, başka `Origin` 403 alır
+  - `TestOrigin_OnlyOwnPagesMayWrite`
+- [x] `obs.Start` ile açılan span'in ortak alanları alt span'lerde ve logda birer kez görünür; log `trace_id` ve `span_id` taşır (D61)
+  - `telemetry_test.go`: `Start_FieldsReachChildSpansAndLogsOnce`
 - [ ] nginx `/events` yolunda tamponlama yapmaz ve 15 saniyelik `ping` arasında bağlantıyı kapatmaz; `/campaigns/:id` yenilenince sayfa açılır, 404 dönmez
-- [ ] İstemci IP'si span'lere yazılmaz
-- [ ] SIGTERM alan servis süresi içinde kapanır, süren River işi biter
-- [ ] `make lint` sabit sürümlü `golangci-lint` imajıyla Go 1.27 kodunda çalışır
-- [ ] `AI_API_KEY` yokken sayfada test modu, varken canlı mod rozeti görünür; key hiçbir yanıtta yer almaz
-- [ ] `make test` yalnızca Docker kurulu makinede çalışır; `-race` açıktır (D62)
-- [ ] `make test-e2e` ayrı bir compose projesinde `api`'ye ulaşır, sonra container, ağ ve volume bırakmaz; `make test` onu çalıştırmaz
-- [ ] Aynı anda koşan iki test birbirinin satırını görmez
-- [ ] `make test` sonrasında, testler yarıda kesilse bile, testin açtığı container, ağ ve volume kalmaz
-- [ ] `make test`, izin verilmeyen bir katman import'u eklenince başarısız olur (D38)
-- [ ] `.env` git'e girmez, `.env.example` bütün ayarları açıklar
+- [x] İstemci IP'si span'lere yazılmaz
+  - `TestErrors_AlwaysHaveACodeAndNeverDetails`
+- [x] SIGTERM alan servis süresi içinde kapanır, süren River işi biter
+  - `TestProcess_SIGTERMStopsCleanly`, `TestRun_FinishesTheRunningJobBeforeStopping`
+- [x] `make lint` sabit sürümlü `golangci-lint` imajıyla Go 1.27 kodunda çalışır
+  - `make lint`: `0 issues`, imaj `golangci-lint:v2.16.0`
+- [x] `AI_API_KEY` yokken sayfada test modu, varken canlı mod rozeti görünür; key hiçbir yanıtta yer almaz
+  - `TestMeta_TellsTheModeAndGivesAnIdentity`; key `api` container'ına hiç gitmez
+- [x] `make test` yalnızca Docker kurulu makinede çalışır; `-race` açıktır (D62)
+  - `make test`, `golang:1.27` container'ında `go test -race`
+- [x] `make test-e2e` ayrı bir compose projesinde `api`'ye ulaşır, sonra container, ağ ve volume bırakmaz; `make test` onu çalıştırmaz
+  - `make test-e2e` sonrasında e2e adlı container, ağ ve volume kalmadı; `make test` içinde `TestWeb_ReachesAPIAndServesPages` atlanır
+- [x] Aynı anda koşan iki test birbirinin satırını görmez
+  - `TestNewDB_TestsDoNotSeeEachOther`
+- [x] `make test` sonrasında, testler yarıda kesilse bile, testin açtığı container, ağ ve volume kalmaz
+  - Test container'ı `docker kill` ile öldürüldü, açtığı 6 container 13 saniyede silindi
+- [x] `make test`, izin verilmeyen bir katman import'u eklenince başarısız olur (D38)
+  - `TestArchitecture_ImportsFollowTheLayers`, `TestArchitecture_RuleCatchesForbiddenImports`
+- [x] `.env` git'e girmez, `.env.example` bütün ayarları açıklar
+  - `.gitignore`, `.env.example`
+
+## Comments
+
+- **nginx kriteri** SSE yolu 05'te yazılınca kanıtlanır, 02 o zaman kapanır.
+- **Go imajı:** Linter v2.8.0 Go 1.27'yi açamadı, v2.16.0 kullanılıyor.
