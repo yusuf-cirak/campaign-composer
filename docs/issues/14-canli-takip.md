@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §7; D17, D26, D43, D44, D49, D51
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §7; D17, D26, D43, D44, D49, D51, D52
 
 ## Ne yapılacak
 
@@ -22,6 +22,10 @@ Pazarlamacı başlattığı kampanyanın hedef, teslim edilen, sonuç bekleyen, 
 - [ ] 3.000 SMS ve 5.000 email'lik kampanyada sayılar yenileme yapmadan ilerler
 - [ ] Ekrandaki son sayılar DB ile aynıdır
 - [ ] Sekme yenilenince veya bağlantı kopunca güncel sayılar görünür
+- [ ] Yoldaki eski API yanıtı, canlı bağlantıdan gelen yeni sayıları ezmez
+- [ ] Bir sekmede durdurulan kanal, diğer görünür sekmede en geç 2 saniyede durmuş görünür
+- [ ] Üç başarısız bağlantı denemesinden sonra sayılar API'den güncellenir; susan bağlantı 35 saniyede yenilenir
+- [ ] Tarayıcıda 8 kampanya sekmesi açıkken (biri görünür) **Durdur** çalışır
 - [ ] Sayılar en geç 2 saniyede güncellenir
 - [ ] "Sonuç bekleniyor" ile "Teslim edildi" ayrı görünür
 - [ ] Hazırlama bitince durum sayılarının toplamı her an hedefe eşittir; `sending` ve `unknown` satırlar "Sonuç bekleniyor" sayısındadır

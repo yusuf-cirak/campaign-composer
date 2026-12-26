@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §5, §7; D6, D7, D10, D12, D26, D27, D30, D36, D48, D50
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §5, §7; D6, D7, D10, D12, D26, D27, D30, D36, D48, D50, D52
 
 ## Ne yapılacak
 
@@ -23,6 +23,9 @@ Kitle hazır olunca SMS ve email metni ekrana akarak yazılır. Email önizlemes
 - [ ] İlk üretimde kitle, SMS ve email aynı ekranda sırayla dolar; yazılan son karakter masaüstünde ve telefonda görünür kalır
 - [ ] Sekme üretim sırasında kapatılıp açılınca metin tamamlanmış görünür ve ikinci AI çağrısı yapılmaz
 - [ ] Bağlantı koparsa ekran son aldığı parçadan devam eder; metin eksik veya çift olmaz
+- [ ] Sayfa üretim sırasında yenilenince metnin başı da görünür
+- [ ] `worker` AI yazarken ölünce yarım metin silinir, "Yazım yarıda kaldı, baştan yazılıyor" yazar ve yeni metin akar; ekran o sırada kopuksa dönünce süren yazımı veya son hali gösterir
+- [ ] Yeniden bağlanırken 502 gelirse ekran denemeyi sürdürür; hiçbir deneme AI'ı çağırmaz
 - [ ] Yanıt Valkey'de tamamlanmış ama Postgres'e yazılmadan `worker` ölmüşse sonuç Valkey'den kurtarılır, AI çağrılmaz
 - [ ] Valkey üretim sırasında kapatılınca üretim tamamlanır ve sonuç ekranda görünür
 - [ ] SMS ret metniyle birlikte 160, konu 80 karakterde geçer; bir fazlasında başlatma kapanır

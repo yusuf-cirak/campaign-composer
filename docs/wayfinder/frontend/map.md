@@ -25,6 +25,7 @@ Onaylanmış ekranlar, kütüphaneler ve yaklaşım; `web/` altında sahte API y
 - [SSE istemcisi ve sahte akış araştırması](issues/04-sse-arastirmasi.md): `EventSource` yeterli, ama kalıcı kapanma, sayfa yenileme ve 6 bağlantı sınırı bizim çözmemizi ister; MSW sahte akışı destekler, `Last-Event-ID` denemesi yapamaz.
 - [Hazırlık görünümü](issues/05-hazirlik-taslaklari.md): istek ekranı, kitle ve metinlerin sırayla dolduğu canlı yazım, ardından Kitle, Mesajlar, Kontrol adımları; talimat alanı **Düzenleme iste** ile açılır (D50).
 - [Canlı takip görünümü](issues/06-takip-taslaklari.md): her kanalın kendi kartı vardır; durum, karar kutusu, çubuk ve yedi sayı aynı karttadır, telefonda kartlar alt alta durur ve üstte iki kanalın durumunu gösteren satır kalır (D51).
+- [Canlı veri yaklaşımı](issues/07-canli-veri.md): her bağlantı tam durumla açılır, durum Query cache'inde ve taslak ekranın kendi state'inde durur, kopunca ekran yeniden bağlanır, gizli sekme bağlantısını kapatır (D52).
 
 ## Not yet specified
 

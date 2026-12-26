@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §7, §8; D8, D37, D49
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §7, §8; D8, D37, D49, D52
 
 ## Ne yapılacak
 
@@ -24,5 +24,5 @@ Oluşturma, düzenleme ve takip ekranları tutarlı, erişilebilir ve dayanıkl�
 - [ ] Telefon genişliğinde yatay taşma olmaz
 - [ ] Yükleniyor, boş, hata, bağlantı koptu, durduruldu ve "tamamlandı ama sonuç bekleyen var" durumlarının hepsi tasarlanmıştır
 - [ ] Çok uzun istek, konu ve paragraf düzeni bozmaz
-- [ ] Akan metin ekran okuyucuyu her parçada kesmez
+- [ ] Akan metin ekran okuyucuyu her parçada kesmez; yalnızca D52'deki dönüm noktaları duyurulur
 - [ ] `web-design-guidelines` ve `break-ui` bulguları giderilir veya nedeni yazılır

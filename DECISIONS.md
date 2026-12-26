@@ -362,7 +362,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Neden:** Akış yalnızca sunucudan ekranadır. SSE, Fiber v3 içinde yerleşiktir ve tarayıcı kopunca kendisi yeniden bağlanır.
 
-**Bilinen sınır:** HTTP/2 yoksa tarayıcı, domain başına tüm sekmelerde toplam 6 bağlantı açar.
+**Bilinen sınır:** HTTP/2 yoksa tarayıcı, domain başına tüm sekmelerde toplam 6 bağlantı açar (D52).
 
 **Elenen seçenekler:** [ADR 0011](docs/adr/0011-canli-ekran-sse.md)
 
@@ -454,6 +454,23 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 **Neden:** Kanallar ayrı durur ve ayrı biter (D14, D44). Kararı verirken gereken neden ve sayılar aynı kartta olur. Kanal satırı olmasaydı telefonda SMS sürerken durdurulan email, kaydırılmadan görülmezdi.
 
 **Elenen seçenekler:** [ADR 0024](docs/adr/0024-takip-yerlesimi.md)
+
+### D52. Canlı veri tek bağlantıdan gelir, bağlantı her açılışta kendine yeter
+**Karar:**
+- **Açılış:** Her bağlantı önce kampanyanın tam durumunu, sonra AI yazıyorsa taslağı yollar. Ekran kaldığı yeri bildirirse yalnızca eksik parçalar, bildirmezse taslağın tamamı gelir. Önceden yazılmış metin harf harf oynatılmaz, hemen görünür.
+- **Değişiklikler:** Durum, metin, kanal veya sayı değişince tam durum yeniden gelir. Başka sekmenin veya sistemin yaptığı değişiklik de böyle görünür. Yazılmakta olan metin silinmez.
+- **Ekranda tek yer:** Kampanyanın durumu ve sayıları TanStack Query cache'indedir. Akan taslak yalnızca hazırlık ekranının kendi state'indedir ve kesin metin gelince silinir. Bağlantı açıkken cache'e bağlantı yazar; Query kendiliğinden yeniden çekmez, yoldaki eski istek yazmadan önce iptal edilir.
+- **Kopma:** Tarayıcı denemeyi bıraktıysa ekran 1, 2, 4, 8 ve en fazla 15 saniye arayla, rastgele sapmayla yeni bağlantı açar. 3 saniye sonra şerit çıkar. Üç başarısız denemeden sonra durum ayrıca 5 saniyede bir API'den alınır. API 404 dönerse deneme biter.
+- **Susan bağlantı:** Sunucu 15 saniyede bir sinyal yollar. 35 saniye hiçbir şey gelmezse bağlantı yenilenir.
+- **Sekmeler:** Gizli sekme 10 saniye sonra bağlantısını kapatır, görününce açar. Sonucu kesinleşmiş kampanyada bağlantı açık tutulmaz.
+- **AI yeniden çağrılırsa** yarım metin silinir ve "Yazım yarıda kaldı, baştan yazılıyor" yazar. Bunu ekranın bağlantısı değil, sunucunun olayı bildirir. Ekran o sırada kopuksa dönünce süren yazımı, bittiyse son hali alır.
+- **Ekran okuyucu:** Akan metin ve sayılar duyurulmaz. Yalnızca dönüm noktaları duyurulur: metnin yazılmaya başlaması ve hazır olması, kanalın durması, kampanyanın tamamlanması.
+
+**Neden:** Sayfa yenilenince tarayıcı kaldığı yeri bildirmez, yeniden bağlanırken gelen tek bir 502 denemeyi bitirir ve geç gelen API yanıtı yeni veriyi ezer ([ölçümler](docs/wayfinder/frontend/issues/04-sse-arastirmasi.md)). Yeniden bağlanmak AI'ı hiçbir zaman çağırmaz.
+
+**Bilinen sınır:** Aynı anda görünen altı pencere bütün istekleri bekletir. Süreler başlangıç değeridir, ölçülmedi.
+
+**Elenen seçenekler:** [ADR 0025](docs/adr/0025-canli-veri.md)
 
 ## Test
 

@@ -222,7 +222,7 @@ Ekran key'i niyet başına üretir. Bağlantı hatasında aynı key ile tekrar d
 
 Sonuç yalnızca `generation_id` ve `runs` hâlâ bu çalıştırmaya aitse yazılır; takılıp sonradan uyanan iş bir şey değiştirmez. AI'ın döndürdüğü hatalar River tekrarı başlatmaz, işin içinde ele alınır.
 
-**Ekran:** `api` stream'i okuyup SSE ile iletir. SSE olay kimliği, çalıştırma numarası ile Valkey kayıt ID'sidir; tarayıcı kopunca `Last-Event-ID` ile kaldığı yerden devam eder. AI yeniden çağrılırsa ekrana önceki taslağı temizleyen bir olay gider. `api` ayrıca üretimin durumunu saniyede bir Postgres'ten okur; bitişi ve son metni oradan alır.
+**Ekran:** `api` stream'i okuyup SSE ile iletir (§8, SSE olayları). `api` ayrıca üretimin durumunu saniyede bir Postgres'ten okur; bitişi ve son metni oradan alır.
 
 **Valkey kapalıysa** yazma ve okuma hataları loglanır, üretim sürer ve sonuç bitince Postgres'ten gösterilir.
 
@@ -326,7 +326,7 @@ D21'deki tabloya ek olarak:
 
 ## 7. Canlı takip
 
-- `api`, ekranı açık olan her kampanyanın sayılarını `campaign_stats` tablosundan saniyede bir okur ve değiştiyse SSE ile yollar.
+- `api`, ekranı açık olan her kampanyanın durumunu ve `campaign_stats` sayılarını saniyede bir okur ve değiştiyse SSE ile yollar.
 - Aynı kampanyayı izleyen bütün sekmeler tek okumayı paylaşır. İzleyen yoksa okuma yapılmaz.
 - Üstte kanal başına hedef ve farklı kişi sayısı durur: "3.000 SMS, 5.000 email, 6.200 farklı kişi". Farklı kişi sayısı sabittir, sonuçlarla değişmez.
 - SMS ve email ayrı izlenir. Her kanal için ekran: hedef, teslim edilen, sonuç bekleyen, tekrar denenecek, bekleyen, atlanan, başarısız ve doğrulanamayan sayıları; nedenler; kanalın bekleme nedeni ve bitiş anı.
@@ -365,6 +365,19 @@ D21'deki tabloya ek olarak:
 - Başkasının kampanyası 404 döner.
 - Cookie `HttpOnly` ve `SameSite=Strict`; değiştiren isteklerde `Origin` kontrol edilir.
 - `/livez`, `/readyz` ve `/metrics` web adresinden değil, servislerin kendi yerel portlarından açılır. Adresler README'de yazar.
+
+### SSE olayları
+
+| Olay | `id` | İçerik |
+|---|---|---|
+| `state` | Yok | `GET /api/campaigns/:id` ile aynı tam durum. Her bağlantının ilk olayıdır, sonra her değişiklikte gelir |
+| `draft` | Çalıştırma numarası ve Valkey kayıt ID'si | Alan adı ve metin parçası |
+| `draft_reset` | Yok | Ekrandaki taslağı siler; çalıştırma numarasını taşır. Numara 1'den büyükse ekran yazımın baştan başladığını yazar |
+| `ping` | Yok | 15 saniyede bir. Yorum satırı değil olaydır, çünkü JavaScript yorum satırını göremez |
+
+- `state` olayından sonra süren üretim varsa taslak gelir. `Last-Event-ID` süren çalıştırmaya aitse yalnızca sonraki parçalar gider. Başlık yoksa, eski çalıştırmaya aitse veya kayıt bulunamıyorsa önce `draft_reset`, sonra taslağın tamamı gider.
+- `state`, `ping` ve `draft_reset` olaylarının kimliği yoktur; devam noktasını bozmazlar.
+- Ekranın yeniden bağlanma, sekme ve cache kuralları D52'dedir.
 
 ## 9. Mock provider
 

@@ -52,7 +52,7 @@ Ana kurallar D48'de, API ve durum değişiklikleri `docs/spec.md` içindedir. Ek
 - Eski `version`, başka alan değişmiş: kayıt güncel `version` ile bir kez otomatik tekrarlanır.
 - Eski `version`, aynı metin değişmiş: iki metin görünür, **Benimkini kaydet** veya **Yenisini al** seçilir.
 - Başlatma: otomatik tekrarlanmaz. Pencere kapanır, güncel hal görünür, onay yeniden istenir.
-- Bir sekmedeki değişiklik diğerinde kendiliğinden görünür. Yolu canlı veri ticket'ında seçilir.
+- Bir sekmedeki değişiklik diğerinde kendiliğinden görünür. Yolu canlı bağlantıdır (D52).
 
 ### Onay pencereleri
 
