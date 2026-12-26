@@ -19,7 +19,7 @@ Kararlar [DECISIONS.md](../DECISIONS.md) dosyasında, elenen seçenekler [adr/](
 |---|---|
 | `web` | React arayüzü. nginx sunar ve `/api` isteklerini iletir. SSE için buffering kapalıdır |
 | `api` | HTTP API, SSE ve provider webhook'u. AI'ı kendisi çağırmaz. Tek kopya çalışır |
-| `worker` | River işleri (AI üretimi, alıcı hazırlama, gönderim zinciri, webhook olayları, kontrol işi, durum olayları, izin değiştirici, temizlik). Birden çok kopya çalışabilir |
+| `worker` | River işleri (AI üretimi, alıcı hazırlama, gönderim zinciri, webhook olayları, kontrol işi, izin değiştirici, temizlik). Birden çok kopya çalışabilir |
 | `mock-provider` | Sahte SMS ve email servisi |
 | `postgres` | Veri ve River işleri |
 | `valkey` | Süren AI üretiminin canlı metni ve provider'ın kabul kayıtları. AOF `everysec` açıktır, verisi volume'da durur, bellek dolunca kayıt silmez (`noeviction`) |
@@ -42,11 +42,11 @@ Kod düzeni [design/backend.md](design/backend.md) dosyasındadır (D38). Aşağ
 | `audience` | `customers`, `customer_behaviors`, `address_blocks` | Katalog, kural doğrulama, sayma, ID listesi, son kontrol, izin ve adres kapatma |
 | `composer` | `ai_calls`, `ai_budget` | Kural üretme, içerik üretme, içerik doğrulama |
 | `campaign` | `campaigns` | Kampanya durumu, düzenleme, başlatma |
-| `delivery` | `jobs`, `campaign_channels`, `campaign_stats`, `deliveries`, `channel_state`, `webhook_events` | Hazırlama, gönderim, webhook, kontrol işi, durdurma, sayaçlar |
+| `delivery` | `campaign_channels`, `campaign_stats`, `deliveries`, `channel_state`, `webhook_events` | Hazırlama, gönderim, webhook, kontrol işi, durdurma, sayaçlar |
 
-River tabloları ayrı `river` şemasındadır. Durum olayları (`campaign.launched`, `delivery.expanded`, `delivery.completed`, `delivery.failed`), durumu değiştiren transaction'da River işi olarak yazılır.
+River tabloları ayrı `river` şemasındadır.
 
-`campaign` durumu, `delivery` olaylarıyla koşullu olarak ilerler; tekrar gelen olay durumu geri almaz.
+Kampanyanın durumu, onu değiştiren transaction'da koşullu olarak yazılır; ayrı durum olayı yoktur (D54).
 
 ## 3. Veri modeli
 
@@ -54,9 +54,8 @@ River tabloları ayrı `river` şemasındadır. Durum olayları (`campaign.launc
 |---|---|
 | `customers` | `id`, `first_name`, `last_name`, `email`, `phone`, `city`, `birth_date`, `gender`, `registered_at`, `sms_consent`, `email_consent` |
 | `customer_behaviors` | `event_id`, `customer_id`, `behavior_type`, `behavior_key`, `value_text`, `value_numeric`, `occurred_at`. PK: `event_id + behavior_key`. Değer kolonlarından tam olarak biri doludur |
-| `campaigns` | `id`, `owner_id`, `prompt`, `status`, `version`, `generation_id`, `brief`, `rule`, `unsupported`, `unsupported_ack_at`, `include_blocked`, `channels`, `recipient_counts`, `rejection_reason`, `failure_code`, `sms_text`, `email_content`, `created_at`, `launched_at`, `finished_at` |
+| `campaigns` | `id`, `owner_id`, `prompt`, `status`, `version`, `generation_id`, `brief`, `rule`, `unsupported`, `unsupported_ack_at`, `include_blocked`, `channels`, `recipient_counts`, `rejection_reason`, `failure_stage` (`rule`, `expansion`), `failure_code`, `sms_text`, `email_content`, `unique_recipient_count`, `created_at`, `launched_at`, `expanded_at`, `finished_at` |
 | `address_blocks` | `id`, `customer_id`, `channel`, `address_hash`, `reason`, `provider_code`, `campaign_id`, `created_at`, `blocked_at`, `lifted_at`. Unique: `campaign_id + customer_id + channel` |
-| `jobs` | `campaign_id` (PK), kural, metin, kanallar ve `include_blocked` değerinin başlatma anındaki kopyası, `unique_recipient_count`, `launched_at`, `expanded_at`, `finished_at` |
 | `campaign_channels` | `campaign_id`, `channel`, `status`, `target_count`, `last_served_at`, `pause_reason`, `accepted_reason`, `paused_at`, `expires_at`, `finished_at` |
 | `campaign_stats` | `campaign_id`, `channel`, `status`, `reason`, `count`. PK: ilk dört kolon |
 | `deliveries` | `id`, `campaign_id`, `customer_id`, `channel`, `status`, `reason`, `attempts`, `ambiguous_attempts`, `next_attempt_at`, `batch_id`, `provider_sent_at`, `next_check_at`. Unique: `campaign_id + customer_id + channel` |
@@ -66,6 +65,7 @@ River tabloları ayrı `river` şemasındadır. Durum olayları (`campaign.launc
 | `ai_budget` | `day`, `reserved_usd`, `spent_usd` |
 
 - `campaigns.channels` seçili kanalları tutar; kapatılan kanalın metni silinmez. `email_content` konu, başlık, paragraflar ve buton yazısını ayrı alanlar olarak saklar (D30).
+- Birlikte dolan kolonlar `CHECK` ile korunur: durdurma alanları yalnızca `paused` kanalda, `failure_stage` ve `failure_code` yalnızca `failed` kampanyada doludur.
 - `campaigns.recipient_counts`, hazırlıkta gösterilen sayılardır: kanal başına kişi, nedene göre kapalı adres ve farklı kişi. Kural, kanal veya `include_blocked` değişince aynı transaction'da yeniden hesaplanır; canlı yayın kitle sorgusu çalıştırmaz. Başlatma sayıyı yeniden hesaplar, kesin hedefi alıcı hazırlama belirler.
 - Her davranış olayı, özelliklerine ek olarak `behavior_key = 'event'`, `value_numeric = 1` satırı yazar. Özelliksiz koşullar bu satırı sayar.
 - `customer_behaviors` index'leri: `(behavior_type, behavior_key, value_text, occurred_at, customer_id)` ve aynı sırayla `value_numeric`. İkisi de yalnızca dolu değerleri kapsar.
@@ -80,8 +80,8 @@ River tabloları ayrı `river` şemasındadır. Durum olayları (`campaign.launc
 - `generating` yalnızca ilk kural çağrısını kapsar. Kural geçerliyse kampanya `ready` olur; metinler o anda henüz olmayabilir ve içerik üretimi kilidi tutarak sürer.
 - `generating` → `failed`: ilk kural çağrısı başarısızdır. **Tekrar dene** kampanyayı yeniden `generating` yapar.
 - İçerik üretimi başarısız olursa kampanya `ready` kalır; hata yalnızca ilgili metin kartlarında görünür (D48).
-- `queued` → `failed`: alıcı hazırlama 5 denemede başarılamadı. Hiç mesaj gitmemiştir, neden ekranda gösterilir.
-- `ready` durumunda düzenleme yapılabilir; `queued` ve sonrası değiştirilemez.
+- `queued` → `failed`: alıcı hazırlama 5 denemede başarılamadı. Hiç mesaj gitmemiştir, neden ekranda gösterilir. Kesindir, **Tekrar dene** çalışmaz; pazarlamacı aynı istekle yeni kampanya açar.
+- `ready` durumunda düzenleme yapılabilir; `queued` ve sonrası değiştirilemez. Bütün hazırlık değişiklikleri `status = 'ready'` koşulunu taşıyan tek kayıt metodundan geçer.
 - Dakikada bir çalışan üretim kontrolü, `queued` veya `running` görünen ama yaşayan River işi kalmamış üretimi `failed` yapar ve kilidi açar. Kampanya hâlâ `generating` ise o da `failed` olur.
 
 ### Kampanya kanalı durumları
@@ -169,9 +169,9 @@ Kural ekranda Türkçe cümle olarak gösterilir. Cümleyi AI değil, backend ku
    - Metindeki indirim yüzdesi `brief` ile aynıdır.
    - İzinli domain'ler dışında link yoktur. Email butonunun adresi ayardan gelir.
 
-`{{first_name}}` değeri boşsa "Değerli Müşterimiz" yazılır. Mesajda işlenmemiş `{{...}}` kalırsa o mesaj gönderilmez, `failed` olur.
+`{{first_name}}` değeri boşsa "Değerli Müşterimiz" yazılır. Mesajda işlenmemiş `{{...}}` kalırsa o mesaj gönderilmez, `failed` olur (neden `unresolved_variable`).
 
-Elle düzenleme de 3. maddeden geçer. Elle değiştirilen indirim yüzdesi engel değil, uyarıdır.
+Elle düzenleme de 3. maddeden geçer. Kurala uymayan metin saklanır ve gösterilir, ama başlatılamaz. `brief`'ten farklı indirim yüzdesi, metni kim yazarsa yazsın engel değil, uyarıdır. Sorunlar saklanmaz, her okumada hesaplanır.
 
 ### Talimatla düzeltme
 
@@ -207,7 +207,7 @@ AI çağrısı başlatabilen istekler `Idempotency-Key` başlığında UUIDv7 ta
 1. **Key kontrolü `version`'dan önce yapılır.** Satır varsa ve aynı kimliğe aitse: üretim sürüyorsa 409 `generation_in_progress`, bittiyse kayıtlı sonuç döner. Satır başka kimliğe aitse 409 `invalid_key` döner, başka bilgi verilmez.
 2. **Kilit:** Tek transaction'da `UPDATE campaigns SET generation_id = key` yalnızca `status = 'ready'`, `version` uyuyor ve kilit boşsa çalışır; ardından `ai_calls` satırı ve `ai.generate` River işi yazılır. Yeni kampanya kilitli oluşur. Hiç satır değişmezse iş eklenmez, 409 döner.
 3. **Sonuç** yalnızca `generation_id` hâlâ bu üretime aitse yazılır, `version` artar ve kilit açılır. Başarısız üretim de kilidi açar.
-4. **Tekrar dene:** Tek transaction'da `failed` olan satır `queued` yapılır, `runs` sıfırlanır, kilit alınır ve yeni River işi yazılır. Sorun yanıtın kendisindeyse `raw_response` silinir. Satır değişmezse 409 döner.
+4. **Tekrar dene:** Tek transaction'da `failed` olan satır `queued` yapılır, `runs` sıfırlanır, kilit alınır ve yeni River işi yazılır. Sorun yanıtın kendisindeyse `raw_response` silinir. Yalnızca kampanya `ready` ise veya `failure_stage = 'rule'` ile `failed` ise çalışır. Satır değişmezse 409 döner.
 5. Elle düzenleme, kanal değiştirme ve başlatma, kilit doluyken 409 alır. Koşul, `campaigns` satırını değiştiren `UPDATE` içindedir.
 
 Ekran key'i niyet başına üretir. Bağlantı hatasında aynı key ile tekrar dener. Kullanıcı yeni bir talimat verirse, metni öncekiyle aynı olsa bile yeni key üretir.
@@ -232,16 +232,16 @@ Sonuç yalnızca `generation_id` ve `runs` hâlâ bu çalıştırmaya aitse yaz�
 
 ### Başlatma
 
-Önce kampanya okunur ve kontroller bellekte yapılır (optimistic concurrency). Sonra tek transaction: `UPDATE campaigns SET status = 'queued', version = version + 1 ... WHERE id, owner_id, status = 'ready', version uyuyor ve üretim kilidi boşsa`, ardından `campaign.launched` River işi. Hiç satır değişmezse iş eklenmez ve 409 döner. Başlatma öncesinde içerik geçerli, desteklenmeyen koşullar onaylı ve seçili her kanalın sayısı 0'dan büyük olmalıdır.
+Önce kampanya okunur ve kontroller bellekte yapılır (optimistic concurrency). Sonra tek transaction: `UPDATE campaigns SET status = 'queued', version = version + 1 ... WHERE id, owner_id, status = 'ready', version uyuyor ve üretim kilidi boşsa`, ardından alıcı hazırlama işi. Hiç satır değişmezse iş eklenmez ve 409 döner. Başlatma öncesinde içerik geçerli, desteklenmeyen koşullar onaylı ve seçili her kanalın sayısı 0'dan büyük olmalıdır.
 
 ### Hazırlama
 
 1. River işi bir worker'a verir. Aynı kampanya için ikinci bir iş açılmaz.
-2. Worker, işteki kural, metin, kanallar ve `include_blocked` değerini `jobs` tablosuna kopyalar.
+2. Worker kuralı ve kanalları `campaigns` satırından okur; satır artık değişmez.
 3. Her kanal için kurala uyan, izni olan ve adresi açık kişilerin ID'lerini 5.000'erlik sayfalarla alır, `ON CONFLICT DO NOTHING` ile `deliveries` tablosuna yazar.
-4. Son sayfadan sonra tek transaction'da `campaign_channels` satırı (`sending`, `expires_at` başlatmadan 24 saat sonra), `target_count`, `pending` sayacı, `jobs.unique_recipient_count` (yazılan `deliveries` satırlarındaki farklı müşteri sayısı), `expanded_at`, `delivery.expanded` işi ve kanalın gönderim işi yazılır. Gönderim ancak bundan sonra başlar.
+4. Son sayfadan sonra tek transaction'da `campaign_channels` satırı (`sending`, `expires_at` başlatmadan 24 saat sonra), `target_count`, `pending` sayacı, `campaigns.unique_recipient_count` (yazılan `deliveries` satırlarındaki farklı müşteri sayısı), `expanded_at`, kampanyanın `sending` durumu ve kanalın gönderim işi yazılır. Gönderim ancak bundan sonra başlar.
 5. `expanded_at` doluysa iş tekrar yapılmaz. Yarıda kalırsa baştan çalışması zararsızdır.
-6. İş zaman aşımı 5 dakika, deneme sayısı 5'tir; çöken iş en geç 6 dakikada yeniden başlar. Hakkı biten işin kampanyasını dakikada bir çalışan kontrol `failed` yapar; böylece son denemede çöken worker kampanyayı askıda bırakmaz.
+6. İş zaman aşımı 5 dakika, deneme sayısı 5'tir; çöken iş en geç 6 dakikada yeniden başlar. Hakkı biten işin kampanyasını dakikada bir çalışan kontrol `failed` (`failure_stage = 'expansion'`) yapar; böylece son denemede çöken worker kampanyayı askıda bırakmaz.
 
 ### Gönderim zinciri
 
@@ -285,7 +285,7 @@ Gönderim işinin zaman aşımı 30 saniye, kurtarma süresi 60 saniyedir. İş 
 | STOP | `skipped`, kanal izni kapanır |
 | `spamreport` | Durum değişmez, kanal izni kapanır |
 | İçerik reddi | `failed`, neden `content_rejected`; durdurma kontrolü yapılır |
-| Tanınmayan hata kodu | `failed`, kod saklanır ve metrikte sayılır |
+| Tanınmayan hata kodu | `failed`, neden `unrecognized_error`; kod loglanır ve metrikte sayılır |
 
 Kanal `completed` veya `finishing` ise ya da gönderim `unconfirmed` olmuşsa yeni tekrar açılmaz, satır `failed` olur.
 
@@ -322,7 +322,7 @@ D21'deki tabloya ek olarak:
 - **`finish`:** Kanal `finishing` olur. River işi kalan `pending` satırları 5.000'erlik parçalarla `skipped` yapar; neden pazarlamacı bitirdiyse `cancelled`, süre dolduysa `pause_expired` olur.
 - Yoldaki istek durdurulmaz, sonucu normal işlenir.
 
-**Tamamlanma:** `expanded_at` dolu, kanal `sending` veya `finishing` ve `pending`, `sending`, `unknown` satır yoksa kanal `completed` olur. SMS'te ayrıca `provider_sent` satır kalmamalıdır. Son kanal da bitince aynı transaction'da `delivery.completed` işi yazılır ve kampanya `completed` olur. Kontrolü, son satırı değiştiren iş yapar.
+**Tamamlanma:** `expanded_at` dolu, kanal `sending` veya `finishing` ve `pending`, `sending`, `unknown` satır yoksa kanal `completed` olur. SMS'te ayrıca `provider_sent` satır kalmamalıdır. Son kanal da bitince aynı transaction'da kampanya `completed` olur. Kontrolü, son satırı değiştiren iş yapar.
 
 `deliveries` satırları bitişten 7 gün sonra silinir, sayaçlar kalır.
 
@@ -408,7 +408,7 @@ D21'deki tabloya ek olarak:
 - `issues[].code`: `too_long`, `empty`, `unknown_variable`, `link_not_allowed` hatadır; `discount_changed` uyarıdır. `blocked[].reason`: `landline`, `invalid_format`, `unknown_number`, `mailbox_not_found`. Ekran bilmediği kodda genel bir açıklama gösterir.
 - `delivery.reasons[].reason`, duruma göre:
   - `skipped`: `consent_revoked`, `rule_mismatch`, `address_blocked`, `cancelled`, `pause_expired`
-  - `failed`: `landline`, `invalid_format`, `unknown_number`, `mailbox_not_found`, `mailbox_full`, `unreachable`, `content_rejected`, `recipient_rejected`, `unknown_outcome`, `expired`
+  - `failed`: `landline`, `invalid_format`, `unknown_number`, `mailbox_not_found`, `mailbox_full`, `unreachable`, `content_rejected`, `recipient_rejected`, `unrecognized_error`, `unresolved_variable`, `unknown_outcome`, `expired`
   - `unconfirmed`: `no_result`
 - `pause.reason`: sistem durdurduysa `content_rejected` veya `request_rejected`, pazarlamacı durdurduysa `user`. `affected`, kanalı durduran turda reddedilen kişi sayısıdır; pazarlamacı durdurduysa 0'dır.
 - Yedi sayıyı backend hazır verir, toplamları her yanıtta `target` değerine eşittir; ekran gönderim durumlarını toplamaz. Neden kodlarının Türkçesi ekrandadır, bilinmeyen kodlar "Diğer nedenler" altında toplanır.

@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Gönderim zinciri); D14, D15, D17, D19, D20, D42
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Gönderim zinciri); D14, D15, D17, D19, D20, D42, D54
 
 ## Ne yapılacak
 
@@ -34,3 +34,4 @@ Hazırlanan gönderimler mock provider'a gider ve provider hepsini kabul eder. H
 - [ ] İki büyük kampanya turları sırayla alır
 - [ ] Sayaçların toplamı her an gönderim satırı sayısına eşittir
 - [ ] İsmi boş müşteriye "Değerli Müşterimiz" yazılır; işlenmemiş değişken içeren mesaj gitmez
+- [ ] İşlenmemiş değişken içeren mesajın nedeni `unresolved_variable` olur

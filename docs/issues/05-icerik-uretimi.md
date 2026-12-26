@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §5, §7; D6, D7, D10, D12, D26, D27, D30, D36, D48, D50, D52
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §5, §7; D6, D7, D10, D12, D26, D27, D30, D36, D48, D50, D52, D54
 
 ## Ne yapılacak
 
@@ -31,6 +31,7 @@ Kitle hazır olunca SMS ve email metni ekrana akarak yazılır. Email önizlemes
 - [ ] SMS ret metniyle birlikte 160, konu 80 karakterde geçer; bir fazlasında başlatma kapanır
 - [ ] Sınır testleri Türkçe karakter ve emoji içerir
 - [ ] SMS veya konuda değişken, gövdede bilinmeyen değişken, yanlış indirim yüzdesi ve izinsiz link yakalanır
+- [ ] Kurala uymayan metin saklanır ve kartta nedeniyle görünür; istenenden farklı indirim yalnızca uyarıdır, başlatmayı kapatmaz
 - [ ] Ret metni AI çıktısından bağımsız olarak her iki kanala eklenir ve önizlemede görünür
 - [ ] Metne veya isme yazılan HTML çalışmaz, metin olarak görünür
 - [ ] Desteklenmeyen koşul onaylanmadan veya sayı 0 iken içerik çağrısı yapılmaz

@@ -57,6 +57,10 @@ Pazarlamacının var olan kitleyi veya metni değiştirmek için yazdığı meti
 **Kanal** (`channel`):
 Mesajın gittiği yol: SMS veya email.
 
+**Kampanya kanalı** (`campaign channel`):
+Başlatılmış bir kampanyanın tek kanaldaki gönderimi. Durdurulan, sürdürülen ve bitirilen budur.
+_Kullanma_: iş
+
 **Template** (`template`):
 Bir kampanyanın bir kanal için onaylanan metni.
 

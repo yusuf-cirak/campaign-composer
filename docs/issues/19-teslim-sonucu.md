@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Webhook, Kontrol işi, Durdurma ve bitiş); D17, D19, D42, D43, D44
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Webhook, Kontrol işi, Durdurma ve bitiş); D17, D19, D42, D43, D44, D54
 
 ## Ne yapılacak
 
@@ -29,6 +29,8 @@ Provider her mesajın sonucunu sonradan bildirir, sayılar buna göre ilerler ve
 - [ ] Süresi dolan gönderim `unconfirmed` olur ve yeniden gönderilmez; sonuç sonradan gelirse güncellenir
 - [ ] Webhook, gönderim ve kontrol işleri aynı kampanyayı birlikte yazarken deadlock oluşmaz ve sayaçların toplamı satır sayısına eşit kalır
 - [ ] SMS kanalı bütün sonuçlar gelince, email kanalı bekleyen gönderim kalmayınca `completed` olur
+- [ ] Tanınmayan hata kodu gönderimi `unrecognized_error` nedeniyle `failed` yapar; kod logda ve metrikte görünür
+- [ ] Aynı sonuç webhook'tan ve kontrol işinden gelince tek kez uygulanır
 - [ ] Tamamlandıktan sonra gelen email sonucu sayıları günceller
 - [ ] Saniyede 200 olayda webhook yanıt süresi ölçülür ve ticket'a yazılır
 - [ ] `webhook_events` telefon, email veya mesaj metni içermez; işlenmiş olaylar 7 gün sonra silinir

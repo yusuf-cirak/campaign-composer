@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Başlatma, Hazırlama); D13, D15, D16, D18, D38, D40, D48
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Başlatma, Hazırlama); D13, D15, D16, D18, D38, D40, D48, D54
 
 ## Ne yapılacak
 
@@ -32,3 +32,6 @@ Pazarlamacı Başlat'a basar. Kampanya sıraya girer, alıcılar hazırlanır ve
 - [ ] Hazırlama 5 kez başarısız olursa kampanya nedeniyle birlikte `failed` olur; son denemede worker ölse bile
 - [ ] Üretim ve başlatma aynı anda istenince yalnızca biri başarılı olur
 - [ ] Başlatılmış kampanya düzenlenemez ve hangi key gelirse gelsin yeniden gönderilemez
+- [ ] `queued`, `sending`, `completed` ve `failed` kampanyada bütün düzenleme istekleri 409 alır; kural ve metin değişmez
+- [ ] Hazırlama bitince kampanya, `expanded_at` ile aynı anda `sending` olur
+- [ ] Hazırlaması başarısız olmuş kampanyada, eski bir başarısız üretim için gelen **Tekrar dene** 409 alır ve AI çağrılmaz

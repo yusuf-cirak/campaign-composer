@@ -23,6 +23,7 @@ Onaylanmış klasör ve katman yapısı, domain modeli, Postgres şema düzeni, 
 
 - [Clean architecture'ın klasör ve katman yapısı](issues/01-klasor-ve-katman-yapisi.md): dört katman, use case'ler alana göre üç pakette; use case transaction görmez, değişikliği tek metotla kaydeder.
 - [River, Fiber ve loglama araçlarının doğrulanması](issues/02-kutuphane-dogrulamasi.md): seçilen araçlar tasarımı taşıyor, ama zincirin sırası ve uyandırılması, Valkey'in kapalı açılışı, tekrar eden JSON alanı ve iz bağlantısı ayrıca karar istiyor.
+- [Domain modeli](issues/03-domain-modeli.md): durumu olan dört nesne, kopya tablo ve durum olayı yok; geçiş kuralı yalnızca `domain`'de, SQL okunan eski durumu koşul yapar.
 
 ## Not yet specified
 

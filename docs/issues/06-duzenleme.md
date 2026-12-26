@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §5 (Talimatla düzeltme), §8; D8, D10, D11, D40, D48
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §5 (Talimatla düzeltme), §8; D8, D10, D11, D40, D48, D54
 
 ## Ne yapılacak
 
@@ -22,6 +22,7 @@ Pazarlamacı metni elle değiştirir veya kitle, SMS ve email kartlarına ayrı 
 - [ ] Elle düzenleme hiçbir AI çağrısı yapmaz ve aynı kurallarla doğrulanır
 - [ ] Metin talimatı yalnızca ilgili kanalı değiştirir
 - [ ] Kitle talimatı sayıyı yeniler, metinleri korur ve desteklenmeyen koşul onayını sıfırlar
+- [ ] Kitle talimatı istenen indirimi değiştirince metinlerin indirim uyarısı da güncellenir
 - [ ] Kitle talimatı sayıyı 0'dan büyük yapınca eksik içerik üretilir
 - [ ] Kanal anahtarı AI çağrısı yapmaz; eksik metin **Metni üret** ile tek çağrıda üretilir ve var olan metin değişmez
 - [ ] Kapatılıp açılan kanalın metni aynen geri gelir

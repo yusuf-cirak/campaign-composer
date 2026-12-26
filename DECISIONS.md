@@ -162,7 +162,7 @@ Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte
 **Neden:** Bir kanaldaki sorun diğerini durdurmamalıdır. İki kanalı da sunan provider'larda bile limitler ve hatalar farklıdır.
 
 ### D15. Arka plan işleri River ile Postgres'te çalışır
-**Karar:** Kampanya durumu ve "alıcıları hazırla" işi aynı transaction'da yazılır. İşleri [River](https://github.com/riverqueue/river) yürütür. Hangfire gibi, uygulamanın kendi veritabanını kullanan açık kaynaklı bir Go kütüphanesidir. Şu işler River'dadır: AI üretimi (D27), alıcı hazırlama, gönderim zinciri (D19), webhook olaylarının işlenmesi ve kontrol işi (D43), durum olayları, temizlik ve izin değiştirici.
+**Karar:** Kampanya durumu ve "alıcıları hazırla" işi aynı transaction'da yazılır. İşleri [River](https://github.com/riverqueue/river) yürütür. Hangfire gibi, uygulamanın kendi veritabanını kullanan açık kaynaklı bir Go kütüphanesidir. Şu işler River'dadır: AI üretimi (D27), alıcı hazırlama, gönderim zinciri (D19), webhook olaylarının işlenmesi ve kontrol işi (D43), temizlik ve izin değiştirici.
 
 **Neden:** İş ile durum [birlikte kaydedilir veya birlikte iptal olur](https://riverqueue.com/docs/transactional-enqueueing). Başlatılan kampanya kaybolmaz. Kendi kuyruğumuzu, outbox tablomuzu ve zamanlayıcımızı yazmayız.
 
@@ -533,6 +533,21 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 **Henüz seçilmedi:** Postgres şema düzeni.
 
 **Elenen seçenekler:** [ADR 0012](docs/adr/0012-modular-monolith.md)
+
+### D54. Durumu olan dört nesne vardır, geçiş kuralı yalnızca Go kodundadır
+**Karar:** Kampanya, üretim, kampanya kanalı ve gönderim. Müşteri nesne değildir; yalnızca seçilir ve okunur.
+
+- **Kopya yoktur:** Başlatılmış kampanya değişmediği için kuralı ve metni ikinci bir tabloya kopyalanmaz.
+- **Durum olayı yoktur:** Kampanyanın durumu, onu değiştiren transaction'da yazılır.
+- **Geçişler:** Hangi durumdan hangisine geçileceğine `domain` karar verir. SQL yalnızca satırın hâlâ okunan durumda olduğunu kontrol eder.
+- **Çelişkili durum kurulamaz:** Kampanya, üretim ve kanalda durum yalnızca metotlarla değişir. Atlanma ve başarısızlık nedenleri ayrı tiplerdir.
+- **Toplu değişiklik:** Sonuç kişiye göre değişiyorsa satırlar gruplarla okunur ve `domain` karar verir. Herkeste aynıysa yalnızca SQL çalışır.
+- **Kurala uymayan metin** saklanır ve gösterilir, ama kampanya başlatılamaz. Sorunlar saklanmaz, her okumada hesaplanır. İstenenden farklı indirim yalnızca uyarıdır.
+- **Başarısız kampanya** hangi aşamada kaldığını saklar. Alıcı hazırlama kendiliğinden 5 kez denenir; sonra kampanya kesin olarak `failed` olur ve **Tekrar dene** çalışmaz.
+
+**Neden:** Kural tek yerde olunca kod ile SQL ayrışamaz. Durum olayla değişseydi mesajlar giderken ekranda "Alıcılar hazırlanıyor" yazabilirdi. Aşama bilinmeseydi, eski bir başarısız üretimi yeniden denemek başlatılmış kampanyayı canlandırıp AI'a para harcatabilirdi.
+
+**Elenen seçenekler:** [ADR 0027](docs/adr/0027-domain-modeli.md)
 
 ### D32. Migration ve seed Go kodundan, servis açılırken çalışır
 **Karar:** Migration dosyaları binary'nin içindedir. `api` ve `worker` açılırken migration'ı çalıştırır; Postgres kilidi aynı anda yalnızca birinin çalıştırmasını sağlar. Tablo boşsa seed aynı kilit altında yüklenir. Servis bunlar bitmeden hazır sayılmaz.

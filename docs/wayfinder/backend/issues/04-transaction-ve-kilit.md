@@ -26,3 +26,8 @@ Hangi işlem hangi transaction'da, hangi kilit sırasıyla yapılır?
 "Clean architecture'ın klasör ve katman yapısı" kararından gelenler:
 
 - Transaction tek bir kayıt metodunun içindedir ve use case onu görmez. Webhook'ta karar `domain`'de verildiği için satırlar önce okunur. İki yol var: kilitsiz okuyup eski durumu koşul yaparak yazmak (uymayan olay işlenmemiş kalır, sonraki turda yeniden okunur) veya kayıt metoduna, kilitli satırlar üzerinde çalışan saf bir karar fonksiyonu vermek. Hangisi?
+
+"Domain modeli" kararından gelenler:
+
+- Kampanya durumunu artık ayrı iş değil, son kanalı kapatan transaction yazar; yukarıdaki `campaigns` kilidi bu yüzden zorunludur.
+- **Hazırlama sırasında kitle 0'a düşerse** (örneğin herkes iznini kapattı) hiçbir gönderim yazılmaz ve kanalı kapatacak "son satır" hiç gelmez. Hazırlamayı bitiren transaction bu kanalı kendisi mi `completed` yapsın?

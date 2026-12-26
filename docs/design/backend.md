@@ -1,6 +1,6 @@
 # Backend: kod düzeni
 
-Karar: [DECISIONS.md](../../DECISIONS.md) D38. Elenen seçenekler: [ADR 0012](../adr/0012-modular-monolith.md). Davranışın tek kaynağı [spec.md](../spec.md)'dir; bu dosya yalnızca kodun nerede durduğunu anlatır.
+Karar: [DECISIONS.md](../../DECISIONS.md) D38, D54. Elenen seçenekler: [ADR 0012](../adr/0012-modular-monolith.md), [ADR 0027](../adr/0027-domain-modeli.md). Davranışın tek kaynağı [spec.md](../spec.md)'dir; bu dosya yalnızca kodun nerede durduğunu anlatır.
 
 ## Klasörler
 
@@ -36,6 +36,25 @@ internal/
 | `cmd/*` | Hepsi |
 
 `make test` içindeki bir Go testi import'ları bu tabloyla karşılaştırır ve tabloda olmayanı reddeder. Kuralın tek yeri o testtir, linter'da kopyası tutulmaz.
+
+## Domain modeli
+
+| Nesne | Tablo | Koruduğu kural |
+|---|---|---|
+| `Campaign` | `campaigns` | Düzenleme, başlatma koşulları, üretim kilidi, `version` |
+| `Generation` | `ai_calls` | En fazla 2 çalıştırma, tekrar dene |
+| `CampaignChannel` | `campaign_channels` | Durdurma, devam, bitirme, 24 saat |
+| `Delivery` | `deliveries` | Bir mesajın durumu ve tekrar hakkı |
+
+- Kural, metin, `brief` ve sayılar `Campaign` içindeki değerlerdir.
+- Kampanya, üretim, müşteri, gönderim ve batch ID'leri ayrı Go tipleridir.
+- `Campaign`, `Generation` ve `CampaignChannel` alanları gizlidir. Durum yalnızca `Launch`, `Pause` gibi metotlarla değişir. Birlikte dolan alanlar tek değerdir: `Pause{By, Reason, Affected, At}`. Satırdan nesneyi kuran fonksiyon, çelişkili satırda hata döner.
+- `Delivery` düz değerdir. Yeni durumu saf bir fonksiyon hesaplar; webhook ve kontrol işi aynı fonksiyonu kullanır.
+- Sonuç `Skipped(SkipReason)` veya `Failed(FailReason)` ile kurulur; `failed` + `consent_revoked` derlenmez.
+- Metin her zaman kurulabilir. `Check(brief)` sorunları döner, `Launch` hata düzeyindekini reddeder.
+- **Satırlar `domain`'e yüklenir:** gönderim turu (en fazla 100), webhook (en fazla 1.000), kontrol işi. Tek toplu `UPDATE` ile yazılır.
+- **Yalnızca SQL çalışır:** hazırlama, bitirme, süresi dolanlar. Eski ve yeni durumu `domain` verir, SQL'e parametre olarak gider.
+- Göndermeden önceki izin, adres ve kural kontrolü SQL'dedir, çünkü kural zaten SQL'e çevrilir.
 
 ## Interface'ler
 
