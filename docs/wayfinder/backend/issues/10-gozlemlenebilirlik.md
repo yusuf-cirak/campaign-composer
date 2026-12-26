@@ -1,7 +1,7 @@
 # İz, log ve metrik
 
 Type: grilling
-Status: open
+Status: resolved
 Blocked by: 01, 02, 06
 
 ## Question
@@ -33,3 +33,15 @@ Her katman izlenir. Bu, kod tekrarı ve gürültü olmadan nasıl yapılır?
 
 - River işin hatasını kendisi de loglar; bizim kaydımızla çift olmaması için ne yapılmalı?
 - `otelriver` hata metnini span durumuna yazar. Metin temizdir (D58), ama bu testle korunmalıdır.
+
+## Answer
+
+Karar: D61. Elenen seçenekler ve ölçümler: [ADR 0034](../../../adr/0034-gozlemlenebilirlik.md). Sayfa, izler, loglar ve metrikler: [spec §11](../../../spec.md); kod karşılığı: [design/backend.md](../../../design/backend.md), İz ve log.
+
+- **Kullanıcının şartı:** "X kampanyasını oluşturdum, ona ne oldu?" sorusu tek yerden cevaplanır. Ortak kimlik `campaign_id`'dir.
+- **İz sınırı:** İstek, batch ve webhook ayrı izlerdir; kampanya kimliği ve linkler birleştirir.
+- **Span'ler:** Anlamlı her adımda. Her AI denemesi ayrı görünür.
+- **Ortak alanlar:** `internal/obs` paketi, context'e bir kez yazar.
+- **Çift kayıt:** River'ın logger'ı `warn` düzeyindedir.
+- **Kişisel veri:** Benzersiz değerlerle yapılan tuzak testi bütün çıktıları arar.
+- **Denenmedi:** Hazır dashboard ve uygulamanın kendi verisi; [15: Hazır dashboard ve izler](../../../issues/15-gozlemlenebilirlik.md) içindedir.

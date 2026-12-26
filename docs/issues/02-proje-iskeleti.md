@@ -31,6 +31,8 @@ Ticket yok.
 - [ ] `AI_API_KEY` yalnızca `worker` container'ında bulunur; `Secret` tipi zap, `fmt` ve JSON çıktısında görünmez
 - [ ] Bilinmeyen yol, fazla büyük gövde, beklenmeyen hata ve panic `{"code"}` gövdesiyle döner; iç hata metni yanıtta yoktur, 500 `trace_id` taşır
 - [ ] `http://localhost` ve `http://127.0.0.1` adreslerinden yollanan istek kabul edilir, başka `Origin` 403 alır
+- [ ] `obs.Start` ile açılan span'in ortak alanları alt span'lerde ve logda birer kez görünür; log `trace_id` ve `span_id` taşır (D61)
+- [ ] İstemci IP'si span'lere yazılmaz
 - [ ] SIGTERM alan servis süresi içinde kapanır, süren River işi biter
 - [ ] `make lint` sabit sürümlü `golangci-lint` imajıyla Go 1.27 kodunda çalışır
 - [ ] `AI_API_KEY` yokken sayfada test modu, varken canlı mod rozeti görünür; key hiçbir yanıtta yer almaz

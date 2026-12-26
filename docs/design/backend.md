@@ -1,6 +1,6 @@
 # Backend: kod düzeni
 
-Karar: [DECISIONS.md](../../DECISIONS.md) D38, D54, D55, D56, D57, D58, D59, D60. Elenen seçenekler: [ADR 0012](../adr/0012-modular-monolith.md), [ADR 0027](../adr/0027-domain-modeli.md), [ADR 0028](../adr/0028-kilit-sirasi.md), [ADR 0029](../adr/0029-postgres-semasi.md), [ADR 0030](../adr/0030-kutuphaneler-ve-kurulum.md), [ADR 0031](../adr/0031-hata-yonetimi.md). Davranışın tek kaynağı [spec.md](../spec.md)'dir; bu dosya yalnızca kodun nerede durduğunu anlatır.
+Karar: [DECISIONS.md](../../DECISIONS.md) D38, D54, D55, D56, D57, D58, D59, D60, D61. Elenen seçenekler: [ADR 0012](../adr/0012-modular-monolith.md), [ADR 0027](../adr/0027-domain-modeli.md), [ADR 0028](../adr/0028-kilit-sirasi.md), [ADR 0029](../adr/0029-postgres-semasi.md), [ADR 0030](../adr/0030-kutuphaneler-ve-kurulum.md), [ADR 0031](../adr/0031-hata-yonetimi.md). Davranışın tek kaynağı [spec.md](../spec.md)'dir; bu dosya yalnızca kodun nerede durduğunu anlatır.
 
 ## Klasörler
 
@@ -21,6 +21,7 @@ internal/
     httpapi/         HTTP API, SSE, webhook girişi
     worker/          River worker'ları
   mockprovider/      sahte SMS ve email servisi
+  obs/               ortak alanları context'e ekler, span'i hatasıyla kapatır
 ```
 
 **Bir akış iki use case paketine uyuyorsa:** AI üretimi başlatabilen her istek `composer`'dadır; `acknowledge-unsupported` de oraya girer. Birden çok alana yazan akış, onu başlatan pakette kalır.
@@ -30,7 +31,8 @@ internal/
 | Paket | İzin verilen |
 |---|---|
 | `domain` | Standart kütüphane (`uuid` dahil) |
-| `application/*` | `domain`; span ve log için OpenTelemetry ve zap API'si. Birbirini import etmez |
+| `obs` | Yalnızca OpenTelemetry ve zap API'si. `domain` dışında her paket onu import edebilir |
+| `application/*` | `domain`, `obs`; OpenTelemetry ve zap API'si. Birbirini import etmez |
 | `infrastructure/*` | `domain`, `application` ve kendi kütüphanesi. Birbirini import etmez; istisnalar `postgres` → `river` ve aşağıdaki `bootstrap` |
 | `infrastructure/bootstrap` | `telemetry`, `config`, `postgres`, `river`, `valkey`. Onu yalnızca `cmd/*` import eder |
 | `presentation/*` | `domain`, `application` ve kendi kütüphanesi. `worker` → `river` (iş tipleri), `httpapi` → `provider` (webhook gövdesi ve imza) |
@@ -114,6 +116,19 @@ var ErrStaleVersion = &Error{Kind: Conflict, Code: "stale_version"}
 
 - **Kişisel veri:** `json/v2` hatası ve provider'ın hata gövdesi `%w` veya `%v` ile sarılmaz; yerine kod ve bayt konumu yazılır.
 - **Panic:** HTTP'de `recover` middleware'i, işte River yakalar. `Run`'ın parçalarında yakalanmaz; Compose süreci yeniden başlatır (`restart: unless-stopped`). Tek istisna kabul kaydını yazan goroutine'dir: yakalar, loglar ve sayar. Kodumuz `panic` çağırmaz.
+
+## İz ve log
+
+```go
+func (s *Service) SendTurn(ctx context.Context, channel domain.Channel) (err error) {
+	ctx, span := obs.Start(ctx, "delivery.turn", obs.Channel(channel)) // fields reach child spans and logs
+	defer func() { obs.End(span, err) }()
+```
+
+- **Nerede:** Dışarıdan çağrılan her use case metodu ve [spec §11](../spec.md)'deki anlamlı adımlar. `domain`'de ve elle yazılmış SQL metotlarında span açılmaz.
+- **Kurulum** `infrastructure/telemetry`'dedir: iz başlatma kuralı (sampler), `batch_id`'yi iz kimliği yapan üretici ve ortak alanları span'e ve loga kopyalayan işleyiciler.
+- **River:** Logger'ı `warn` düzeyindedir; iş hatasını bizim middleware'imiz iziyle bir kez loglar. Aynı middleware işi, onu ekleyen isteğin izine bağlar ve `otelriver`'dan önce durur.
+- **Fiber:** OTel eklentisinde `WithClientIP(false)`.
 
 ## Kütüphane ayarları
 

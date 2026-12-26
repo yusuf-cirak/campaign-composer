@@ -225,7 +225,7 @@ Ekran key'i niyet başına üretir. Bağlantı hatasında aynı key ile tekrar d
 
 1. **Kayıtlı yanıt:** `raw_response` doluysa 5. adıma geçilir. Boşsa ve Valkey'de bu üretimin `retry_base`'den büyük numaralı bir çalıştırmasının `done` kaydı varsa oradaki yanıt Postgres'e yazılır ve 5. adıma geçilir.
 2. **Çağrı hakkı:** Koşullu `UPDATE` ile `runs` artırılır. `runs - retry_base` 2'yi aşacaksa üretim `failed` olur. `runs` hiç sıfırlanmaz. Bu sayı River'ın deneme sayısından bağımsızdır.
-3. **Akış:** AI çağrılır. Gelen JSON'dan ayıklanan metin parçaları `gen:{id}:{run}` Valkey Stream'ine yazılır. Yanıt tamamlanınca ham hali `done` kaydı olarak eklenir. Stream 1 saat sonra silinir.
+3. **Akış:** AI çağrılır. Gelen JSON'dan ayıklanan metin parçaları 50 ms'de bir birleştirilip `gen:{id}:{run}` Valkey Stream'ine yazılır. Yanıt tamamlanınca ham hali `done` kaydı olarak eklenir. Stream 1 saat sonra silinir.
 4. **Ham yanıt** doğrulanmadan önce Postgres'e yazılır.
 5. **Sonuç** doğrulanır. Kampanya, üretim satırı ve kilit tek transaction'da güncellenir. İçerik üretimi gerekiyorsa sonraki `ai.generate` işi aynı transaction'da eklenir ve kilit korunur.
 
@@ -559,9 +559,49 @@ Email'de `content`, `subject` ve `html` alanlarını taşır. Provider `{{…}}`
 
 ## 11. Gözlemlenebilirlik
 
-- İz: istek → River işi → AI çağrısı; başlatma → River işi → hazırlama → batch → provider → webhook. Webhook, `batch_id` ile asıl ize bağlanır. River işi iz bilgisini taşır.
+### Kampanyanın hikâyesi
+
+`campaign_id` kampanyayla ilgili her span ve logda bulunur; ekranın adresindeki kimliktir. Grafana'daki **Kampanya** sayfası bu kimliği alır ve şunları gösterir:
+
+1. **Zaman çizelgesi:** Kampanyanın olayları sırasıyla (loglardan): `created`, `rule_ready`, `content_ready`, `generation_failed`, `launched`, `recipients_prepared`, `channel_stopped`, `channel_cancelled`, `channel_completed`, `completed`, `failed`.
+2. **AI denemeleri:** Tür, deneme numarası, sonuç, hata kodu, süre, token ve maliyet.
+3. **Batch'ler:** Her biri bir satır: kanal, saat, seçilen, atlanan, kabul edilen, başarısız ve sıraya dönen kişi sayısı, provider'ın yanıtı ve süresi.
+4. **Sonuçlar:** Webhook ve kontrol işinin batch başına yazdığı teslim ve hata sayıları.
+5. **Hatalar:** Kampanyanın hatalı span'leri ve `warn` ile `error` logları.
+
+Satırdan ilgili ize gidilir. Tempo araması varsayılan olarak 20 iz döner; sayfa sınırı 500 yapar.
+
+### İzler
+
+| İz | Kapsadığı |
+|---|---|
+| İstek | HTTP isteği → use case → River işi → AI denemeleri veya alıcı hazırlama |
+| Batch | Kimliği `batch_id`'dir. Son kontrol, sıra bekleme, provider çağrısı, kayıt. Onu açan işe link verir |
+| Webhook ve kontrol işi | Kendi izi. Her batch için `campaign_id` taşıyan ayrı bir span, batch izine link |
+
+- **Span açılan adımlar:** her use case ve içindeki anlamlı adımlar: `ai.call` (deneme başına), `rule.validate`, `audience.count`, `recipients.prepare`, `delivery.batch`, `delivery.check`, `provider.send`, `provider.lookup`, `delivery.results`, `channel.cancel`. Başarısız deneme hata durumuyla ve hata koduyla görünür; tekrar edilen AI çağrısı ayrı span'dir.
+- SQL, Valkey ve HTTP span'lerini kütüphaneler açar.
+- **İzi yalnızca** HTTP isteği, gerçek iş ve batch başlatır. Sahipsiz SQL, Valkey ve iş ekleme ile periyodik işler iz açmaz. Periyodik iş yapacak bir şey bulursa kendi izini açar. Örnekleme yapılmaz.
+- AI metninin parçaları 50 ms'de bir birleştirilip Valkey'e yazılır, bu yazmalar span açmaz. `ai.call` modeli, token'ı, maliyeti, ilk metnin gelme süresini ve bitiş nedenini taşır; istek ve yanıt metnini taşımaz.
+
+### Loglar
+
+- HTTP isteği, gönderim turu ve kampanya olayı başına bir `info` satırı. Kişi başına log yoktur. `/livez`, `/readyz`, `/metrics` ve `ping` loglanmaz.
+- Loglar stdout'a ve OTLP'ye gider. `otel-lgtm` kapalıysa kayıt atılır, uygulama beklemez.
+- `campaign_id`, `generation_id`, `channel`, `batch_id` ve `job_id` context'e bir kez eklenir, alt span'lere ve loglara kendiliğinden geçer.
+
+### Metrikler
+
 - Metrikler: kanal ve nedene göre gönderim, retry, 429, belirsiz sonuç, sonuç bekleyen gönderim, doğrulanamayan gönderim, webhook gecikmesi, çift ve reddedilen webhook, kontrol işinin bulduğu sonuç, nedenine göre iptal edilen kanal, kapatılan adres, olası çift gönderim, kurtarılan iş, yeniden başlatılan zincir, bekleyen satır, en eski bekleyen River işinin yaşı, provider süresi, AI çağrısı, token ve maliyet, çökme sonrası yeniden çağrılan veya kayıtlı yanıttan kurtarılan üretim, Valkey hatası, kabul kaydından kurtarılan gönderim.
-- Loglara prompt, telefon ve email yazılmaz.
+- Adlar `scc_` ile başlar. Etiketler yalnızca sayısı belli değerlerdir: kanal, durum, neden, hata sınıfı, AI işlem türü, model. Kimlikler ve ham provider kodu etiket olmaz; tanınmayan kod `unrecognized` olur, kendisi loga yazılır.
+- Tek ölçüm OTLP'ye ve `/metrics`'e gider. Grafana `/metrics`'i ayrıca toplamaz.
+- Veritabanından okunan sayıları (bekleyen satır, en eski iş) yalnızca `api` verir ve 15 saniyede bir okur.
+- Sayaçlar commit'ten sonra artar; kesin sayı `campaign_stats` tablosundadır.
+
+### Kişisel veri
+
+- Loglara, span'lere ve metriklere prompt, talimat, AI metni, isim, telefon, email ve istemci IP'si yazılmaz.
+- SQL parametreleri ve Valkey komut içeriği kapalı tutulur. Loga struct verilmez, alanlar tek tek yazılır.
 
 ## 12. Testler
 

@@ -653,6 +653,22 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Elenen seçenekler:** [ADR 0031](docs/adr/0031-hata-yonetimi.md)
 
+### D61. Bir kampanyaya ne olduğu, kampanya kimliğiyle tek ekrandan görülür
+**Karar:** `campaign_id` ortak kimliktir. Kampanyayla ilgili her span ve log onu taşır; Grafana'daki kampanya sayfası hepsini bu kimlikle birleştirir.
+
+- **İzler:** HTTP isteği ve açtığı iş aynı izdedir. Her batch'in kendi izi vardır ve iz kimliği `batch_id`'dir. Webhook ve kontrol işi kendi izindedir, batch'e link verir.
+- **Span'ler anlamlı adımlarda açılır:** kampanya oluşturma, her AI denemesi, kural doğrulama, kitle sayımı, alıcı hazırlama, batch, provider çağrısı, sonuç işleme, iptal. Başarısız AI denemesi ayrı ve hatalı görünür.
+- **Kampanya sayfası** olayları sırasıyla, AI denemelerini, batch'leri sonuçlarıyla ve hataları gösterir.
+- **Gürültü:** İzi yalnızca HTTP isteği, gerçek iş ve batch başlatır. Boş periyodik iş ve saniyelik okuma iz açmaz. Örnekleme yapılmaz.
+- **Metrikler:** Tek ölçüm OTLP'ye ve `/metrics`'e gider, Grafana yalnızca OTLP'yi okur. Veritabanından okunan sayıları yalnızca `api` verir. Etiketlerde kimlik bulunmaz.
+- **Kişisel veri:** Benzersiz değerli bir müşteriyle bütün akış çalıştırılır; telefonu, email'i, ismi veya istek metni herhangi bir çıktıda bulunursa test düşer.
+
+**Neden:** 8.000 kişilik kampanya 80 batch ve saatler sonra gelen webhook demektir; hepsi tek izde okunamaz. Kampanya kimliği ilk istekten beri bellidir, ikinci bir kimlik gerekmez.
+
+**Bilinen sınır:** Süreç, commit ile sayaç artışı arasında ölürse metrik biraz eksik kalır. Kesin sayı `campaign_stats` tablosundadır. İzler ve loglar container ile birlikte silinir.
+
+**Elenen seçenekler:** [ADR 0034](docs/adr/0034-gozlemlenebilirlik.md)
+
 ### D32. Migration ve seed Go kodundan, servis açılırken çalışır
 **Karar:** Migration dosyaları binary'nin içindedir. `api` ve `worker` açılırken migration'ı çalıştırır; Postgres kilidi aynı anda yalnızca birinin çalıştırmasını sağlar. Sıra aynı kilit altında şudur: uygulama migration'ları, River migration'ı, müşteri tablosu boşsa seed. Seed tek transaction'dır. Geri alma migration'ı yazılmaz. Servis bunlar bitmeden hazır sayılmaz.
 
@@ -661,7 +677,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 **Elenen seçenekler:** [ADR 0013](docs/adr/0013-ek-container-eklenmez.md)
 
 ### D33. Gözlemlenebilirlik tek container'dır: `grafana/otel-lgtm`
-**Karar:** İzler, metrikler ve loglar OTLP ile bu container'a gider. Dashboard repodaki dosyadan yüklenir. İzler kişi başına değil batch başına tutulur. Uygulama ayrıca `/metrics` sunar: gönderim sonucu, retry, 429, belirsiz sonuç, sonuç bekleyen gönderim, bekleyen iş, AI token'ı ve maliyeti.
+**Karar:** İzler, metrikler ve loglar OTLP ile bu container'a gider. Dashboard repodaki dosyadan yüklenir. İzler kişi başına değil batch başına tutulur (D61). Uygulama ayrıca `/metrics` sunar: gönderim sonucu, retry, 429, belirsiz sonuç, sonuç bekleyen gönderim, bekleyen iş, AI token'ı ve maliyeti.
 
 **Neden:** Tek container, hızlı açılış ve hazır dashboard şartlarının üçünü de dokümanı doğrulanan tek seçenektir. Grafana açılışın 5 saniyenin altında olduğunu belirtir.
 
