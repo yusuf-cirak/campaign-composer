@@ -25,7 +25,7 @@ Kararlar [DECISIONS.md](../DECISIONS.md) dosyasında, elenen seçenekler [adr/](
 | `valkey` | Süren AI üretiminin canlı metni ve provider'ın kabul kayıtları. AOF `everysec` açıktır, verisi volume'da durur, bellek dolunca kayıt silmez (`noeviction`) |
 | `otel-lgtm` | İz, metrik, log ve hazır dashboard |
 
-**Teknolojiler:** Go 1.27.4+, Fiber v3, pgx, goose, River, valkey-go, Bifrost; React, TypeScript, Vite, TanStack Router ve Query, shadcn.
+**Teknolojiler:** Go 1.27.4+, Fiber v3, pgx, goose, River, valkey-go, Bifrost; React, TypeScript, Vite, TanStack Router ve Query, shadcn (Base UI), Zod; testte Vitest, Playwright, MSW (D53).
 
 `api` ve `worker` aynı Go modülündedir. İkisi de açılırken Postgres kilidi altında migration'ı ve tablo boşsa seed'i çalıştırır.
 
@@ -414,7 +414,7 @@ Davranışı Twilio'yu örnek alır (D42), birebir kopyası değildir.
 
 ## 12. Testler
 
-- `make test`: birim ve entegrasyon testleri. Docker ve Go gerekir, API key gerekmez. Container'lar sonunda silinir.
+- `make test`: birim ve entegrasyon testleri; arayüz testleri de tarayıcı içeren bir container'da burada çalışır. Docker ve Go gerekir, API key gerekmez. Container'lar sonunda silinir.
 - `make eval`: gerçek LLM, yaklaşık 40 örnek. API key ister, başlamadan tahmini maliyeti yazar.
 
 DECISIONS.md D28'deki durumlara ek olarak kanıtlanacaklar:

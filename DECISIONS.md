@@ -472,6 +472,22 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Elenen seçenekler:** [ADR 0025](docs/adr/0025-canli-veri.md)
 
+### D53. Arayüz az kütüphane kullanır
+**Karar:**
+- **Bileşenler:** shadcn, Base UI tabanıyla. İkonlar `lucide-react`.
+- **Dış shadcn kayıtları** (affectUI, beUI, OrbUI gibi) paket olarak bağlanmaz. Tek bir parça şu şartlarla kopyalanabilir: shadcn'de karşılığı yoktur, MIT lisanslıdır, yeni paket getirmez, renkleri bizim temamızdan alır ve azaltılmış hareketi destekler. Kopyalamadan önce kodu okunur.
+- **Formlar:** React'in kendi state'i. Elle düzeltme, yazılan metni ve başladığı `version`'ı tutar.
+- **API yanıtları:** Zod şemalarından geçer, tipler şemadan çıkar. API yanıtı ve SSE olayı aynı şemayı kullanır. Uymayan yanıtta son doğru veri kalır ve hata görünür. Backend gelince Go testinin ürettiği örnek yanıtlar aynı şemayla denetlenir.
+- **Sahte API:** MSW, yalnızca geliştirme ve testte. `docker compose up` çıktısına girmez.
+- **Test:** Vitest, Playwright ile gerçek tarayıcıda. Backend gelince birkaç uçtan uca Playwright testi eklenir; kaldığı yerden devam ve bağlantı sınırı orada sınanır. Hepsi `make test` içinde, container'da çalışır.
+- **Eklenmeyenler:** Grafik, hareket, form ve state kütüphanesi.
+
+**Neden:** İki sayfa ve üç küçük form vardır. Çubuk düz HTML, hareketler CSS'tir. TypeScript tipi çalışırken denetlemez; adı değişen bir alan ekranda sessizce 0 görünebilirdi.
+
+**Bilinen sınır:** Resmi Playwright imajı 997 MB iner (sıkıştırılmış, ölçüldü). İlk `make test` bu yüzden uzar.
+
+**Elenen seçenekler:** [ADR 0026](docs/adr/0026-arayuz-kutuphaneleri.md)
+
 ## Test
 
 ### D28. Testler mock LLM, eval gerçek Claude kullanır

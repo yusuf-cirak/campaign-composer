@@ -26,10 +26,11 @@ Onaylanmış ekranlar, kütüphaneler ve yaklaşım; `web/` altında sahte API y
 - [Hazırlık görünümü](issues/05-hazirlik-taslaklari.md): istek ekranı, kitle ve metinlerin sırayla dolduğu canlı yazım, ardından Kitle, Mesajlar, Kontrol adımları; talimat alanı **Düzenleme iste** ile açılır (D50).
 - [Canlı takip görünümü](issues/06-takip-taslaklari.md): her kanalın kendi kartı vardır; durum, karar kutusu, çubuk ve yedi sayı aynı karttadır, telefonda kartlar alt alta durur ve üstte iki kanalın durumunu gösteren satır kalır (D51).
 - [Canlı veri yaklaşımı](issues/07-canli-veri.md): her bağlantı tam durumla açılır, durum Query cache'inde ve taslak ekranın kendi state'inde durur, kopunca ekran yeniden bağlanır, gizli sekme bağlantısını kapatır (D52).
+- [Kütüphaneler, form ve state](issues/08-kutuphaneler.md): shadcn ve Base UI, Zod, MSW, tarayıcıda Vitest; form, grafik, hareket ve state kütüphanesi yok; dış shadcn parçaları yalnızca şartlarla kopyalanır (D53).
 
 ## Not yet specified
 
-- **Kalıcı prototip:** Taslaklar ve kütüphaneler seçilince bir veya birkaç ticket'a bölünecek. Sahte senaryoların listesi ve nasıl seçileceği de o zaman belli olur.
+- **Kalıcı prototip:** Taslaklar ve kütüphaneler seçildi; bir veya birkaç ticket'a bölünecek. Sahte senaryoların listesi ve nasıl seçileceği de o zaman belli olur.
 - **Ana sayfa:** Yerleşimi hazırlık taslağında seçildi. Uzun geçmiş listesi ve boş hali kalıcı prototipte netleşir.
 - **Son kontrol:** `web-design-guidelines` ve `break-ui` bulguları ile `frontend.md` ve `spec.md` arasındaki uyum.
 
