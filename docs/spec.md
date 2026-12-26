@@ -54,7 +54,7 @@ River tabloları ayrı `river` şemasındadır. Durum olayları (`campaign.launc
 |---|---|
 | `customers` | `id`, `first_name`, `last_name`, `email`, `phone`, `city`, `birth_date`, `gender`, `registered_at`, `sms_consent`, `email_consent` |
 | `customer_behaviors` | `event_id`, `customer_id`, `behavior_type`, `behavior_key`, `value_text`, `value_numeric`, `occurred_at`. PK: `event_id + behavior_key`. Değer kolonlarından tam olarak biri doludur |
-| `campaigns` | `id`, `owner_id`, `prompt`, `status`, `version`, `generation_id`, `brief`, `rule`, `unsupported`, `unsupported_ack_at`, `include_blocked`, `sms_text`, `email_subject`, `email_body`, `created_at`, `launched_at`, `finished_at` |
+| `campaigns` | `id`, `owner_id`, `prompt`, `status`, `version`, `generation_id`, `brief`, `rule`, `unsupported`, `unsupported_ack_at`, `include_blocked`, `channels`, `recipient_counts`, `rejection_reason`, `failure_code`, `sms_text`, `email_content`, `created_at`, `launched_at`, `finished_at` |
 | `address_blocks` | `id`, `customer_id`, `channel`, `address_hash`, `reason`, `provider_code`, `campaign_id`, `created_at`, `blocked_at`, `lifted_at`. Unique: `campaign_id + customer_id + channel` |
 | `jobs` | `campaign_id` (PK), kural, metin, kanallar ve `include_blocked` değerinin başlatma anındaki kopyası, `unique_recipient_count`, `launched_at`, `expanded_at`, `finished_at` |
 | `campaign_channels` | `campaign_id`, `channel`, `status`, `target_count`, `last_served_at`, `pause_reason`, `accepted_reason`, `paused_at`, `expires_at`, `finished_at` |
@@ -65,6 +65,8 @@ River tabloları ayrı `river` şemasındadır. Durum olayları (`campaign.launc
 | `ai_calls` | `id`, `campaign_id`, `kind`, `instruction`, `model`, `status` (`queued`, `running`, `succeeded`, `failed`), `runs`, `raw_response`, `error`, token sayıları, `cost_usd`. Bir satır bir üretimdir; otomatik düzeltme ve retry aynı satıra eklenir |
 | `ai_budget` | `day`, `reserved_usd`, `spent_usd` |
 
+- `campaigns.channels` seçili kanalları tutar; kapatılan kanalın metni silinmez. `email_content` konu, başlık, paragraflar ve buton yazısını ayrı alanlar olarak saklar (D30).
+- `campaigns.recipient_counts`, hazırlıkta gösterilen sayılardır: kanal başına kişi, nedene göre kapalı adres ve farklı kişi. Kural, kanal veya `include_blocked` değişince aynı transaction'da yeniden hesaplanır; canlı yayın kitle sorgusu çalıştırmaz. Başlatma sayıyı yeniden hesaplar, kesin hedefi alıcı hazırlama belirler.
 - Her davranış olayı, özelliklerine ek olarak `behavior_key = 'event'`, `value_numeric = 1` satırı yazar. Özelliksiz koşullar bu satırı sayar.
 - `customer_behaviors` index'leri: `(behavior_type, behavior_key, value_text, occurred_at, customer_id)` ve aynı sırayla `value_numeric`. İkisi de yalnızca dolu değerleri kapsar.
 - Sıradaki kişileri seçmek için `deliveries` üzerinde yalnızca `pending` satırları kapsayan `(channel, campaign_id, next_attempt_at)` index'i vardır. `batch_id` ve sonuç bekleyenlerin `next_check_at` kolonu da index'lidir.
@@ -366,12 +368,63 @@ D21'deki tabloya ek olarak:
 - Cookie `HttpOnly` ve `SameSite=Strict`; değiştiren isteklerde `Origin` kontrol edilir.
 - `/livez`, `/readyz` ve `/metrics` web adresinden değil, servislerin kendi yerel portlarından açılır. Adresler README'de yazar.
 
+### `GET /api/campaigns/:id`
+
+```json
+{
+  "id": "0199…", "prompt": "…", "status": "sending", "version": 7,
+  "created_at": "…", "launched_at": "…", "finished_at": null,
+  "server_time": "…",
+  "rejection_reason": null,
+  "failure": null,
+  "generation": {"id": "0199…", "kind": "content", "status": "running", "run": 1, "error": null},
+  "audience": {
+    "description": "Son 30 günde sepetine ürün ekleyen …",
+    "everyone": false,
+    "unique_recipients": 6200,
+    "include_blocked": false,
+    "unsupported": [], "unsupported_acknowledged": false
+  },
+  "channels": [
+    {
+      "channel": "sms", "enabled": true, "recipients": 3000,
+      "blocked": [{"reason": "landline", "count": 7}],
+      "content": {"text": "…", "opt_out_text": "…", "issues": [{"field": "text", "code": "too_long", "severity": "error"}]},
+      "delivery": {
+        "status": "paused", "target": 3000,
+        "counts": {"delivered": 612, "awaiting": 88, "pending": 2063, "retry": 9, "skipped": 14, "failed": 214, "unconfirmed": 0},
+        "reasons": [{"status": "failed", "reason": "content_rejected", "count": 200}],
+        "wait": null,
+        "pause": {"by": "system", "reason": "content_rejected", "affected": 200, "paused_at": "…", "decide_by": "…"}
+      }
+    }
+  ]
+}
+```
+
+- `generation` süren üretimdir; süren yoksa sonuncusudur. `kind`: `rule`, `content`, `audience_revision`, `sms_revision`, `email_revision`. `status` değerleri `ai_calls` ile aynıdır.
+- `failure`: `{"stage": "rule" | "expansion", "code": "…"}`. `wait`: `{"reason": "rate_limited" | "unavailable" | "auth", "until": "…"}`.
+- `delivery` başlatmadan önce, `content` metin yokken `null`'dır. `failure`, `wait` ve `pause` yalnızca geçerliyken doludur. `pause.by`: `system` veya `user`.
+- Email'in `content` alanları: `subject`, `heading`, `paragraphs`, `button_text`, `button_url`, `opt_out_text`, `issues`. `issues[].severity`: `error` başlatmayı engeller, `warning` engellemez.
+- Yedi sayıyı backend hazır verir; ekran gönderim durumlarını toplamaz. Neden kodlarının Türkçesi ekrandadır.
+- `unsupported`, desteklenmeyen koşulların Türkçe metinlerinin listesidir.
+- `server_time`, geri sayımı bilgisayarın yanlış saatinden korur. Tek başına değişmesi `state` olayı yollatmaz.
+
+### `GET /api/campaigns` ve `GET /api/meta`
+
+- Liste öğesi: `id`, `prompt`, `status`, `created_at`, `channels` (`channel` ve `target`; taslakta `target` `null`'dır), `decide_by` (durdurulmuş kanal yoksa `null`).
+- Meta: `mode` (`test` veya `live`), `model`, `example_prompts` (`title`, `text`), `example_instructions` (`audience`, `sms`, `email`; her biri metin listesi).
+
+### Hata yanıtları
+
+Gövde: `{"code": "…"}`. 409 kodları: `generation_in_progress`, `stale_version`, `already_launched`, `channel_state_changed`, `invalid_key`. Ekran 409 alınca güncel durumu ister.
+
 ### SSE olayları
 
 | Olay | `id` | İçerik |
 |---|---|---|
 | `state` | Yok | `GET /api/campaigns/:id` ile aynı tam durum. Her bağlantının ilk olayıdır, sonra her değişiklikte gelir |
-| `draft` | Çalıştırma numarası ve Valkey kayıt ID'si | Alan adı ve metin parçası |
+| `draft` | Çalıştırma numarası ve Valkey kayıt ID'si | `run`, `field` ve `delta`. `field`: `sms.text`, `email.subject`, `email.heading`, `email.paragraphs.N`, `email.button_text` |
 | `draft_reset` | Yok | Ekrandaki taslağı siler; çalıştırma numarasını taşır. Numara 1'den büyükse ekran yazımın baştan başladığını yazar |
 | `ping` | Yok | 15 saniyede bir. Yorum satırı değil olaydır, çünkü JavaScript yorum satırını göremez |
 

@@ -42,5 +42,4 @@ Bu dosya her ekranın backend'den istediği veriyi ve spec'teki eksikleri tutar.
 
 ## Spec'te açık kalanlar
 
-- `GET /api/campaigns/:id` yanıtının alanları spec'te yazılı değil. Yukarıdaki tablolar gereken alanları listeler.
-- 409 yanıtı `generation_in_progress`, eski `version` ve başlatılmış kampanyayı ayrı kodlarla bildirmelidir. Spec yalnızca `generation_in_progress` ve `invalid_key` kodlarını adlandırır.
+Yok. Yanıtın alanları ve 409 kodları spec §8'dedir.

@@ -27,6 +27,8 @@ Terimler [GLOSSARY.md](GLOSSARY.md) dosyasındadır.
 ### D3. Kitle sayısı başlatmadan önce gösterilir
 **Karar:** Sayı; segment kuralı, kanal izni ve kapalı adresler (D45) birlikte uygulanarak hesaplanır. Sayı 0 ise kampanya başlatılamaz. Seçili kanallardan yalnızca biri 0 kişiyse o kanala metin üretilmez ve kanal kapatılana kadar başlatma kapalı kalır.
 
+**Saklanır:** Hazırlıktaki sayılar kampanyayla birlikte saklanır; kural, kanal veya kapalı adres anahtarı değişince yeniden hesaplanır. Canlı yayın saniyede bir okuduğu için sayı her okumada hesaplansaydı 10.000 müşterilik sorgu her saniye çalışırdı. Bu arada izni değişenler sayıyı biraz eskitebilir; başlatma yeniden sayar, kesin hedefi alıcı hazırlama belirler.
+
 **Farklı kişi sayısı:** Kanal sayılarının yanında, seçili kanalların en az birinden mesaj alacak farklı kişi sayısı da gösterilir. Backend hesaplar. Hazırlama bitince bir kez daha sayılıp saklanır ve takipte sabit hedef olarak görünür. Teslim ve diğer sonuçlar yalnızca kanal başına izlenir.
 
 **Neden:** Pazarlamacı yanlış veya boş bir kitleyi para harcanmadan ve mesaj gitmeden görür. Bir kişi iki kanaldan da mesaj alabildiği için kanal sayılarının toplamı kişi sayısı değildir.
@@ -143,7 +145,7 @@ Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte
 **Elenen seçenekler:** [ADR 0004](docs/adr/0004-llm-katmani-bifrost.md)
 
 ### D30. Email gövdesini AI yapılandırılmış alanlar olarak üretir
-**Karar:** AI başlık, paragraflar ve buton metni üretir. HTML'i sabit şablonumuz oluşturur. Kişisel değerler HTML'e yazılırken escape edilir.
+**Karar:** AI başlık, paragraflar ve buton metni üretir. Alanlar ayrı ayrı saklanır, elle düzeltme de aynı alanlarla yapılır. HTML'i sabit şablonumuz oluşturur. Kişisel değerler HTML'e yazılırken escape edilir.
 
 **Neden:** Ham HTML, ekranda script çalıştırılmasına (XSS) yol açabilir.
 
@@ -484,7 +486,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Neden:** İki sayfa ve üç küçük form vardır. Çubuk düz HTML, hareketler CSS'tir. TypeScript tipi çalışırken denetlemez; adı değişen bir alan ekranda sessizce 0 görünebilirdi.
 
-**Bilinen sınır:** Resmi Playwright imajı 997 MB iner (sıkıştırılmış, ölçüldü). İlk `make test` bu yüzden uzar.
+**Bilinen sınır:** Test imajı `node:24-slim` ve yalnızca Chromium ile kurulur; paketler dahil gzip ile 518 MB (ölçüldü). İlk `make test` bu yüzden uzar. Resmi Playwright imajı tek başına 997 MB'dır.
 
 **Elenen seçenekler:** [ADR 0026](docs/adr/0026-arayuz-kutuphaneleri.md)
 

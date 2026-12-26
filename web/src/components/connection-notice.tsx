@@ -1,0 +1,20 @@
+import { Alert, AlertDescription, AlertTitle } from './ui/alert'
+
+const time = new Intl.DateTimeFormat('tr-TR', { timeStyle: 'medium' })
+
+type Props = { lost: boolean; contractBroken: boolean; updatedAt: number }
+
+export function ConnectionNotice({ lost, contractBroken, updatedAt }: Props) {
+  if (!lost && !contractBroken) return null
+  const lastUpdate = `Ekrandaki bilgiler ${time.format(updatedAt)} itibarıyla.`
+  return (
+    <Alert role="status">
+      <AlertTitle>
+        {lost ? 'Bağlantı koptu, yeniden bağlanılıyor' : 'Yeni bilgiler okunamadı'}
+      </AlertTitle>
+      <AlertDescription>
+        {lost ? lastUpdate : `Sunucudan beklenmeyen bir yanıt geldi. ${lastUpdate}`}
+      </AlertDescription>
+    </Alert>
+  )
+}

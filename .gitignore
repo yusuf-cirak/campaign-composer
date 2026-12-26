@@ -1,0 +1,7 @@
+.env
+node_modules/
+dist/
+.vitest-attachments/
+__screenshots__/
+.remember/
+.playwright-mcp/
