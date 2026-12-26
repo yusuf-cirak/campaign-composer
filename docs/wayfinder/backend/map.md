@@ -28,6 +28,7 @@ Onaylanmış klasör ve katman yapısı, domain modeli, Postgres şema düzeni, 
 - [Postgres şeması ve sorgu yazımı](issues/05-postgres-semasi.md): davranışlar olay başına tek JSONB satırı oldu; gönderim ID'si `uuidv7()`, durumlar `CHECK`'li metin, izinler ayrı tablo, sorgular elle pgx.
 - [Kütüphaneler, config ve bağımlılık kurulumu](issues/06-kutuphaneler-ve-kurulum.md): standart kütüphane öncelikli; ortak açılış `infrastructure/bootstrap` paketinde, AI anahtarı yalnızca `worker`'da, webhook'ta bilinmeyen alan reddedilmez.
 - [Hata yönetimi](issues/07-hata-yonetimi.md): beklenen hata `domain`'de tipli, HTTP'ye tek yerde çevrilir, bir kez loglanır; nedeni tanınmayan toplu provider hatası kanalı iptal etmez, durdurur.
+- [Webhook ve mock provider sözleşmesi](issues/09-webhook-ve-mock-provider.md): iki kanalda tek biçim; mock kendi tiplerini yazar, "bulunamadı" ancak bütün sayfalar okununca söylenir, bir saat yanıtsız kalan belirsiz kişi `unconfirmed` olur.
 
 ## Not yet specified
 

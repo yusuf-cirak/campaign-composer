@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Webhook), §9; D21, D22, D42
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Webhook), §9; D21, D22, D42, D59
 
 ## Ne yapılacak
 
@@ -23,6 +23,11 @@ Twilio'yu örnek alan bağımsız SMS ve email servisi. İsteği kabul eder, son
 - [ ] Kayan 1 saniyelik pencerede kanal başına 100 alıcıyı aşan istek 429 alır; iki kanal birbirini etkilemez
 - [ ] `Retry-After` hem saniye hem HTTP tarihi olarak döner
 - [ ] `batch_id` sorgusu kabul edilen kişileri ve durumlarını döner; sorgunun hata vermesi senaryoyla üretilebilir
+- [ ] Sorgu varsayılan 50'şer kişi döner ve sayfalama çalışır
+- [ ] Yeniden başlayan mock, tanımadığı eski batch için boş liste değil 503 döner
+- [ ] İstek, hata, sorgu ve webhook ortak örnek dosyalarına, imza sabit örneğe uyar; uygulama paketleri import edilmez
+- [ ] Yeniden denenen webhook yeni zaman damgasıyla imzalanır
+- [ ] Senaryo varken rastgele hata çıkmaz; `DELETE /admin/scenario` normal davranışa döner
 - [ ] "Kabul et ama yanıt verme" durumu üretilebilir
 - [ ] 400 yanıtı hatalı kişiyi göstererek veya göstermeden üretilebilir
 - [ ] Webhook geç, çift, sırasız veya hiç gelmeyecek şekilde ayarlanabilir

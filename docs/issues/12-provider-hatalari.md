@@ -31,7 +31,9 @@ Provider hata verdiğinde yalnızca işe yarayacak tekrarlar yapılır. Hatalı 
 - [ ] Yalnızca tekrarı kalan kampanyalar, ilk gönderim bekleyen varken 10 turdan en fazla birini alır
 - [ ] Kalıcı adres hatası tekrar denenmez ve `failed` olur
 - [ ] STOP `skipped` olur, spam şikâyetinde gönderim `delivered` kalır; ikisi de yalnızca o kanalın iznini kapatır
-- [ ] Kişiyi gösteren 400'de yalnızca o kişi `failed` olur, diğer 99 kişiye mesaj gider
+- [ ] Üç kişiyi gösteren 400'de yalnızca o üçü `failed` olur, diğer 97 kişiye mesaj gider
+- [ ] İstekte olmayan bir kişiyi gösteren 400 kanalı iptal etmez, durdurur
+- [ ] 503'teki `Retry-After` kendi beklememizden uzunsa uygulanır
 - [ ] Provider'ın hata biçiminde olup kişiyi göstermeyen 400'de yalnızca o kampanyanın o kanalı iptal edilir
 - [ ] HTML gövdeli 400, 3xx ve listede olmayan 4xx kanalı durdurur; kanal iptal edilmez, kimsenin hakkı yanmaz, düzelince gönderim sürer
 - [ ] Kanalda hiç teslim yokken batch'in tamamı tanınmayan hata alırsa kanal bir dakika durur; bir teslim varsa durmaz

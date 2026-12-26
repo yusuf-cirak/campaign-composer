@@ -24,6 +24,6 @@ Kod düzeni: [design/backend.md](../../../design/backend.md). Karar: D38. Elenen
 - **`domain`** tek pakettir.
 - **Interface'ler** use case başına, kullanan pakette yazılır.
 - **Transaction:** Use case açmaz ve görmez. Değişikliğin tamamını `SaveTurn` gibi tek metoda verir; transaction ve River işi `infrastructure/postgres` içindedir. ORM kullanılmaz.
-- **Programlar:** `api` ve `worker` aynı katmanları paylaşır. `mock-provider` ayrı programdır, istek ve imza kodunu provider istemcisiyle paylaşır.
+- **Programlar:** `api` ve `worker` aynı katmanları paylaşır. `mock-provider` ayrı programdır. İstek ve imza kodunu provider istemcisiyle paylaşması kararı sonra değişti ([Webhook ve mock provider sözleşmesi](09-webhook-ve-mock-provider.md)).
 - **Denetim:** `make test` içindeki Go testi, linter değil.
 - **Denenmedi:** Bitirme çağrısının yalnızca iş ID'siyle çalışması `JobCompleteTx` kaynağından okundu.

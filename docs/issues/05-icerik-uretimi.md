@@ -30,7 +30,7 @@ Kitle hazır olunca SMS ve email metni ekrana akarak yazılır. Email önizlemes
 - [ ] Valkey üretim sırasında kapatılınca üretim tamamlanır ve sonuç ekranda görünür
 - [ ] SMS ret metniyle birlikte 160, konu 80 karakterde geçer; bir fazlasında başlatma kapanır
 - [ ] Sınır testleri Türkçe karakter ve emoji içerir
-- [ ] SMS veya konuda değişken, gövdede bilinmeyen değişken, yanlış indirim yüzdesi ve izinsiz link yakalanır
+- [ ] SMS veya konuda değişken, gövdede bilinmeyen değişken, `{%`, yanlış indirim yüzdesi ve izinsiz link yakalanır
 - [ ] Kurala uymayan metin saklanır ve kartta nedeniyle görünür; istenenden farklı indirim yalnızca uyarıdır, başlatmayı kapatmaz
 - [ ] Ret metni AI çıktısından bağımsız olarak her iki kanala eklenir ve önizlemede görünür
 - [ ] Metne veya isme yazılan HTML çalışmaz, metin olarak görünür

@@ -21,6 +21,8 @@ Hazırlanan gönderimler mock provider'a gider ve provider hepsini kabul eder. H
 
 ## Kabul kriterleri
 
+- [ ] İsmi `<a href=…>` veya `{{last_name}}` olan müşteriye giden email'de isim düz metin görünür
+- [ ] İstek ortak örnek dosyasına uyar (D59)
 - [ ] Bağlantı istek ortasında koparsa veya provider 307 dönerse HTTP istemcisi isteği kendiliğinden tekrar yollamaz
 - [ ] 5.000 email'lik kampanyada provider tam 5.000 farklı mesaj alır ve bütün gönderimler `provider_sent` olur
 - [ ] Bir istekte yalnızca tek kampanyanın tek kanalının kişileri bulunur

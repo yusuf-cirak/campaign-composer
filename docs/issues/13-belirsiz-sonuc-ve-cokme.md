@@ -28,7 +28,10 @@ Provider yanıt vermezse veya worker gönderirken ölürse sistem mesajın akıb
 - [ ] Provider kabul edip yanıt vermezse `batch_id` sorgusuyla `provider_sent` olur ve ikinci mesaj gitmez
 - [ ] İki sorguda da bulunmayan mesaj en fazla 2 kez yeniden gönderilir ve olası çift gönderim metrikte sayılır
 - [ ] Satır `unknown` iken gelen webhook sonucu geçerli sayılır ve yeniden gönderim yapılmaz
-- [ ] Sorgunun hata alması "bulunamadı" sayılmaz
+- [ ] Sorgunun hata alması, 404 dahil, "bulunamadı" sayılmaz
+- [ ] 100 kişilik batch 50'şer kişilik sayfalarla dönse de herkes bulunur; ikinci sayfa hata alırsa kimse yeniden gönderilmez
+- [ ] Sorgu bir saat yanıt vermezse kişi `unconfirmed` olur, kampanya tamamlanır; geç gelen `delivered` düzeltir
+- [ ] Mock provider yeniden başlayınca kimseye ikinci mesaj gitmez
 - [ ] 500, 502 ve 504 belirsiz, bağlantı kurulamaması kesin gönderilmemiş sayılır
 - [ ] Gönderimden sonra DB'ye 5 kez yazılamazsa gönderim belirsiz sonuca düşer ve düzelir
 - [ ] Normal kapanma belirsiz gönderim bırakmaz

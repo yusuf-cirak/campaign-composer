@@ -110,7 +110,7 @@ Kampanyanın durumu, onu değiştiren transaction'da koşullu olarak yazılır; 
 | `delivered` | Teslim edildi | Evet |
 | `failed` | Gitmedi, tekrar denenmeyecek | Evet |
 | `skipped` | İzin, kural veya iptal nedeniyle gönderilmedi | Evet |
-| `unconfirmed` | Sonuç hiç gelmedi, tekrar gönderilmez | Yalnızca geç gelen sonuçla `delivered`, `failed` veya `skipped` olur |
+| `unconfirmed` | Sonuç hiç öğrenilemedi, tekrar gönderilmez | Yalnızca geç gelen sonuçla `delivered`, `failed` veya `skipped` olur |
 
 Tekrar bekleyen kişi `pending` durumunda, `reason = 'retry'` ve dolu `next_attempt_at` ile durur; sayaçta ilk gönderimlerden bu şekilde ayrılır. İlk gönderimde `next_attempt_at` boştur. Kanal beklemesi (429, 503) kişiyi önceki haline döndürür: ilk gönderim ilk, tekrar tekrar kalır.
 
@@ -171,7 +171,7 @@ Kural ekranda Türkçe cümle olarak gösterilir. Cümleyi AI değil, backend ku
 3. İçerik kuralları:
    - SMS ret metni dahil en fazla 160 (yazılabilen kısım 147), konu en fazla 80 karakter (Unicode karakter sayısı).
    - Ret metnini backend ekler; önizleme onu da gösterir.
-   - SMS ve konuda değişken yoktur. Email gövdesinde yalnızca `{{first_name}}` ve `{{last_name}}` geçerlidir.
+   - SMS ve konuda değişken yoktur. Email gövdesinde yalnızca `{{first_name}}` ve `{{last_name}}` geçerlidir. `{%` hiçbir metinde geçemez, çünkü provider'ın şablon dilinde komuttur (`unknown_variable`).
    - Metindeki indirim yüzdesi `brief` ile aynıdır.
    - İzinli domain'ler dışında link yoktur. Email butonunun adresi ayardan gelir.
 
@@ -288,7 +288,7 @@ Gönderim işinin zaman aşımı 30 saniye, kurtarma süresi 60 saniyedir; çök
 
 `POST /webhooks/{channel}` yalnızca iç ağdan açılır, nginx dışarı vermez.
 
-1. `api` ham gövdenin HMAC-SHA256 imzasını ve zaman damgasını kontrol eder. İmza yanlışsa veya damga 5 dakikadan eskiyse 403 döner. Gövde en fazla 1 MB'tır. Bilinmeyen alan yok sayılır, tekrar eden alan reddedilir.
+1. `api` ham gövdenin HMAC-SHA256 imzasını ve zaman damgasını kontrol eder. İmza yanlışsa veya damga 5 dakikadan eskiyse 403 döner. Gövde en fazla 1 MB'tır. JSON bozuksa 400 döner; bilinmeyen alan yok sayılır, tekrar eden alan reddedilir. Dizideki bozuk veya bilinmeyen durumlu tek olay atlanır ve sayılır, kalanlar kaydedilir. İmza sabit sürede karşılaştırılır. Biçim §9'dadır.
 2. Tek transaction'da olaylar `ON CONFLICT DO NOTHING` ile `webhook_events` tablosuna ve tek bir unique `webhook.process` işi yazılır. Ardından 200 döner.
 3. `worker` işlenmemiş olayları en fazla 1.000'erlik gruplarla alır. Sonuçlar, sayaçlar ve `processed_at` aynı transaction'da yazılır.
 4. 5 saniyede bir çalışan periyodik iş, işlenmemiş olay varken işi olmayan durumu düzeltir.
@@ -323,18 +323,18 @@ D21'deki tabloya ek olarak:
 - 500, 502 ve 504 belirsiz sayılır, çünkü istek provider'a ulaşmış olabilir.
 - Kişi hatasında bekleme 1, 5 ve 15 dakikadır, ayardan değişir. Kanal doluysa tekrar daha geç yapılabilir.
 - 503 ve bağlantı hatasında kanal `min(2^consecutive_failures saniye, 60)` ve jitter kadar bekler. Satırlar `pending` olur, `attempts` artmaz.
-- `Retry-After` yoksa veya okunamıyorsa kanal 5 saniye durur. Yeni süre öncekini kısaltamaz.
+- `Retry-After` yoksa veya okunamıyorsa kanal 5 saniye durur. Yeni süre öncekini kısaltamaz. 503'te `Retry-After` varsa kendi beklememizle karşılaştırılır, uzun olan geçerlidir.
 - 401 ve 403'te kanal `auth` nedeniyle durur, dakikada bir denenir ve ekranda gösterilir.
 - **Tanınmayan toplu hata:** Gövdesi provider'ın hata biçiminde olmayan 400, 3xx ve listede olmayan 4xx kanalı `unavailable` nedeniyle bir dakika durdurur. Satırlar `pending` olur, `attempts` artmaz, kanal iptal edilmez.
 - **Sonradan gelen toplu bilinmeyen hata:** Kanalda hiç `delivered` yokken bir batch'in bütün kişileri `unrecognized_error` alırsa ve bekleyen varsa kanal aynı biçimde bir dakika durur. O kişiler `failed` kalır. Yazma kilit sırasına uyar.
 - 408 ve tanınmayan her başka sonuç belirsizdir. Yalnızca bağlantı hiç kurulamadıysa mesaj kesin gitmemiştir. 202 gelip gövdesi okunamazsa istek kabul edilmiş sayılır, `operationId` boş kalır.
-- Provider'ın hata biçimindeki 400 yanıtında `context` (örneğin `$.to[17].address`) hatalı kişiyi gösterir. O kişi `failed` olur, diğerleri `pending` durumuna döner ve hakları yanmaz. `context` bir kişiyi göstermiyorsa kampanyanın o kanalı `request_rejected` nedeniyle iptal edilir ve satırlar `skipped` olur.
+- Provider'ın hata biçimindeki 400 yanıtında `errors[]` birden çok hata taşıyabilir; `context` (örneğin `$.to[17].address`) hatalı kişiyi gösterir. Bütün hatalar kişi gösteriyorsa o kişiler `failed` olur, diğerleri `pending` durumuna döner ve hakları yanmaz. İstekte olmayan bir sıra numarası tanınmayan hatadır. Hatalardan biri kişi göstermiyorsa kampanyanın o kanalı `request_rejected` nedeniyle iptal edilir ve satırlar `skipped` olur.
 
 ### Belirsiz sonuç
 
 1. Yanıtsız kalan veya `sending` durumunda kalıp Valkey'de kabul kaydı bulunmayan satır `unknown` olur. Valkey kapalıysa kayıt yok sayılır.
 2. En az 10 saniye sonra provider'a `batch_id` ile sorulur, bulunamazsa 10 saniye sonra bir kez daha.
-3. Bulunan kişiler `provider_sent` veya bildirilen sonuç olur. Sorgunun kendisi hata alırsa "bulunamadı" sayılmaz, beklenip yeniden sorulur.
+3. Bulunan kişiler `provider_sent` veya bildirilen sonuç olur. Sorgunun kendisi hata alırsa (404 dahil) veya bütün sayfalar okunamazsa "bulunamadı" sayılmaz, beklenip yeniden sorulur. `batch_id` içindeki zamandan 1 saat sonra hâlâ yanıt yoksa satır `unconfirmed` olur ve yeniden gönderilmez.
 4. Bulunamayan satır hemen denenecek tekrar olur (`pending`, `retry`) ve izin kontrolü dahil zincire yeniden girer. İki tekrardan sonra hâlâ belirsizse `failed`, neden `unknown_outcome`.
 
 ### İptal ve bitiş
@@ -477,15 +477,59 @@ Gövde: `{"code": "…"}`; 500'de ayrıca `trace_id` bulunur. Fiber'ın kendi ha
 
 ## 9. Mock provider
 
-Davranışı Twilio'yu örnek alır (D42), birebir kopyası değildir.
+Davranışı Twilio'yu örnek alır (D42), birebir kopyası değildir. Uygulamanın Go tiplerini kullanmaz (D59).
 
 | Yol | Davranış |
 |---|---|
-| `POST /v1/{channel}/messages` | Tek `content` ve `to[]` alır. Her alıcıda `address`, `variables` ve `tags` bulunur. 202 ve `operationId` döner |
-| `GET /v1/{channel}/messages?batch_id=` | O batch'te kabul edilen kişilerin etiketlerini, durumunu ve hata kodunu döner |
-| `POST /admin/scenario` | Testler için sıradaki yanıtları ve webhook davranışını belirler |
-| `GET /admin/received` | Kabul edilen ve gerçekten "teslim edilen" mesajları verir |
+| `POST /v1/{channel}/messages` | Gönderim isteği. 202 ve `{"operationId": "…"}` döner |
+| `GET /v1/{channel}/messages?batch_id=&page_size=&page_token=` | O batch'te kabul edilen kişilerin durumu |
+| `POST /admin/scenario`, `DELETE /admin/scenario` | Testler için davranışı belirler, sıfırlar |
+| `GET /admin/received` | Kabul edilen ve gerçekten "teslim edilen" mesajları, değişkenleri yerleştirilmiş haliyle verir |
 
+### Sözleşme
+
+`/v1` istekleri `Authorization: Bearer` taşır. `{channel}`: `sms` veya `email`.
+
+**Gönderim:**
+
+```json
+{
+  "content": {"text": "…"},
+  "to": [{"address": "+90…", "variables": {"first_name": "Ayşe"}, "tags": {"delivery_id": "…", "batch_id": "…"}}]
+}
+```
+
+Email'de `content`, `subject` ve `html` alanlarını taşır. Provider `{{…}}` yerine değişkeni olduğu gibi koyar; bu yüzden email değişkenlerini uygulama HTML kaçışıyla yollar.
+
+**Hata:** `{"errors": [{"code": 21614, "message": "…", "context": "$.to[17].address"}]}`. `context` boş olabilir.
+
+**Sorgu yanıtı:** `{"messages": [{"tags": {…}, "status": "…", "error_code": null}], "pagination": {"next": null}}`. Sonucu olmayan kişinin durumu `queued` veya `sent`'tir. Sayfa varsayılan 50, en fazla 1.000 kişidir; uygulama 1.000 ister ve `next` boş olana kadar okur.
+
+**Webhook:**
+
+```json
+[{"event_id": "…", "occurred_at": "…", "status": "undelivered", "error_code": "30003", "to": "+90…", "tags": {"delivery_id": "…", "batch_id": "…"}}]
+```
+
+`status`: `delivered`, `undelivered`, `failed`, `deferred`, `spamreport`. `error_code` metindir, çünkü email kodları `5.1.1` gibidir. `X-Provider-Timestamp` (Unix saniyesi) ve `X-Provider-Signature` başlıkları gelir. İmza, `timestamp + "." + ham gövde` üzerinden HMAC-SHA256'dır (hex). Her yeniden deneme yeni zamanla imzalanır.
+
+### Senaryo
+
+```json
+{
+  "channel": "sms",
+  "responses": [{"status": 429, "retry_after": "30"}, {"status": 202, "no_reply": true}, {"status": 400, "body": "<html>…"}],
+  "outcomes": [{"address": "+90…", "error_code": "30003", "times": 2}],
+  "webhooks": {"delay_ms": 500, "duplicate": true, "shuffle": true, "drop": false}
+}
+```
+
+- `responses` sırayla birer kez kullanılır, bitince normal davranış sürer. `outcomes` içinde adres yoksa kural herkese uygulanır.
+- Kanalda senaryo varken rastgele hatalar kapalıdır.
+
+### Davranış
+
+- Durum bellektedir. Sorulan batch kayıtlı değilse ve `batch_id` içindeki zaman mock'un açılışından eskiyse boş liste değil 503 döner.
 - Kanal başına kayan 1 saniyelik pencerede 100 alıcı sınırını kendisi uygular.
 - Sonuçları imzalı webhook ile, etiketleri geri yollayarak bildirir. SMS webhook'u 5xx yanıtında yeniden denenmez, email webhook'u uzayan aralıklarla yeniden denenir.
 - Rastgele hata, gecikme ve 429 oranları ayardan gelir. `Retry-After` sırayla saniye ve HTTP tarihi olarak döner.

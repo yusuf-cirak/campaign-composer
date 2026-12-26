@@ -273,7 +273,7 @@ Hatanın bir kısmı istek yanıtında, kişiye ait olanlar webhook ile sonradan
 | 503, bağlantı kurulamadı | Kanal 60 saniyeye kadar uzayan aralıklarla dener, kimsenin hakkı yanmaz | Kesinti sağlam kişileri `failed` yapmamalı |
 | Belirsiz: timeout, 500, 502, 504, çökme | D22 | Gidip gitmediği bilinmiyor |
 | 401, 403 | Kanal durur, alarm verir | Hata bizde; alıcılar `failed` olmamalı |
-| Tüm istek 400, hatalı kişi belli | O kişi `failed`, kalanlar yeniden sıraya girer | Tek bozuk kayıt diğerlerini engellemez |
+| Tüm istek 400, bütün hatalar kişi gösteriyor | O kişiler `failed`, kalanlar yeniden sıraya girer | Bozuk kayıtlar diğerlerini engellemez |
 | Tüm istek 400, neden provider'ın hata biçiminde ama kişi belli değil | Kampanyanın o kanalı iptal edilir (D44) | İstek tek kampanyaya aittir, sorun içeriktedir |
 | Tüm istek reddedildi, neden tanınmıyor: okunamayan 400, 3xx, diğer 4xx | Kanal durur, dakikada bir denenir, kimsenin hakkı yanmaz | Nedeni bilinmeyen hatada geri alınamaz iptal yapılmaz |
 | Batch'teki herkes sonradan tanınmayan hata aldı, kanalda hiç teslim yok | O kişiler `failed`, kanal bir dakika durur | Aynı hatayla binlerce kişi harcanmaz |
@@ -284,6 +284,8 @@ Başlatmadan 24 saat sonra hâlâ gönderilememiş kişi `failed` olur. `Retry-A
 
 ### D22. Belirsiz sonuç önce provider'a sorulur, bulunamazsa tekrar gönderilir
 **Karar:** Yanıtsız kalan istekte sıra şöyledir: önce `deliveries` satırına bakılır, `sending` değilse iş biter. `sending` kaldıysa Valkey'deki kabul kaydına bakılır. Kayıt yoksa provider'a `batch_id` etiketiyle iki kez sorulur. Orada da yoksa izin yeniden kontrol edilir ve kişi yeni bir batch ile, en fazla 2 kez, tekrar gönderilir.
+
+**Sorgu yanıt vermezse** kişi "bulunamadı" sayılmaz. Gönderimden bir saat sonra hâlâ yanıt yoksa `unconfirmed` olur ve tekrar gönderilmez; yoksa kampanya hiç tamamlanmazdı.
 
 **Kabul kaydı:** Provider isteği kabul edince ayrı bir goroutine, batch'in `operationId` değerini Valkey'e yazar. Ana akış bunu beklemez ve aynı anda Postgres'e yazar. Kaydın bulunması kanıttır, bulunmaması "gitmedi" demek değildir.
 
@@ -304,6 +306,21 @@ Başlatmadan 24 saat sonra hâlâ gönderilememiş kişi `failed` olur. `Retry-A
 
 **Elenen seçenekler:** [ADR 0017](docs/adr/0017-twilio-ornek-alindi.md)
 
+### D59. Provider sözleşmesi tek biçimdir, mock kendi tiplerini yazar
+**Karar:** SMS ve email aynı istek, sorgu ve webhook biçimini kullanır. Alanlar [spec §9](docs/spec.md)'dadır.
+
+- **Ayrı kod:** Mock provider uygulamanın tiplerini kullanmaz. İki taraf elle yazılmış aynı örnek JSON dosyalarına ve sabit bir imza örneğine karşı test edilir.
+- **"Bulunamadı"** yalnızca bütün sayfalar okunduktan sonra söylenir. 404 ve diğer hatalar "bulunamadı" değildir.
+- **Webhook** olay dizisidir. Bozuk tek olay atlanır ve sayılır, kalanlar işlenir. Yeniden denenen webhook yeni zamanla imzalanır.
+- **İsimler** email'e HTML kaçışıyla yazılır; bunu göndermeden önce biz yaparız.
+- **Mock'un durumu** bellektedir. Yeniden başlayınca, tanımadığı eski batch için "yok" demez, 503 döner.
+
+**Neden:** Ortak tip, sözleşme hatasını iki tarafta birden gizler. Yanlış bir "bulunamadı" kişiye ikinci mesajı yollatır. Provider ismi HTML'e olduğu gibi koyar; kaçış yapılmazsa isim alanı email'e link ekleyebilir.
+
+**Bilinen sınır:** Mock yeniden başlayınca bekleyen webhook'ları kaybolur; o kişiler süresi dolunca `unconfirmed` olur.
+
+**Elenen seçenekler:** [ADR 0032](docs/adr/0032-provider-sozlesmesi.md)
+
 ### D43. Sonuç webhook ile gelir, gelmezse kontrol işi sorar
 **Karar:** Kabul edilen gönderim `provider_sent` olur. `api` webhook'un imzasını doğrular, olayı ve onu işleyecek River işini aynı transaction'da yazar, 200 döner. `worker` olayları toplu işler. Olay kimliği unique'tir.
 
@@ -320,7 +337,7 @@ Başlatmadan 24 saat sonra hâlâ gönderilememiş kişi `failed` olur. `Retry-A
 
 **Sistem**, iki durumda kendisi iptal eder:
 - Kanalda henüz hiç teslim yokken bir batch'in tamamı içerik nedeniyle (örneğin spam filtresi) reddedilirse.
-- Provider isteğin tamamını kendi hata biçimiyle reddeder ve hatalı kişiyi göstermezse.
+- Provider isteğin tamamını kendi hata biçimiyle reddeder ve hatalardan en az biri kişi göstermezse.
 
 Nedeni tanınmayan toplu hatada iptal etmez; kanal durur ve dakikada bir denenir (D21).
 

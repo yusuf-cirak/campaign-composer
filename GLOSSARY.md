@@ -114,7 +114,7 @@ Yola çıkmış olabilecek ama sonucu henüz bilinmeyen gönderim: yoldaki, beli
 Provider'ın, mesajın alıcıya ulaştığını bildirmesi.
 
 **Doğrulanamayan** (`unconfirmed`):
-Kabul edilen ama sonucu süresi içinde öğrenilemeyen gönderim.
+Gitmiş olabilecek ama sonucu süresi içinde öğrenilemeyen gönderim.
 
 **Webhook olayı** (`webhook event`):
 Provider'ın bir gönderimin sonucunu sonradan bildirmesi.
