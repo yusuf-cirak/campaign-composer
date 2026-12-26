@@ -31,7 +31,7 @@ Onaylanmış ekranlar, kütüphaneler ve yaklaşım; `web/` altında sahte API y
 - [Ana sayfa ve canlı yazım](issues/10-ana-sayfa-ve-canli-yazim.md): İstek yazma, geçmiş, canlı yazım, koşul onayı, ret ve hata ekranları çalışır; taslak olayına `replay` alanı eklendi.
 - [Hazırlık adımları ve başlatma](issues/11-hazirlik-adimlari.md): Kitle, Mesajlar ve Kontrol adımları, elle düzeltme, talimat, 409 seçimi ve başlatma onayı çalışır; neden kodları spec §8'e yazıldı.
 - [Canlı takip ekranı](issues/12-takip-ekrani.md): sayılar, nedenler, geri sayımlar, **Durdur**, **Devam et** ve **Bitir** çalışır; neden kodları ve `server_time` kuralı spec §8'e yazıldı.
-- [Prototipin son kontrolü](issues/13-son-kontrol.md): klavye odağı, en kötü veri, azaltılmış hareket ve kaydedilmemiş metin düzeltildi, kullanılmayan alanlar silindi; kullanıcının ekran onayı bekleniyor.
+- [Prototipin son kontrolü](issues/13-son-kontrol.md): klavye odağı, en kötü veri, azaltılmış hareket ve kaydedilmemiş metin düzeltildi, kullanılmayan alanlar silindi; kullanıcı ekranları onayladı.
 
 ## Not yet specified
 

@@ -1,7 +1,7 @@
 # Prototipin son kontrolü
 
 Type: task
-Status: claimed
+Status: resolved
 Blocked by: 11, 12
 
 ## Question
@@ -16,12 +16,12 @@ Prototip bütün olarak denetlenir, `frontend.md` ve `spec.md` ile uyumu kontrol
 - [x] İstekten başlatmaya ve durdurmaya kadar bütün akış yalnızca klavyeyle tamamlanır
 - [x] Azaltılmış hareket açıkken hiçbir bilgi kaybolmaz
 - [x] Ekranın kullandığı her alan `frontend.md` ve `spec.md` içindedir, kullanılmayan alan silinir
-- [ ] Kullanıcı bütün senaryoları tarayıcıda görür ve ekranları onaylar
+- [x] Kullanıcı bütün senaryoları tarayıcıda görür ve ekranları onaylar
 - [x] Denenemeyenler (gerçek telefon, Firefox, Safari, gerçek ekran okuyucu) açıkça yazılır
 
 ## Answer
 
-Kullanıcı onayı bekleniyor; diğer kriterler kanıtlandı. Akış, azaltılmış hareket, taşma ve ayrılma testleri `web/src/flow.test.tsx` içindedir. En kötü veri `en-kotu-veri` senaryosuyla açılır.
+Kullanıcı ekranları 26 Aralık 2026'da onayladı. Akış, azaltılmış hareket, taşma ve ayrılma testleri `web/src/flow.test.tsx` içindedir. En kötü veri `en-kotu-veri` senaryosuyla açılır.
 
 ### Giderilenler
 
