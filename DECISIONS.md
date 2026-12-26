@@ -157,7 +157,7 @@ Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte
 **Neden:** "Aynı mesaj iki kez gitmez" kuralını uygulama kodu değil, veritabanı garanti eder.
 
 ### D14. SMS ve email ayrı yönetilir
-**Karar:** Her kanalın sırası, limiti, `Retry-After` beklemesi ve durdurulması ayrıdır. SMS ve email ayrı isteklerle gider, metinleri farklı olabilir.
+**Karar:** Her kanalın sırası, limiti, `Retry-After` beklemesi ve iptali ayrıdır. SMS ve email ayrı isteklerle gider, metinleri farklı olabilir.
 
 **Neden:** Bir kanaldaki sorun diğerini durdurmamalıdır. İki kanalı da sunan provider'larda bile limitler ve hatalar farklıdır.
 
@@ -171,7 +171,7 @@ Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte
 - River yarıda kalan **işi** tekrar başlatır. Hangi **mesajın** tekrar gönderileceğine D21 ve D22'ye göre bizim kodumuz karar verir. AI'ın yeniden çağrılıp çağrılmayacağına da bizim kodumuz karar verir (D27).
 - River çöken bir işi varsayılan olarak [1 saat sonra](https://riverqueue.com/docs/maintenance-services) kurtarır. Bizde gönderim işinin zaman aşımı 30 saniye, kurtarma süresi 60 saniyedir. Alıcı hazırlama işinin zaman aşımı 5 dakikadır.
 
-**Bilinen sınır:** River henüz 1.0 değildir (v0.51.3, 18 Aralık 2026). Sürüm sabitlenir. Karar dokümana dayanır, deneme yapılmadı.
+**Bilinen sınır:** River henüz 1.0 değildir (v0.51.3, 18 Aralık 2026). Sürüm sabitlenir. Zincir, çökme ve kilit davranışı denendi ([ADR 0028](docs/adr/0028-kilit-sirasi.md)).
 
 **Elenen seçenekler:** [ADR 0005](docs/adr/0005-river-secildi-nats-cikarildi.md)
 
@@ -197,9 +197,9 @@ Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte
 **Elenen seçenekler:** [ADR 0006](docs/adr/0006-kisi-kaydi-deliveries.md)
 
 ### D18. Kişileri hazırlama işi tekrar çalışabilir
-**Karar:** Kurala uyanlar `deliveries` tablosuna yazılır, var olanlar atlanır, bitince `expanded_at` yazılır.
+**Karar:** Kişiler, kanallar, sayaçlar, kampanyanın `sending` durumu, `expanded_at` ve ilk gönderim işi tek transaction'da yazılır. Yarıda kalan hazırlamadan geriye hiçbir şey kalmaz. Bu sırada kitlesi 0'a düşen kanal, hedef 0 ile hemen `completed` olur.
 
-**Neden:** "Bu kampanyanın bir kaydı varsa iş yapılmıştır" kontrolü, yazma yarıda kesilirse kalan kişileri sessizce kaybeder.
+**Neden:** "Bu kampanyanın bir kaydı varsa iş yapılmıştır" kontrolü, yazma yarıda kesilirse kalan kişileri sessizce kaybeder. 10.000 müşteride iki kanalın yazılması 256 ms sürdü ([ölçüm](docs/adr/0028-kilit-sirasi.md)); sayfalara bölmek gerekmez.
 
 ### D19. Kanal başına tek gönderim zinciri vardır, her turda tek kampanya gider
 **Karar:** Her kanalda aynı anda tek bir River gönderim işi çalışır. İş sırası gelen kampanyayı seçer, en fazla 100 kişisini alır, sırasını bekler, izinleri kontrol eder ve tek istekle gönderir. Kabul sonucunu, kampanya sayaçlarını ve sonraki işi aynı transaction'da yazar.
@@ -215,16 +215,35 @@ Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte
 - Bir milyon kişilik kampanya, 50 kişilik kampanyayı saatlerce bekletmez.
 - Gönderim işleri aynı satır için yarışmaz, kendi sahiplenme kodumuz gerekmez.
 
-**Sayaçlar:** Gönderim, webhook, kontrol ve bitirme işleri aynı satırlara yazabilir. Hepsi önce `deliveries`, sonra `campaign_stats` satırlarını aynı sırayla kilitler. Sayaç yalnızca durumu gerçekten değişen satır kadar değişir.
+**Sayaçlar:** Sayaç, durumu değiştiren transaction'da ve yalnızca gerçekten değişen satır kadar değişir. Kilit sırası D55'tedir.
 
-**Zincir koparsa:** 5 saniyede bir çalışan periyodik iş, bekleyen kişi varsa zinciri yeniden başlatır.
+**Zincirin sonu:** İş önce kendini bitmiş yazar, sonra bekleyen var mı diye bakar. O sırada yeni kişi eklenirse ya bu iş onu görür ya da yeni iş açılır; kişi işsiz kalmaz. 5 saniyede bir çalışan periyodik iş yalnızca yedektir.
+
+**Zinciri uyandırma:** Hazırlama, yeni tekrar açan webhook ve periyodik iş aynı fonksiyonu kullanır. Sonraki tur ileri bir saate kuruluysa öne çekilir; yoksa yeni kampanya, eski bir tekrarın 15 dakikasını beklerdi.
+
+**Donup uyanan worker:** Yerine başka iş başlamışsa mesaj sonuçlarını yazar, ama zincire dokunmaz.
 
 **Bilinen sınırlar:**
 - 10'ar kişilik 10 kampanya, 1 yerine yaklaşık 10 saniye sürer.
 - Aynı kanalda paralel gönderim yoktur. Provider yaklaşık 1 saniyeden yavaşsa hız düşer; 3 saniyede yaklaşık 33 mesaj/sn (hesap).
-- Worker çökerse o kanal, iş kurtarılana kadar yaklaşık 1 dakika durur.
+- Worker çökerse o kanal, iş kurtarılana kadar yaklaşık 1-1,5 dakika durur (79 saniye ölçüldü).
 
 **Elenen seçenekler:** [ADR 0008](docs/adr/0008-kanal-basina-tek-zincir.md)
+
+### D55. Gönderim sırasında önce kampanya kanalı kilitlenir
+**Karar:** Başlatılmış kampanyanın gönderimlerini değiştiren her transaction önce `campaign_channels` satırını kilitler. Satırlar kilit alındıktan sonra, ayrı bir sorguyla okunur; yeni duruma `domain` içindeki saf bir fonksiyon karar verir.
+
+- Bütün tablolar için tek kilit sırası vardır ([spec §6](docs/spec.md)).
+- Kanalı ve kampanyayı kapatan kontrolü, kanalı kilitleyen her transaction en sonda yapar.
+- Provider ve AI çağrılırken açık transaction yoktur.
+- Hazırlık ekranındaki düzenlemeler kilitle değil, `version` ile korunur (D40).
+- Takılan kampanyayı arayan onarım işi yazılmaz; açık kanalda her zaman yapılacak iş kaldığı testlerde tek sorguyla kanıtlanır.
+
+**Neden:** Kilit olmadan son iki sonuç aynı anda gelince iki iş de öbürünü sürüyor sanır; denemede 500 kampanyanın 499'u `sending` durumunda kaldı, kilitle hiçbiri kalmadı. Kanal ayrıca iptal edildikten sonra kişi yeniden sıraya dönemez. Onarım işi, kilit hatasını gizlerdi.
+
+**Bilinen sınır:** Aynı kampanya kanalının işleri birbirini bekler. Saniyede 100 sonuç gelirken 100 kişinin yazılması p99 7,3 ms yerine 8,9 ms sürdü.
+
+**Elenen seçenekler:** [ADR 0028](docs/adr/0028-kilit-sirasi.md)
 
 ### D20. Kanal başına saniyede en fazla 100 mesaj, worker sayısından bağımsızdır
 **Karar:** Bütün worker'lar her kanal için veritabanındaki tek satırdan sıra alır. Sıralar 1,05 saniye aralıklıdır ve bir sırada en fazla 100 mesaj gider. Sırasına 50 ms'den fazla geç kalan worker göndermez, yeni sıra alır. Aktif kampanyalar turları sırayla alır (D19).
@@ -247,15 +266,15 @@ Hatanın bir kısmı istek yanıtında, kişiye ait olanlar webhook ile sonradan
 | Kalıcı adres hatası | Tekrar yok, `failed`; adres D45'e göre kapatılır | Tekrar sonucu değiştirmez |
 | STOP | `skipped`, o kanalın izni kapanır | Alıcı mesaj istemiyor |
 | Spam şikâyeti | Gönderim `delivered` kalır, o kanalın izni kapanır | Mesaj ulaşmıştır, kişi yenisini istemiyor |
-| İçerik reddi | Tekrar yok, `failed`; herkes reddedilirse D44 | Aynı metin yine reddedilir |
+| İçerik reddi | Tekrar yok, `failed`; metin herkeste reddedilirse D44 | Aynı metin yine reddedilir |
 | 429 | Kanal `Retry-After` kadar durur, kimsenin hakkı yanmaz | Sorun kişide değil kanalda |
 | 503, bağlantı kurulamadı | Kanal 60 saniyeye kadar uzayan aralıklarla dener, kimsenin hakkı yanmaz | Kesinti sağlam kişileri `failed` yapmamalı |
 | Belirsiz: timeout, 500, 502, 504, çökme | D22 | Gidip gitmediği bilinmiyor |
 | 401, 403 | Kanal durur, alarm verir | Hata bizde; alıcılar `failed` olmamalı |
 | Tüm istek 400, hatalı kişi belli | O kişi `failed`, kalanlar yeniden sıraya girer | Tek bozuk kayıt diğerlerini engellemez |
-| Tüm istek 400, hatalı kişi belli değil | Kampanyanın o kanalı durdurulur (D44) | İstek tek kampanyaya aittir, sorun içeriktedir |
+| Tüm istek 400, hatalı kişi belli değil | Kampanyanın o kanalı iptal edilir (D44) | İstek tek kampanyaya aittir, sorun içeriktedir |
 
-Başlatmadan 24 saat sonra hâlâ gönderilememiş kişi `failed` olur; durdurulan süre sayılmaz. `Retry-After` saniye ve HTTP tarihi formatlarında okunur. Sınıf yalnızca HTTP koduna değil, provider'ın hata koduna da bakılarak seçilir.
+Başlatmadan 24 saat sonra hâlâ gönderilememiş kişi `failed` olur. `Retry-After` saniye ve HTTP tarihi formatlarında okunur. Sınıf yalnızca HTTP koduna değil, provider'ın hata koduna da bakılarak seçilir.
 
 **Elenen seçenekler:** [ADR 0010](docs/adr/0010-retry-ve-belirsiz-sonuc.md)
 
@@ -292,18 +311,22 @@ Başlatmadan 24 saat sonra hâlâ gönderilememiş kişi `failed` olur; durdurul
 
 **Elenen seçenekler:** [ADR 0017](docs/adr/0017-twilio-ornek-alindi.md)
 
-### D44. Kampanyanın bir kanalı durdurulabilir
-**Sistem durdurur:** Bir turdaki herkes kampanyadan kaynaklanan aynı nedenle (örneğin spam filtresi) reddedilirse. Kişilerden kaynaklanan nedenler durdurmaz.
+### D44. Kampanyanın bir kanalı iptal edilebilir
+**Pazarlamacı:** Süren gönderimde **İptal et** düğmesiyle. İptal geri alınamaz; duraklatma ve devam ettirme yoktur.
 
-**Pazarlamacı durdurur:** Süren gönderimde **Durdur** düğmesiyle.
+**Sistem**, iki durumda kendisi iptal eder:
+- Kanalda henüz hiç teslim yokken bir batch'in tamamı içerik nedeniyle (örneğin spam filtresi) reddedilirse.
+- Provider isteğin tamamını reddeder ve hatalı kişiyi göstermezse.
 
-**Sonra:** Pazarlamacı **Devam et** veya **Bitir** seçer. Devam ederse aynı neden kanalı yeniden durdurmaz. Bitirirse kalanlar `skipped` olur. 24 saat karar verilmezse sistem bitirir. Durdurulan kampanyanın metni değiştirilemez; diğer kampanyalar ve kanallar sürer.
+**Sonra:** Bekleyenler `skipped` olur, yoldaki mesajların sonucu işlenir. Diğer kanal ve diğer kampanyalar sürer. Ekran iptal nedenini gösterir.
 
-**Tamamlanma:** Gönderilecek ve tekrar denenebilecek kimse kalmayınca kanal, iki kanal da bitince kampanya `completed` olur. SMS sonuçları beklenir, çünkü tekrar gerektirebilir. Email sonuçları beklenmez, çünkü email'i biz tekrar etmeyiz. Sonradan gelen sonuçlar sayıları günceller.
+**Tamamlanma:** Gönderilecek ve tekrar denenebilecek kimse kalmayınca kanal `completed` olur. SMS sonuçları beklenir, çünkü tekrar gerektirebilir. Email sonuçları beklenmez, çünkü email'i biz tekrar etmeyiz. İptal edilen kanalda tekrar açılmadığı için hiçbir kanalın sonucu beklenmez. İki kanal da kapanınca kampanya `completed` olur. Sonradan gelen sonuçlar sayıları günceller.
 
-**Neden:** Reddedilen metni binlerce kişiye daha denemek boşunadır. Metin değişseydi insanlar aynı kampanyada farklı mesaj alırdı. Unutulan kampanya haftalar sonra eski bir teklifi göndermemelidir.
+**Neden:** Reddedilen metni binlerce kişiye daha denemek boşunadır. Tek ve kesin bir karar, yarım kalmış gönderim, karar süresi ve unutulan kampanya sorunlarını hiç doğurmaz. İptal geri alınamadığı için, metni daha önce birine ulaşmış kampanyayı sistem iptal etmez; son turda tek kalan kişinin reddi bütün kanalı kapatmamalıdır.
 
-**Bilinen sınır:** Ret sonradan geldiği için durdurmadan önce birkaç tur daha gidebilir. Provider'a verilmiş mesaj geri alınamaz.
+**Bilinen sınır:** Ret sonradan geldiği için iptalden önce birkaç tur daha gidebilir. Provider'a verilmiş mesaj geri alınamaz. Teslimler başladıktan sonra gelen retlerde kararı pazarlamacı verir.
+
+**Elenen seçenekler:** [ADR 0010](docs/adr/0010-retry-ve-belirsiz-sonuc.md)
 
 ### D45. Kalıcı hata veren adres kapatılır
 **Karar:** Adres kanal bazında kapatılır; neden, provider kodu, kampanya ve tarih saklanır. Kapalı adres kitleye girmez.
@@ -386,7 +409,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 ## Arayüz
 
 ### D46. Arayüz iki sayfadır
-**Karar:** `/` istek kutusunu, örnek istekleri ve geçmiş kampanyaları gösterir. `/campaigns/$id` kampanyanın durumuna göre hazırlık veya canlı takip görünümünü açar; başlatma onayı bu sayfada bir penceredir. Her işlem telefonda da çalışır, ama tasarım masaüstü önceliklidir. Telefonda takip, **Durdur**, **Devam et** ve **Bitir** ayrıca tasarlanır.
+**Karar:** `/` istek kutusunu, örnek istekleri ve geçmiş kampanyaları gösterir. `/campaigns/$id` kampanyanın durumuna göre hazırlık veya canlı takip görünümünü açar; başlatma onayı bu sayfada bir penceredir. Her işlem telefonda da çalışır, ama tasarım masaüstü önceliklidir. Telefonda takip ve **İptal et** ayrıca tasarlanır.
 
 **Kampanyanın adı yoktur.** Listede isteğin başı, oluşturma tarihi ve saati, kanallar ve durum görünür; alıcıları hazırlanmış kampanyada kanal başına hedef de yazar. Elenen seçenekler: [ADR 0021](docs/adr/0021-kampanya-adi-yoktur.md)
 
@@ -406,7 +429,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 - **Üretim sürerken** diğer kartlara yazılabilir, ama kaydetme, talimat, anahtarlar ve başlatma bitene kadar kapalıdır. Beklerken basılan işlem sıraya alınmaz.
 - **Elle düzenleme** Kaydet ve Vazgeç ile yapılır. Kaydedilmemiş değişiklik varken başlatma ve o kartın talimatı kapalıdır; sayfadan çıkmak onay ister.
 - **409 gelince** yazılan metin silinmez. Başlatma hiçbir zaman otomatik tekrarlanmaz.
-- **Başlat, Durdur, Devam et ve Bitir** onay penceresi ister.
+- **Başlat** ve **İptal et** onay penceresi ister.
 
 **Neden:** Hazır kitle, içerik hatası yüzünden kaybolmamalıdır. Bir anahtar habersiz para harcamamalıdır. Sıraya alınan işlem, AI'ın yeni metni görülmeden onu silebilir veya binlerce kişiye gönderebilirdi. Otomatik kayıt, üretimle ve `version` ile sürekli çakışırdı.
 
@@ -415,14 +438,14 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 ### D49. Görsel yön "Sayım"dır, yalnızca açık tema vardır
 **Karar:**
 - **Ana fikir:** Kitledeki her kişinin hesabı verilir. Kitle kartındaki hedef sayı, gönderimde durumlara göre dolan çubuğa dönüşür. Durum sayılarının toplamı her an hedefe eşittir. Çubuk tek başına kullanılmaz, yanında işaretli liste durur.
-- **Durumlar renksiz de ayrılır:** Her durumun kendi şekli, dolgu deseni ve yazısı vardır. Durdurma kişinin değil kanalın durumudur; sayı olarak değil, kanalın üstünde şerit olarak görünür.
+- **Durumlar renksiz de ayrılır:** Her durumun kendi şekli, dolgu deseni ve yazısı vardır. İptal kişinin değil kanalın durumudur; sayı olarak değil, kanalın üstünde şerit olarak görünür.
 - **Her rengin tek anlamı vardır:** Petrol teslim, çizgili petrol sonuç bekleyen, kırmızı başarısızlık ve form hatası, hardal doğrulanamayandır. Düğmeler koyu yazı rengindedir. Kanalların kendi rengi yoktur.
 - **"Sonuç bekleniyor"** sayısı kabul edilenleri (`provider_sent`), yoldakileri (`sending`) ve belirsizleri (`unknown`) birlikte gösterir.
 - **Tema:** Yalnızca açık. Renkler anlamlarıyla adlandırılır, koyu tema sonradan ekran kodu değişmeden eklenebilir.
 - **Yazı tipi:** Geologica. `@fontsource-variable/geologica` paketiyle uygulamanın içinden yüklenir.
 - **Hareket:** Yalnızca bir değişikliği anlatır. Rakamlar sayarak artmaz, sayfa açılışında animasyon yoktur.
 
-**Neden:** Gönderim binlerce kişiye gider ve geri alınamaz; pazarlamacı kimin ne olduğunu eksiksiz görmelidir. "Kabul edildi" müşterinin kabulü, "gönderildi" ise ulaştı sanılır. Yoldaki kişi "gönderilecek" sayılsaydı **Bitir** penceresi, mesajı alabilecek kişiler için "gönderilmeyecek" derdi. Tek tema, her durumun iki kez denetlenmesini önler.
+**Neden:** Gönderim binlerce kişiye gider ve geri alınamaz; pazarlamacı kimin ne olduğunu eksiksiz görmelidir. "Kabul edildi" müşterinin kabulü, "gönderildi" ise ulaştı sanılır. Yoldaki kişi "gönderilecek" sayılsaydı **İptal et** penceresi, mesajı alabilecek kişiler için "gönderilmeyecek" derdi. Tek tema, her durumun iki kez denetlenmesini önler.
 
 **Bilinen sınır:** Çubukta çok küçük parçalar zor görünür. Doğru sayı listeden okunur. Belirsiz kişi provider'da bulunamazsa yeniden sıraya girer ve "Sonuç bekleniyor" sayısı azalır.
 
@@ -445,15 +468,14 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 ### D51. Takip ekranında her kanalın kendi kartı vardır
 **Karar:**
-- **Kart:** SMS ve email yan yana iki karttır; telefonda SMS üstte, email altta durur. Kartta sırayla kanalın durumu ve **Durdur**, varsa karar kutusu veya bekleme notu, çubuk ve yedi durumun listesi bulunur.
-- **Kanal satırı:** Kartlar alt altayken üstte iki kanalın adı ve durumu yan yana durur, kaydırınca da görünür kalır. Durdurulan kanal koyu renkte "Karar bekliyor" yazar. Dokununca ekran o kanalın kartına iner.
+- **Kart:** SMS ve email yan yana iki karttır; telefonda SMS üstte, email altta durur. Kartta sırayla kanalın durumu ve **İptal et**, varsa iptal nedeni veya bekleme notu, çubuk ve yedi durumun listesi bulunur.
+- **Kanal satırı:** Kartlar alt altayken üstte iki kanalın adı ve durumu yan yana durur, kaydırınca da görünür kalır. İptal edilen kanal "İptal edildi" yazar. Dokununca ekran o kanalın kartına iner.
 - **Liste:** Sayısı 0 olan durum da soluk olarak görünür. Atlanan, başarısız ve doğrulanamayan sayılarının nedenleri kendi satırının altındadır.
-- **Karar kutusu:** Durdurulan kanalın neden durduğunu, kaç kişinin beklediğini, kalan süreyi ve devam etmenin sonucunu yazar. **Devam et** ve **Bitir** bu kutudadır.
-- **Onay pencereleri:** **Durdur**, **Devam et** ve **Bitir** onay ister, odak **Vazgeç** düğmesinde başlar.
+- **Onay penceresi:** **İptal et**, kaç kişiye gönderilmeyeceğini ve geri alınamayacağını yazar. Odak **Vazgeç** düğmesinde başlar.
 - **Metinler ve kural:** **Giden metinler ve kural** bağlantısıyla salt okunur pencerede açılır.
 - **Bağlantı koparsa** son sayılar saatleriyle kalır ve gönderimin bu ekrandan bağımsız sürdüğü yazılır.
 
-**Neden:** Kanallar ayrı durur ve ayrı biter (D14, D44). Kararı verirken gereken neden ve sayılar aynı kartta olur. Kanal satırı olmasaydı telefonda SMS sürerken durdurulan email, kaydırılmadan görülmezdi.
+**Neden:** Kanallar ayrı iptal edilir ve ayrı biter (D14, D44). Kararı verirken gereken sayılar aynı kartta olur. Kanal satırı olmasaydı telefonda SMS sürerken iptal edilen email, kaydırılmadan görülmezdi.
 
 **Elenen seçenekler:** [ADR 0024](docs/adr/0024-takip-yerlesimi.md)
 
@@ -461,12 +483,12 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 **Karar:**
 - **Açılış:** Her bağlantı önce kampanyanın tam durumunu, sonra AI yazıyorsa taslağı yollar. Ekran kaldığı yeri bildirirse yalnızca eksik parçalar, bildirmezse taslağın tamamı gelir. Önceden yazılmış metin harf harf oynatılmaz, hemen görünür.
 - **Değişiklikler:** Durum, metin, kanal veya sayı değişince tam durum yeniden gelir. Başka sekmenin veya sistemin yaptığı değişiklik de böyle görünür. Yazılmakta olan metin silinmez.
-- **Ekranda tek yer:** Kampanyanın durumu ve sayıları TanStack Query cache'indedir. Akan taslak yalnızca hazırlık ekranının kendi state'indedir ve kesin metin gelince silinir. Bağlantı açıkken cache'e bağlantı yazar; Query kendiliğinden yeniden çekmez, yoldaki eski istek yazmadan önce iptal edilir. Ekrandakinden önce okunmuş durum (`server_time`) atılır; yoksa **Durdur**'dan hemen sonra gelen eski durum kanalı yeniden sürüyor gösterir.
+- **Ekranda tek yer:** Kampanyanın durumu ve sayıları TanStack Query cache'indedir. Akan taslak yalnızca hazırlık ekranının kendi state'indedir ve kesin metin gelince silinir. Bağlantı açıkken cache'e bağlantı yazar; Query kendiliğinden yeniden çekmez, yoldaki eski istek yazmadan önce iptal edilir. Ekrandakinden önce okunmuş durum (`server_time`) atılır; yoksa **İptal et**'ten hemen sonra gelen eski durum kanalı yeniden sürüyor gösterir.
 - **Kopma:** Tarayıcı denemeyi bıraktıysa ekran 1, 2, 4, 8 ve en fazla 15 saniye arayla, rastgele sapmayla yeni bağlantı açar. 3 saniye sonra şerit çıkar. Üç başarısız denemeden sonra durum ayrıca 5 saniyede bir API'den alınır. API 404 dönerse deneme biter.
 - **Susan bağlantı:** Sunucu 15 saniyede bir sinyal yollar. 35 saniye hiçbir şey gelmezse bağlantı yenilenir.
 - **Sekmeler:** Gizli sekme 10 saniye sonra bağlantısını kapatır, görününce açar. Sonucu kesinleşmiş kampanyada bağlantı açık tutulmaz.
 - **AI yeniden çağrılırsa** yarım metin silinir ve "Yazım yarıda kaldı, baştan yazılıyor" yazar. Bunu ekranın bağlantısı değil, sunucunun olayı bildirir. Ekran o sırada kopuksa dönünce süren yazımı, bittiyse son hali alır.
-- **Ekran okuyucu:** Akan metin ve sayılar duyurulmaz. Yalnızca dönüm noktaları duyurulur: metnin yazılmaya başlaması ve hazır olması, kanalın durması, kampanyanın tamamlanması.
+- **Ekran okuyucu:** Akan metin ve sayılar duyurulmaz. Yalnızca dönüm noktaları duyurulur: metnin yazılmaya başlaması ve hazır olması, kanalın iptal edilmesi, kampanyanın tamamlanması.
 
 **Neden:** Sayfa yenilenince tarayıcı kaldığı yeri bildirmez, yeniden bağlanırken gelen tek bir 502 denemeyi bitirir ve geç gelen API yanıtı yeni veriyi ezer ([ölçümler](docs/wayfinder/frontend/issues/04-sse-arastirmasi.md)). Yeniden bağlanmak AI'ı hiçbir zaman çağırmaz.
 

@@ -11,7 +11,6 @@ Bu dosya her ekranın backend'den istediği veriyi ve spec'teki eksikleri tutar.
 | Kanal başına hedef, yalnızca alıcıları hazırlanmış kampanyada | Listede kampanyanın büyüklüğü |
 | 422 `test_mode_example_only` | Yazılan metin kalır, altında açıklama ve örnekler görünür |
 | Kampanya durumu | Listedeki durum adı |
-| Durdurulmuş kanal var mı, en yakın karar süresinin bitişi | "Karar bekliyor" ve listenin başına alma |
 | Eski kampanyanın isteği | Reddedilen veya başarısız istekle kutuyu doldurma |
 
 ## `/campaigns/$id`, hazırlık
@@ -36,11 +35,11 @@ Bu dosya her ekranın backend'den istediği veriyi ve spec'teki eksikleri tutar.
 | Veri | Neden |
 |---|---|
 | Kampanya durumu, `failed` ise nedeni | Alıcı hazırlama hatası |
-| Kanal durumu, `paused_at`, durduran, durdurma nedeni, etkilenen kişi, karar süresinin bitişi | Karar kutusu; Durdur, Devam et ve Bitir |
+| Kanal durumu ve iptal nedeni | **İptal et** düğmesi, iptal edilen kanalın nedeni |
 | Bekleme nedeni ve bitişi | 429, 503 ve reddedilen anahtar için geri sayım |
 | `server_time` | Geri sayımlar ve geç gelen eski durumu atmak |
 | Farklı kişi sayısı, hazırlama anında sabitlenmiş | Takip başlığındaki hedef |
-| Spec §7'deki sayılar ve nedenler | Takip görünümü ve Bitir penceresindeki kalan kişi sayısı |
+| Spec §7'deki sayılar ve nedenler | Takip görünümü ve iptal penceresindeki kalan kişi sayısı |
 | Başlatılan kural ve metinler | Salt okunur bölüm |
 
 ## Spec'te açık kalanlar

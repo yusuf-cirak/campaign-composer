@@ -26,6 +26,6 @@ Saira ve Commissioner denetimden geçti, ama elenen yönlere aitti. Barlow Semi 
 - **Koyu tema veya iki tema:** İkinci temanın kodu ucuzdur, kontrolü değildir. Her renk, desen ve ekran durumu iki kez denetlenir; tema seçimi ve email önizlemesinin koyu hali ayrıca karar ister.
 - **Petrol renkli ana düğme:** Başlatma penceresinde henüz hiçbir şey gitmeden "teslim" rengini gösterirdi.
 - **Sayarak artan rakamlar:** Her saniye yeni veri gelirken ekranda hiç var olmamış ara değerler gösterirdi.
-- **Yoldakileri "Gönderilecek" saymak:** **Bitir** penceresi, o an yolda olan kişiler için de "gönderilmeyecek" derdi.
+- **Yoldakileri "Gönderilecek" saymak:** **İptal et** penceresi, o an yolda olan kişiler için de "gönderilmeyecek" derdi.
 - **Yoldakiler için ayrı sayı:** Normalde en fazla bir batch'tir; saniyede bir belirip kaybolur ve pazarlamacının yapabileceği bir şey yoktur.
 - **Google Fonts sunucusu:** Ekran internete bağlı kalır ve kullanıcının IP adresi Google'a gider.

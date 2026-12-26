@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Gönderim zinciri); D14, D15, D17, D19, D20, D42, D54
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Gönderim zinciri); D14, D15, D17, D19, D20, D42, D54, D55
 
 ## Ne yapılacak
 
@@ -16,7 +16,7 @@ Hazırlanan gönderimler mock provider'a gider ve provider hepsini kabul eder. H
 ## Dikkat
 
 - Sıra alma ölçümü D20'dedir: geç kalan worker sırasını bırakmazsa limit iki katına çıkar.
-- Önce küçük bir denemeyle River doğrulanır: kanal başına tek iş, işi tamamlarken sonrakini açma, çöken işin kurtarılması ve takılan işin sonradan uyanması. Biri çalışmazsa kullanıcıya dönülür.
+- River'ın zincir, çökme ve kilit davranışı denendi: [ADR 0028](../adr/0028-kilit-sirasi.md) ve `research/backend-libraries` branch'i. Denemeler burada kalıcı teste dönüşür.
 - Bu ticket hatasız provider'ı kapsar ve gönderimleri `provider_sent` durumuna getirir. Teslim sonucu ve kampanyanın tamamlanması 19'da, hatalar 12 ve 13'tedir.
 
 ## Kabul kriterleri
@@ -27,8 +27,11 @@ Hazırlanan gönderimler mock provider'a gider ve provider hepsini kabul eder. H
 - [ ] Sırasına geç kalan worker'ın göndermediği testle gösterilir
 - [ ] 3 worker açıkken bir kanalda aynı anda tek gönderim işi çalışır
 - [ ] Yerine başka iş başlamış, sonradan uyanan işin sonucu yazılmaz ve sayaç iki kez artmaz
+- [ ] Donup uyanan iş, yerine başlayan işin zincirini bitirmez ve ikinci bir zincir açmaz
+- [ ] Periyodik iş kapalıyken, zincir tam biterken eklenen kişi yine gönderilir; iki yarış sırası da testte zorlanır
+- [ ] Sonraki tur 15 dakika sonraya kuruluyken hazırlanan kampanya hemen gönderilmeye başlar
 - [ ] Zincir tam biterken başlatılan kampanya en geç 10 saniyede gönderilmeye başlar
-- [ ] SMS duraklatıldığında email devam eder
+- [ ] SMS kanalı beklemedeyken email devam eder
 - [ ] 1 milyon satırda bir batch'in bütün veritabanı süresi ölçülür (kampanya seçimi ve izin sorgusu dahil) ve [ADR 0008](../adr/0008-kanal-basina-tek-zincir.md) dosyasına yazılır
 - [ ] 5.000 kişilik kampanya sürerken başlatılan 50 kişilik kampanyanın mesajları 10 saniyede provider'a gider
 - [ ] İki büyük kampanya turları sırayla alır

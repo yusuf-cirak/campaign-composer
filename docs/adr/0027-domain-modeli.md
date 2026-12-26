@@ -10,12 +10,12 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D54.
 - **Durum olayları (`campaign.launched`, `delivery.expanded`, `delivery.completed`, `delivery.failed`):** Ayrı iş gecikirse mesajlar giderken ekranda "Alıcılar hazırlanıyor" yazar.
 - **Geçiş kuralını SQL'de de yazmak:** Biri değişip öbürü unutulursa kural sessizce ayrışır.
 - **Geçiş kuralını Postgres trigger'ına koymak:** Kural koddan görünmez ve testi zorlaşır.
-- **Alanları açık struct:** Her yerden durum atanabilir, `paused_at` dolu bir `sending` kanal yazılabilir.
+- **Alanları açık struct:** Her yerden durum atanabilir, iptal nedeni dolu bir `sending` kanal yazılabilir.
 - **Her durum için ayrı Go tipi:** En sıkısıdır, ama Go bütün durumların ele alındığını derlemede denetlemez ve kod uzar.
-- **Bütün gönderimleri nesne olarak yüklemek:** Bitirmede binlerce kişi, hepsi aynı sonucu alacakken Go'ya taşınır.
+- **Bütün gönderimleri nesne olarak yüklemek:** İptalde binlerce kişi, hepsi aynı sonucu alacakken Go'ya taşınır.
 - **Kurala uymayan metni reddetmek:** Pazarlamacı düzelteceği metni göremez (D10).
 - **Yanlış indirimde başlatmayı kapatmak:** Metnin içeriğine pazarlamacı karar verir; ekran uyarır.
 
 ## Bedeli
 
-Son kanalı kapatan iş `campaigns` satırına da yazar; iki kanal aynı anda biterse kilit gerekir. Veritabanından okurken nesneyi kuran ek bir fonksiyon yazılır.
+Son kanalı kapatan iş `campaigns` satırına da yazar; iki kanal aynı anda biterse kilit gerekir ([ADR 0028](0028-kilit-sirasi.md)). Veritabanından okurken nesneyi kuran ek bir fonksiyon yazılır.

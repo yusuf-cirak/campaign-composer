@@ -1,6 +1,6 @@
 # Backend: kod düzeni
 
-Karar: [DECISIONS.md](../../DECISIONS.md) D38, D54. Elenen seçenekler: [ADR 0012](../adr/0012-modular-monolith.md), [ADR 0027](../adr/0027-domain-modeli.md). Davranışın tek kaynağı [spec.md](../spec.md)'dir; bu dosya yalnızca kodun nerede durduğunu anlatır.
+Karar: [DECISIONS.md](../../DECISIONS.md) D38, D54, D55. Elenen seçenekler: [ADR 0012](../adr/0012-modular-monolith.md), [ADR 0027](../adr/0027-domain-modeli.md), [ADR 0028](../adr/0028-kilit-sirasi.md). Davranışın tek kaynağı [spec.md](../spec.md)'dir; bu dosya yalnızca kodun nerede durduğunu anlatır.
 
 ## Klasörler
 
@@ -11,7 +11,7 @@ internal/
   application/       use case'ler ve ihtiyaç duydukları interface'ler
     composer/        kampanya oluşturma, talimatla düzeltme, eksik metin, tekrar dene, AI işi
     campaign/        elle düzenleme, kanallar, başlatma, okuma
-    delivery/        hazırlama, gönderim, webhook, kontrol, durdurma, bitirme
+    delivery/        hazırlama, gönderim, webhook, kontrol, iptal, kapanış
   infrastructure/    application'daki interface'leri uygular
     postgres/        bütün SQL, migration'lar ve transaction'lar
     river/           iş tipleri, ekleme ve client
@@ -43,17 +43,17 @@ internal/
 |---|---|---|
 | `Campaign` | `campaigns` | Düzenleme, başlatma koşulları, üretim kilidi, `version` |
 | `Generation` | `ai_calls` | En fazla 2 çalıştırma, tekrar dene |
-| `CampaignChannel` | `campaign_channels` | Durdurma, devam, bitirme, 24 saat |
+| `CampaignChannel` | `campaign_channels` | İptal ve kapanış |
 | `Delivery` | `deliveries` | Bir mesajın durumu ve tekrar hakkı |
 
 - Kural, metin, `brief` ve sayılar `Campaign` içindeki değerlerdir.
 - Kampanya, üretim, müşteri, gönderim ve batch ID'leri ayrı Go tipleridir.
-- `Campaign`, `Generation` ve `CampaignChannel` alanları gizlidir. Durum yalnızca `Launch`, `Pause` gibi metotlarla değişir. Birlikte dolan alanlar tek değerdir: `Pause{By, Reason, Affected, At}`. Satırdan nesneyi kuran fonksiyon, çelişkili satırda hata döner.
+- `Campaign`, `Generation` ve `CampaignChannel` alanları gizlidir. Durum yalnızca `Launch`, `Cancel(reason)` gibi metotlarla değişir. Satırdan nesneyi kuran fonksiyon, çelişkili satırda hata döner.
 - `Delivery` düz değerdir. Yeni durumu saf bir fonksiyon hesaplar; webhook ve kontrol işi aynı fonksiyonu kullanır.
 - Sonuç `Skipped(SkipReason)` veya `Failed(FailReason)` ile kurulur; `failed` + `consent_revoked` derlenmez.
 - Metin her zaman kurulabilir. `Check(brief)` sorunları döner, `Launch` hata düzeyindekini reddeder.
 - **Satırlar `domain`'e yüklenir:** gönderim turu (en fazla 100), webhook (en fazla 1.000), kontrol işi. Tek toplu `UPDATE` ile yazılır.
-- **Yalnızca SQL çalışır:** hazırlama, bitirme, süresi dolanlar. Eski ve yeni durumu `domain` verir, SQL'e parametre olarak gider.
+- **Yalnızca SQL çalışır:** hazırlama, iptalde kalanlar, süresi dolanlar. Eski ve yeni durumu `domain` verir, SQL'e parametre olarak gider.
 - Göndermeden önceki izin, adres ve kural kontrolü SQL'dedir, çünkü kural zaten SQL'e çevrilir.
 
 ## Interface'ler
@@ -68,13 +68,18 @@ internal/
 pgx ile elle yazılır, ORM yoktur. Use case transaction görmez: değişikliğin tamamını hazırlar ve tek metotla kaydeder. `BEGIN` ve `COMMIT` o metodun içindedir.
 
 ```go
-result := domain.CloseTurn(batch, response) // pure: decides, does no I/O
-err := s.store.SaveTurn(ctx, result)        // one call = one transaction
+// SaveTurn locks the channel, loads the batch, runs decide, writes, commits.
+err := s.store.SaveTurn(ctx, batchID, func(ch domain.CampaignChannel, rows []domain.Delivery) domain.TurnResult {
+	return domain.CloseTurn(ch, rows, response) // pure: decides, does no I/O
+})
 ```
 
+- **Gönderim sırasında** kayıt metodu bir karar fonksiyonu alır: önce kilitler, sonra okur, fonksiyonu çağırır ve yazar. Tur sonucu, webhook ve kontrol işi aynı kalıbı kullanır. Fonksiyon I/O yapmaz.
+- **Hazırlıkta** kilit alınmaz: use case okur, `domain` karar verir, kayıt `version` koşuluyla yazılır.
+- Kilit sırası ve kapanış kontrolü `postgres` paketinde tek yerdedir; kural [spec §6](../spec.md)'dadır.
 - Durum, sayaç, biten iş ve sonraki iş aynı değerin içindedir; biri unutulup transaction dışında kalamaz.
 - Her yazma, okunan eski durumu koşul olarak taşır (D40).
-- River işi aynı transaction'a `infrastructure/river` üzerinden eklenir. `JobCompleteTx` her zaman `InsertTx`'ten önce gelir. Bu sıra `postgres` içinde tek yerdedir.
+- River işi aynı transaction'a `infrastructure/river` üzerinden eklenir. Sıra `JobCompleteTx`, bekleyene bakış, `InsertTx`'tir. Bu sıra `postgres` içinde tek yerdedir.
 - Aynı kayıttaki kendi sorgularımız pgx `SendBatch` ile birlikte gönderilebilir. River çağrıları, `BEGIN` ve `COMMIT` ayrı round trip'tir.
 - `JobCompleteTx`, client'ı River'ın worker context'inden alır. Onu çağıran metotların testi gerçek bir River worker'ı içinde çalışır.
 

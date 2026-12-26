@@ -5,7 +5,7 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D52. Ölçümler: [SSE araş
 ## Elenen seçenekler
 
 - **Durumu API'den, metni bağlantıdan almak:** İki kaynak yarışır. Önce başlamış bir API isteği, bağlantıdan gelen yeni veriyi ezdi (ölçüldü).
-- **Sekmeler arasında `BroadcastChannel`:** Yalnızca aynı tarayıcıdaki sekmelerin yaptığını taşır. Sistemin kanalı durdurması için canlı bağlantı yine gerekir.
+- **Sekmeler arasında `BroadcastChannel`:** Yalnızca aynı tarayıcıdaki sekmelerin yaptığını taşır. Sistemin kanalı iptal etmesi için canlı bağlantı yine gerekir.
 - **Taslağı da Query cache'inde tutmak:** Her metin parçası kampanyayı izleyen bütün bileşenleri uyarırdı. TanStack'in `streamedQuery` özelliği deneyseldir ve sürekli açık akışa uymaz.
 - **Ayrı bir store:** Yeni kütüphane ve Query'nin yanında ikinci kaynak demektir.
 - **Yalnızca tarayıcının yeniden bağlanmasına güvenmek:** Tek bir 502 yanıtı `EventSource`'u kalıcı kapattı (ölçüldü).

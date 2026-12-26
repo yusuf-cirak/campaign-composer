@@ -8,20 +8,18 @@ Spec §8'e yazıldı, backend bu adları üretmelidir.
 
 - [ ] **`issues[].code`**: `too_long`, `empty`, `unknown_variable`, `link_not_allowed`, `discount_changed`. Ticket [05](../issues/05-icerik-uretimi.md).
 - [ ] **`blocked[].reason`**: `landline`, `invalid_format`, `unknown_number`, `mailbox_not_found`. Ticket [21](../issues/21-kapali-adresler.md).
-- [ ] **`delivery.reasons[].reason`**: Atlanan, başarısız ve doğrulanamayanların kodları. Bilinmeyen kod ekranda "Diğer nedenler" olur, sayı kaybolmaz. Ticket [11](../issues/11-izin-degisimi.md), [12](../issues/12-provider-hatalari.md), [19](../issues/19-teslim-sonucu.md), [20](../issues/20-durdurma.md).
+- [ ] **`delivery.reasons[].reason`**: Atlanan, başarısız ve doğrulanamayanların kodları. Bilinmeyen kod ekranda "Diğer nedenler" olur, sayı kaybolmaz. Ticket [11](../issues/11-izin-degisimi.md), [12](../issues/12-provider-hatalari.md), [19](../issues/19-teslim-sonucu.md), [20](../issues/20-iptal.md).
 - [ ] **`unrecognized_error` ve `unresolved_variable`**: Yeni başarısızlık nedenleri. Ekran bilmediği için "Diğer nedenler" altında gösterir; Türkçe metin istenirse `web/src/lib/delivery.ts` dosyasına eklenir. Ticket [10](../issues/10-gonderim.md), [19](../issues/19-teslim-sonucu.md).
 - [ ] **`draft.replay`**: Bağlantı açılırken gönderilen eski parçalarda `true`. Yoksa yenilenen sayfa metni baştan harf harf yazar. Ticket [05](../issues/05-icerik-uretimi.md).
-- [ ] **`pause`, `resume`, `finish` gövdesi**: `pause` boş nesne, diğerleri `{"paused_at": "…"}` alır. Ticket [20](../issues/20-durdurma.md).
+- [ ] **`cancel`**: Gövdesi `{}`. Yanıtta `delivery.status` `sending`, `cancelling`, `cancelled` veya `completed`, neden `delivery.cancel_reason` alanındadır. Ticket [20](../issues/20-iptal.md).
 
 ## Davranışlar
 
-- [ ] **`server_time`, verinin veritabanından okunduğu andır (DB saati), yanıtın gönderildiği an değil.** Ekran, elindekinden eski `server_time` taşıyan durumu atar. Gönderilme anı yazılırsa **Durdur**'dan önce okunmuş bir SSE durumu, sonra geldiği için kanalı bir saniyeliğine yeniden "Gönderiliyor" gösterir. Ticket [14](../issues/14-canli-takip.md).
+- [ ] **`server_time`, verinin veritabanından okunduğu andır (DB saati), yanıtın gönderildiği an değil.** Ekran, elindekinden eski `server_time` taşıyan durumu atar. Gönderilme anı yazılırsa **İptal et**'ten önce okunmuş bir SSE durumu, sonra geldiği için kanalı bir saniyeliğine yeniden "Gönderiliyor" gösterir. Ticket [14](../issues/14-canli-takip.md).
 - [ ] **Durum ve sayılar aynı anlık görüntüden okunur** (tek sorgu veya `REPEATABLE READ`). İki ayrı sorguda araya giren gönderim, yedi sayının toplamını hedeften farklı yapar. Ticket [14](../issues/14-canli-takip.md).
 - [ ] **`GET /api/campaigns/:id` her zaman Postgres'ten okur**, saniyelik SSE okumasının sonucunu paylaşmaz. Ekran her değişiklikten sonra bu yanıtı ister ve kendi değişikliğini görmelidir. Ticket [14](../issues/14-canli-takip.md).
-- [ ] **`paused_at` kayıpsız gidip gelir.** Postgres mikrosaniye tutar; milisaniyeye yuvarlanırsa **Devam et** ve **Bitir** her seferinde 409 alır. Ekran değeri hiç çevirmeden geri yollar. Ticket [20](../issues/20-durdurma.md).
-- [ ] **Durum değiştiren her istek, işlem commit olduktan sonra kampanyanın tam halini döner.** Farklı gövde, işlem başarılı olsa da ekranda hata gösterir. Ticket [04](../issues/04-istekten-kitleye.md), [06](../issues/06-duzenleme.md), [20](../issues/20-durdurma.md).
+- [ ] **Durum değiştiren her istek, işlem commit olduktan sonra kampanyanın tam halini döner.** Farklı gövde, işlem başarılı olsa da ekranda hata gösterir. Ticket [04](../issues/04-istekten-kitleye.md), [06](../issues/06-duzenleme.md), [20](../issues/20-iptal.md).
 - [ ] **`wait` yalnızca bekleyeni olan `sending` kanalda doludur.** 401 ve 403'te `until` sonraki deneme anıdır ve her denemede ilerler. Ticket [12](../issues/12-provider-hatalari.md).
-- [ ] **`pause.affected`**: Sistem durdurduysa kanalı durduran turda reddedilen kişi sayısı, pazarlamacı durdurduysa 0. Ticket [20](../issues/20-durdurma.md).
 - [ ] **Tamamlanan kampanyada SSE açık kalır**, `awaiting` 0 olana kadar değişiklik yollar. Bağlantıyı ekran kapatır. Ticket [14](../issues/14-canli-takip.md).
 - [ ] **Her hata yanıtı `{"code": "…"}` gövdesi taşır**, istek sınırı (429) dahil. Ticket [02](../issues/02-proje-iskeleti.md).
 
@@ -30,3 +28,11 @@ Spec §8'e yazıldı, backend bu adları üretmelidir.
 - [ ] **nginx, `/events` yolunda tamponlama yapmaz** (`proxy_buffering off`) ve okuma zaman aşımı 15 saniyelik `ping`'den uzundur. Yoksa canlı ekran susar ve her 35 saniyede yeniden bağlanır. Ticket [02](../issues/02-proje-iskeleti.md).
 - [ ] **nginx, bilinmeyen yolda `index.html` döner.** `/campaigns/:id` adresi yenilenince 404 olmamalıdır. Ticket [02](../issues/02-proje-iskeleti.md).
 - [ ] **Go testi örnek yanıtlar üretir**, bunlar `web/src/api/schema.ts` ile denetlenir (D53). Ticket [04](../issues/04-istekten-kitleye.md).
+
+## Ekranda değişecekler
+
+Prototip onaylandıktan sonra değişen kararlar. Backend yazılırken `web/` buna uydurulur.
+
+- [ ] **Durdur, Devam et ve Bitir yerine tek İptal et** (D44). Karar kutusu, geri sayım, "Karar bekliyor" yazısı ve bu kampanyaları listenin başına alma kalkar. `schema.ts`, `actions.ts`, `use-channel-control.tsx`, `delivery-card.tsx`, sahte API senaryoları ve testleri değişir. Ticket [20](../issues/20-iptal.md).
+- [ ] **İptal edilen kanal nedenini gösterir:** pazarlamacı, metin herkeste reddedildi veya provider isteği reddetti. Ticket [20](../issues/20-iptal.md).
+- [ ] **Hedefi 0 olan kanal** takipte tamamlanmış ve boş görünür; izinler hazırlama sırasında kapanırsa olur (D18). Ticket [14](../issues/14-canli-takip.md).

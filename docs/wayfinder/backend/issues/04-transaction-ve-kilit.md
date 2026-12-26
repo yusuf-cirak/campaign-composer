@@ -1,7 +1,7 @@
 # Transaction ve kilit sırası
 
 Type: grilling
-Status: open
+Status: resolved
 Blocked by: 02, 03
 
 ## Question
@@ -31,3 +31,17 @@ Hangi işlem hangi transaction'da, hangi kilit sırasıyla yapılır?
 
 - Kampanya durumunu artık ayrı iş değil, son kanalı kapatan transaction yazar; yukarıdaki `campaigns` kilidi bu yüzden zorunludur.
 - **Hazırlama sırasında kitle 0'a düşerse** (örneğin herkes iznini kapattı) hiçbir gönderim yazılmaz ve kanalı kapatacak "son satır" hiç gelmez. Hazırlamayı bitiren transaction bu kanalı kendisi mi `completed` yapsın?
+
+## Answer
+
+Kararlar: D55 (yeni), D18, D19 ve D44 (değişti). Elenen seçenekler ve ölçümler: [ADR 0028](../../../adr/0028-kilit-sirasi.md). Davranış: [spec §6](../../../spec.md), Kilitler ve İptal ve bitiş. Kod karşılığı: [design/backend.md](../../../design/backend.md), Transaction.
+
+- **Kilit sırası:** Önce `campaign_channels`. Kampanyanın ve kanalın takılması böylece önlenir (kilitsiz 499/500, kilitli 0/500).
+- **Karar:** Kilitli satırlar üzerinde çalışan saf `domain` fonksiyonu verir. Hazırlık düzenlemeleri `version` ile kalır.
+- **Durdurma ve devam kalktı:** Tek ve geri alınamaz iptal vardır. Kullanıcının kararıdır. Metin henüz kimseye ulaşmadan bir batch'in tamamı reddedilirse veya provider isteğin tamamını reddederse sistem iptal eder.
+- **İptal edilen kanala kimse geri dönmez:** 503, 429 veya "bulunamadı" sonucu kişiyi `pending` değil `skipped` yapar.
+- **Hazırlama:** Tek transaction, `INSERT … SELECT`. Kitlesi 0'a düşen kanal hemen `completed` olur.
+- **Zincir:** İş önce kendini bitirir, sonra bekleyene bakar; 5 saniyelik periyodik iş yalnızca yedektir. İleri tarihli tur öne çekilir. Donup uyanan worker zincire dokunmaz.
+- **Çökme:** Süre metinde 1-1,5 dakika oldu, kurtarma ayarı değişmedi. `NextRetry` 2, 4, 8… en fazla 30 saniyedir.
+- **Onarım işi yok.** Açık kanalda her zaman iş kaldığı testte tek sorguyla kanıtlanır.
+- **Sonraki ticket'a:** "Postgres şeması ve sorgu yazımı", son kontroldeki segment kuralı sorgusunu ölçmelidir; 50 ms'lik geç kalma payını aşabilir.

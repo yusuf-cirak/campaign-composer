@@ -58,7 +58,7 @@ Pazarlamacının var olan kitleyi veya metni değiştirmek için yazdığı meti
 Mesajın gittiği yol: SMS veya email.
 
 **Kampanya kanalı** (`campaign channel`):
-Başlatılmış bir kampanyanın tek kanaldaki gönderimi. Durdurulan, sürdürülen ve bitirilen budur.
+Başlatılmış bir kampanyanın tek kanaldaki gönderimi. İptal edilen budur.
 _Kullanma_: iş
 
 **Template** (`template`):
@@ -68,7 +68,7 @@ Bir kampanyanın bir kanal için onaylanan metni.
 Her mesaja sistemin eklediği, mesaj almayı bırakma bilgisi.
 
 **Başlatma** (`launch`):
-Pazarlamacının kampanyayı onaylayıp gönderime vermesi. Geri alınamaz, ama süren gönderim durdurulabilir.
+Pazarlamacının kampanyayı onaylayıp gönderime vermesi. Geri alınamaz, ama süren gönderimin kalanı iptal edilebilir.
 
 **Üretim** (`generation`):
 Bir niyet için AI'ın kural veya metin yazması. Bir kampanyada aynı anda tek üretim çalışır.
@@ -108,7 +108,7 @@ Provider'ın mesajı göndermek üzere alması. Mesajın alıcıya ulaştığı 
 _Kullanma_: gönderildi
 
 **Sonuç bekleyen** (`awaiting result`):
-Yola çıkmış olabilecek ama sonucu henüz bilinmeyen gönderim: yoldaki, belirsiz veya kabul edilmiş. Durdurma ve bitirme bunları geri alamaz.
+Yola çıkmış olabilecek ama sonucu henüz bilinmeyen gönderim: yoldaki, belirsiz veya kabul edilmiş. İptal bunları geri alamaz.
 
 **Teslim** (`delivered`):
 Provider'ın, mesajın alıcıya ulaştığını bildirmesi.
@@ -125,12 +125,9 @@ Sonucu gelmeyen gönderimleri provider'a soran düzenli iş.
 **Tekrar** (`retry`):
 Kişiye ait geçici hatadan sonra aynı gönderimin yeniden denenmesi.
 
-**Durdurma** (`pause`):
-Bir kampanyanın bir kanaldaki gönderiminin, pazarlamacı karar verene kadar bekletilmesi.
-_Kullanma_: iptal
-
-**Bitirme** (`finish`):
-Durdurulan gönderimin kalan kişilere yollanmadan kapatılması.
+**İptal** (`cancel`):
+Bir kampanyanın bir kanaldaki gönderiminin, kalan kişilere yollanmadan kesin olarak kapatılması. Pazarlamacı veya sistem yapar, geri alınamaz.
+_Kullanma_: durdurma, duraklatma, bitirme
 
 **Atlanan** (`skipped`):
-İzin, kural veya bitirme nedeniyle gönderilmeyen gönderim. Hata değildir.
+İzin, kural veya iptal nedeniyle gönderilmeyen gönderim. Hata değildir.

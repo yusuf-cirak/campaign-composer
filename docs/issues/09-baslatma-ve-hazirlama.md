@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Başlatma, Hazırlama); D13, D15, D16, D18, D38, D40, D48, D54
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Başlatma, Hazırlama); D13, D15, D16, D18, D38, D40, D48, D54, D55
 
 ## Ne yapılacak
 
@@ -15,7 +15,7 @@ Pazarlamacı Başlat'a basar. Kampanya sıraya girer, alıcılar hazırlanır ve
 ## Dikkat
 
 - Bu ticket'ta mesaj gönderilmez; gönderimler `pending` kalır.
-- Alıcılar sayfa sayfa hazırlanır.
+- Hazırlamanın bütün yazmaları tek transaction'dadır.
 
 ## Kabul kriterleri
 
@@ -28,6 +28,10 @@ Pazarlamacı Başlat'a basar. Kampanya sıraya girer, alıcılar hazırlanır ve
 - [ ] Hiç worker yokken başlatılan kampanya, worker açılınca kendiliğinden ilerler
 - [ ] Hazırlama işi iki kez çalışınca gönderim sayısı değişmez
 - [ ] Hazırlama yarıda öldürülünce en geç 6 dakikada yeniden başlar; kimse eksik veya çift olmaz
+- [ ] Hazırlama yarıda öldürülünce geriye hiçbir gönderim, kanal veya sayaç satırı kalmaz
+- [ ] Hazırlamanın iki kopyası aynı anda çalışınca ikincisi hiçbir şey yazmadan çıkar
+- [ ] Başlatmadan sonra herkes bir kanalın iznini kapatırsa o kanal hedef 0 ile `completed` olur; bütün kanallar öyleyse kampanya da `completed` olur
+- [ ] Hazırlama süresi 10.000 müşteri ve gerçek segment kuralıyla ölçülür
 - [ ] Yalnızca o kanala izni olan müşteriler için gönderim oluşur
 - [ ] Hazırlama 5 kez başarısız olursa kampanya nedeniyle birlikte `failed` olur; son denemede worker ölse bile
 - [ ] Üretim ve başlatma aynı anda istenince yalnızca biri başarılı olur

@@ -15,8 +15,8 @@ Provider hata verdiğinde yalnızca işe yarayacak tekrarlar yapılır. Hatalı 
 ## Dikkat
 
 - Retry yalnızca bizim kodumuzdadır; HTTP istemcisi kendi başına tekrar etmez.
-- D21 tablosunun her satırı ayrı bir test olur. Durdurma 20'de, adres kapatma 21'dedir.
-- 400 kişiyi göstermiyorsa bu ticket kanalı `paused` yapar; pazarlamacının kararı 20'dedir.
+- D21 tablosunun her satırı ayrı bir test olur. İptal 20'de, adres kapatma 21'dedir.
+- 400 kişiyi göstermiyorsa bu ticket kanalı `cancelling` yapar; kalanların kapatılması 20'dedir.
 
 ## Kabul kriterleri
 
@@ -32,6 +32,6 @@ Provider hata verdiğinde yalnızca işe yarayacak tekrarlar yapılır. Hatalı 
 - [ ] Kalıcı adres hatası tekrar denenmez ve `failed` olur
 - [ ] STOP `skipped` olur, spam şikâyetinde gönderim `delivered` kalır; ikisi de yalnızca o kanalın iznini kapatır
 - [ ] Kişiyi gösteren 400'de yalnızca o kişi `failed` olur, diğer 99 kişiye mesaj gider
-- [ ] Kişiyi göstermeyen 400'de yalnızca o kampanyanın o kanalı durur
+- [ ] Kişiyi göstermeyen 400'de yalnızca o kampanyanın o kanalı iptal edilir
 - [ ] Başlatmadan 24 saat sonra bekleyen kişi `failed` olur
-- [ ] 401 kanalı durdurur, kimseyi `failed` yapmaz; düzelince gönderim sürer
+- [ ] 401 kanalı bekletir, kimseyi `failed` yapmaz; düzelince gönderim sürer

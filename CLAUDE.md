@@ -39,7 +39,7 @@ Bu komutlar case'in şartıdır; adları ve davranışları korunur.
 - **Valkey yardımcıdır, gerçek kayıt Postgres'tedir.** AI metninin canlı akışını ve provider'ın kabul kayıtlarını tutar. Valkey'de kayıt yoksa "gitmedi" sayılmaz, provider'a sorulur. Valkey kapalıyken gönderim sürer.
 - **Kabul teslim değildir.** Kesin sonuç webhook'la veya kontrol işiyle gelir. Webhook geç, çift, sırasız gelebilir veya hiç gelmeyebilir; imzası doğrulanmadan işlenmez.
 - **İzin, retry dahil her gönderimden hemen önce kontrol edilir.**
-- **Tekilliği ve durum geçişlerini Postgres garanti eder:** unique key ve koşullu `UPDATE`. "Önce kontrol et, sonra yaz" yarışa açıktır.
+- **Tekilliği ve durum geçişlerini Postgres garanti eder:** unique key ve koşullu `UPDATE`. "Önce kontrol et, sonra yaz" yarışa açıktır. Gönderim sırasında önce kampanya kanalı kilitlenir (D55).
 - **Mesajlar yalnızca mock provider'a gider,** canlı modda da.
 - **Anahtarlar `.env` dosyasındadır.** `AI_API_KEY` varsa canlı, yoksa test modu. Repoya yalnızca `.env.example` girer.
 
@@ -58,7 +58,7 @@ Tek Go projesi, clean architecture (D38): `presentation` ve `infrastructure` →
 | `audience` | Müşteriler, davranışlar, izinler, kapalı adresler, katalog, kural doğrulama ve SQL |
 | `composer` | LLM çağrıları, prompt'lar, çıktı kontrolü, AI bütçesi |
 | `campaign` | Kampanya durumu, düzenleme, başlatma, ekrana sunum |
-| `delivery` | Gönderim kayıtları, limit, retry, provider istemcisi, webhook, kontrol işi, durdurma, sayaçlar |
+| `delivery` | Gönderim kayıtları, limit, retry, provider istemcisi, webhook, kontrol işi, iptal, sayaçlar |
 
 ## Kullanılacak skill'ler
 

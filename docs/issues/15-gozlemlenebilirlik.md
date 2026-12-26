@@ -12,7 +12,7 @@ Uygulama açılınca Grafana'da dolu bir dashboard bulunur. Bir kampanyanın ba�
 
 - [07: Gerçek LLM ile çalışma ve maliyet koruması](07-canli-mod.md)
 - [13: Belirsiz sonuç, çökme ve kapanma](13-belirsiz-sonuc-ve-cokme.md)
-- [20: Gönderimi durdurma ve bitirme](20-durdurma.md)
+- [20: Gönderimi iptal etme](20-iptal.md)
 - [21: Kapalı adresler](21-kapali-adresler.md)
 
 ## Dikkat

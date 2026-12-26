@@ -11,7 +11,7 @@ Oluşturma, düzenleme ve takip ekranları tutarlı, erişilebilir ve dayanıkl�
 ## Önce bitmesi gerekenler
 
 - [06: Kitleyi ve metinleri düzeltme](06-duzenleme.md)
-- [20: Gönderimi durdurma ve bitirme](20-durdurma.md)
+- [20: Gönderimi iptal etme](20-iptal.md)
 - [21: Kapalı adresler](21-kapali-adresler.md)
 
 ## Dikkat
@@ -22,7 +22,7 @@ Oluşturma, düzenleme ve takip ekranları tutarlı, erişilebilir ve dayanıkl�
 
 - [ ] Bütün akış yalnızca klavyeyle tamamlanabilir
 - [ ] Telefon genişliğinde yatay taşma olmaz
-- [ ] Yükleniyor, boş, hata, bağlantı koptu, durduruldu ve "tamamlandı ama sonuç bekleyen var" durumlarının hepsi tasarlanmıştır
+- [ ] Yükleniyor, boş, hata, bağlantı koptu, iptal edildi ve "tamamlandı ama sonuç bekleyen var" durumlarının hepsi tasarlanmıştır
 - [ ] Çok uzun istek, konu ve paragraf düzeni bozmaz
 - [ ] Akan metin ekran okuyucuyu her parçada kesmez; yalnızca D52'deki dönüm noktaları duyurulur
 - [ ] `web-design-guidelines` ve `break-ui` bulguları giderilir veya nedeni yazılır

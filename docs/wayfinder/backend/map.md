@@ -14,7 +14,7 @@ Onaylanmış klasör ve katman yapısı, domain modeli, Postgres şema düzeni, 
   - Fiber, zap, OpenTelemetry, valkey-go, koanf. JSON için her yerde Go'nun `encoding/json/v2` paketi; sonic ve rueidis kullanılmaz.
   - `wire` ve `errgroup` kullanılmaz. Bağımlılıklar elle kurulur, eşzamanlılık Go'nun kendi araçlarıyla yazılır.
   - Her katmanın trace'i vardır. Loglar içinde bulundukları span ve scope'un bilgisini kendiliğinden taşır, aynı bilgi tekrar yazılmaz.
-- **Gönderim, retry, idempotency ve kurtarma kararları kesindir.** Sorun görülürse somut senaryoyla kullanıcıya gösterilir, kendiliğinden değiştirilmez.
+- **Gönderim, retry, idempotency ve kurtarma kararları kesindir.** Sorun görülürse somut senaryoyla kullanıcıya gösterilir, kendiliğinden değiştirilmez. Kullanıcı 26 Aralık 2026'da durdurma ve devamı kaldırıp yerine iptali seçti (D44).
 - **Frontend modeli nihai değildir.** `web/src/api/schema.ts` ihtiyacı gösterir. Domain ve yanıt tipleri backend'de doğru modellenir, frontend sonra uyarlanır.
 - **Çalışma biçimi:** Her soruda öneri yazılır, kullanıcının fikri somut senaryoyla çürütülmeye çalışılır.
 - **Skill'ler:** `CLAUDE.md` içindeki Backend tablosu. Karar ticket'larında `grilling` ve `domain-modeling`.
@@ -24,10 +24,11 @@ Onaylanmış klasör ve katman yapısı, domain modeli, Postgres şema düzeni, 
 - [Clean architecture'ın klasör ve katman yapısı](issues/01-klasor-ve-katman-yapisi.md): dört katman, use case'ler alana göre üç pakette; use case transaction görmez, değişikliği tek metotla kaydeder.
 - [River, Fiber ve loglama araçlarının doğrulanması](issues/02-kutuphane-dogrulamasi.md): seçilen araçlar tasarımı taşıyor, ama zincirin sırası ve uyandırılması, Valkey'in kapalı açılışı, tekrar eden JSON alanı ve iz bağlantısı ayrıca karar istiyor.
 - [Domain modeli](issues/03-domain-modeli.md): durumu olan dört nesne, kopya tablo ve durum olayı yok; geçiş kuralı yalnızca `domain`'de, SQL okunan eski durumu koşul yapar.
+- [Transaction ve kilit sırası](issues/04-transaction-ve-kilit.md): önce kampanya kanalı kilitlenir, karar kilit altında verilir; hazırlama tek transaction'dır, zincir önce işini bitirir sonra bekleyene bakar; durdurma ve devam yerine tek iptal vardır.
 
 ## Not yet specified
 
-- Transaction, SSE veya gönderim turunun davranışı kâğıt üzerinde netleşmezse atılacak bir deneme gerekebilir. Araştırma ve kilit kararından sonra belli olur.
+- SSE'nin davranışı kâğıt üzerinde netleşmezse atılacak bir deneme gerekebilir. "HTTP API ve SSE sözleşmesi" ticket'ında belli olur.
 
 ## Out of scope
 

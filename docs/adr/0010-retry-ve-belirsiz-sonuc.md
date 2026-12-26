@@ -12,11 +12,13 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D21, D22, D44, D45.
 - Geciken email'i bizim tekrar etmemiz: Twilio zaten dener, aynı email iki kez gidebilir.
 - Mesaja süre sınırı koymamak (önceki tasarım): kesinti hakkı yakmadığı için sınır olmazsa mesaj günler sonra gidebilir.
 
-## Durdurma ve adres kapatmada elenen seçenekler
+## İptal ve adres kapatmada elenen seçenekler
 
-- Art arda 5 içerik reddinde durdurmak: ret kişiye özel olabilir. Turdaki herkesin aynı nedenle reddedilmesi beklenir.
-- Kampanyayı hiç durdurmamak: metin herkes için reddediliyorsa kalan bütün istekler boşa gider.
-- Durdurulan kampanyanın metnini düzeltmek: aynı kampanyada farklı mesajlar gitmiş olur. Pazarlamacı yeni kampanya açar.
+- Durdur, Devam et ve Bitir (önceki tasarım): karar bekleyen kanal, 24 saatlik karar süresi, süre kaydırma ve eski isteğin yeni durdurmayı kaldırması gibi durumlar getirir. Kimsesi kalmamış durdurulmuş kanal devam ettirilince hiç kapanmazdı. Tek ve kesin iptal yeterlidir.
+- Art arda 5 içerik reddinde iptal etmek: ret kişiye özel olabilir. Batch'teki herkesin aynı nedenle reddedilmesi beklenir.
+- Teslim olsa da batch'in tamamı reddedilince iptal etmek: son turda tek başına kalan kişinin reddi, geri alınamayacak biçimde bütün kanalı kapatırdı.
+- Sistemin hiç iptal etmemesi: metin herkes için reddediliyorsa kalan bütün istekler boşa gider.
+- Süren kampanyanın metnini düzeltmek: aynı kampanyada farklı mesajlar gitmiş olur. Pazarlamacı yeni kampanya açar.
 - Her kalıcı hatada adresi hemen kapatmak: 30005 kesin değildir, sağlam numara kaybedilebilir.
 - Kapalı adresi tek tek elle açmak: müşteri ekranı gerekir. Kampanya anahtarı aynı ihtiyacı karşılar.
 
