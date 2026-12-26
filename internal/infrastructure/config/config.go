@@ -137,6 +137,8 @@ type MockProvider struct {
 	PersonErrors  float64       `koanf:"person_error_rate"`
 	WebhookFaults float64       `koanf:"webhook_fault_rate"`
 	WebhookDelay  time.Duration `koanf:"webhook_delay"`
+	// The same seed repeats the same faults.
+	RandomSeed uint64 `koanf:"random_seed"`
 }
 
 func LoadMockProvider(environ []string) (MockProvider, error) {

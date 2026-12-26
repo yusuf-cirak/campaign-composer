@@ -1,0 +1,6 @@
+{
+  "content": {"subject": "Sepetin seni bekliyor", "html": "<p>Merhaba {{first_name}}</p>"},
+  "to": [
+    {"address": "musteri1@example.com", "variables": {"first_name": "&lt;b&gt;Ayşe&lt;/b&gt;"}, "tags": {"delivery_id": "0197a3c0-1c00-7000-8000-000000000011", "batch_id": "0197a3c0-1c00-7000-8000-000000000001"}}
+  ]
+}

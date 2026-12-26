@@ -67,6 +67,7 @@ services:
       SCC_PERSON_ERROR_RATE: ${SCC_PERSON_ERROR_RATE:-}
       SCC_WEBHOOK_FAULT_RATE: ${SCC_WEBHOOK_FAULT_RATE:-}
       SCC_WEBHOOK_DELAY: ${SCC_WEBHOOK_DELAY:-}
+      SCC_RANDOM_SEED: ${SCC_RANDOM_SEED:-}
 
   postgres:
     image: postgres:18.7-alpine
