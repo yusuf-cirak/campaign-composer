@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Webhook, Kontrol işi, İptal ve bitiş); D17, D19, D42, D43, D44, D54, D55
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Webhook, Kontrol işi, İptal ve bitiş); D17, D19, D42, D43, D44, D54, D55, D59
 
 ## Ne yapılacak
 
@@ -39,4 +39,3 @@ Provider her mesajın sonucunu sonradan bildirir, sayılar buna göre ilerler ve
 - [ ] `webhook_events` telefon, email veya mesaj metni içermez; işlenmiş olaylar 7 gün sonra silinir
 - [ ] Son iki sonuç aynı anda işlenince kanal ve kampanya kapanır; aynı kanalda ve iki ayrı kanalda en az 100 tekrar denenir
 - [ ] Tur, webhook ve kontrol işi aynı kampanyada aynı anda çalışırken kilitlenme (deadlock) olmaz ve açık kanalda yapılacak iş kalır (spec §12)
-- [ ] İzin değiştiricinin geçici kapattığı izne STOP veya spam şikâyeti gelirse izin 2 dakika sonra geri açılmaz

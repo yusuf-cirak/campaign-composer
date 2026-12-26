@@ -32,6 +32,7 @@ Onaylanmış klasör ve katman yapısı, domain modeli, Postgres şema düzeni, 
 - [HTTP API ve SSE sözleşmesi](issues/08-http-api-ve-sse.md): aynı key her zaman güncel durumu döner, çalıştırma numarası sıfırlanmaz; Postgres okunamazsa akış kapanır, limit yalnızca AI başlatan isteklerdedir.
 - [İz, log ve metrik](issues/10-gozlemlenebilirlik.md): her şey `campaign_id` ile birleşir; batch'in iz kimliği `batch_id`'dir, anlamlı her adımın ve her AI denemesinin span'i vardır.
 - [Test yaklaşımı](issues/11-test-yaklasimi.md): yalnızca Docker gerekir, Go testleri container'da `-race` ile koşar; gerçek servisler taklit edilmez, yarış satır kilidiyle üretilir. Uçtan uca test ayrı `make test-e2e` komutundadır, Playwright kullanılmaz.
+- [Spec ve uygulama ticket'larını güncelleme](issues/12-spec-ve-ticket-guncelleme.md): belgeler karşılaştırıldı, sırası yanlış kriterler taşındı, ekran değişiklikleri iki yeni ticket oldu.
 
 ## Not yet specified
 

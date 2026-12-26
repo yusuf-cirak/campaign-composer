@@ -393,7 +393,7 @@ Nedeni tanınmayan toplu hatada iptal etmez; kanal durur ve dakikada bir denenir
 
 | Örnek prompt'un seçtiği | Mesaj |
 |---|---|
-| Case'teki İstanbul örneği, SMS ve email | yaklaşık 1.000 |
+| Case'teki İstanbul örneği, SMS ve email toplamı | 1.000 |
 | SMS isteyen kampanya | 3.000 |
 | Email isteyen kampanya | 5.000 |
 | İki kanalı isteyen kampanya | 3.000 SMS ve 5.000 email |

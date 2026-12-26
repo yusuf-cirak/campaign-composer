@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §4, §5, §8; D2, D3, D4, D9, D10, D12, D23, D27, D37, D40, D48
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §4, §5, §8; D2, D3, D4, D9, D10, D12, D23, D27, D37, D40, D48, D58, D60
 
 ## Ne yapılacak
 
@@ -11,6 +11,7 @@ Pazarlamacı örnek bir istek yazar. Ekranda segment kuralının Türkçe açık
 ## Önce bitmesi gerekenler
 
 - [03: 10.000 müşteri ve hazır kitleler](03-seed-ve-katalog.md)
+- [23: Ekran yeni API sözleşmesine geçer](23-web-yeni-sozlesme.md)
 
 ## Dikkat
 

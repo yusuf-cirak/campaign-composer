@@ -33,4 +33,4 @@ Kararlar: D62 (yeni), D28 ve D53 (değişti). Elenen seçenekler ve ölçümler:
 - **Yarış ve çökme:** Satır kilidi ve provider senaryosu anı belirler.
 - **Uçtan uca:** Tarayıcısız Go testi, ayrı komutta: `make test-e2e`.
 - **D28 karşılığı:** Sekiz durumun her birinin 04, 05, 09, 10, 11, 12, 13 veya 19 numaralı ticket'ta kriteri vardır; eksik bulunmadı.
-- **Arayüz testleri:** Playwright kullanıcı kararıyla çıkar, testler jsdom'a taşınır (D53, [ADR 0026](../../../adr/0026-arayuz-kutuphaneleri.md)). İş ticket 02'dedir.
+- **Arayüz testleri:** Playwright kullanıcı kararıyla çıkar, testler jsdom'a taşınır (D53, [ADR 0026](../../../adr/0026-arayuz-kutuphaneleri.md)). İş uygulama ticket'ı [22](../../../issues/22-web-testleri-jsdom.md)'dedir.

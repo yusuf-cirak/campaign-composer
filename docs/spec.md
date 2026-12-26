@@ -29,7 +29,7 @@ Kararlar [DECISIONS.md](../DECISIONS.md) dosyasında, elenen seçenekler [adr/](
 
 `api` ve `worker` aynı Go modülündedir. İkisi de açılırken aynı Postgres kilidi altında sırayla goose migration'larını, River migration'ını ve `customers` boşsa seed'i çalıştırır. Seed tek transaction'dır, `down` migration'ı yazılmaz.
 
-`.env` içinde `AI_API_KEY` varsa canlı mod, yoksa test modu (mock LLM) çalışır. `GET /api/meta` modu, modeli ve örnekleri döner, key'i asla dönmez; arayüz modu rozet olarak gösterir. `.env` git'e girmez, `.env.example` girer.
+`.env` içinde `AI_API_KEY` varsa canlı mod, yoksa test modu (mock LLM) çalışır. `GET /api/meta` modu ve örnekleri döner, key'i asla dönmez; arayüz modu rozet olarak gösterir. `.env` git'e girmez, `.env.example` girer.
 
 **Ayarlar (D57):** `AI_API_KEY` dışındaki adlar `SCC_` ile başlar. Key yalnızca `worker`'a verilir; Compose `api`'ye key'in var olup olmadığını `SCC_LIVE_MODE` ile bildirir. Boş değer verilmemiş sayılır. Bilinmeyen `SCC_*` adı veya hatalı değer varsa süreç açılmaz ve bütün hataları birlikte yazar.
 
@@ -109,7 +109,7 @@ Kampanyanın durumu, onu değiştiren transaction'da koşullu olarak yazılır; 
 | `provider_sent` | Provider kabul etti, sonuç bekleniyor | Hayır |
 | `delivered` | Teslim edildi | Evet |
 | `failed` | Gitmedi, tekrar denenmeyecek | Evet |
-| `skipped` | İzin, kural veya iptal nedeniyle gönderilmedi | Evet |
+| `skipped` | İzin, kural, kapalı adres veya iptal nedeniyle gönderilmedi | Evet |
 | `unconfirmed` | Sonuç hiç öğrenilemedi, tekrar gönderilmez | Yalnızca geç gelen sonuçla `delivered`, `failed` veya `skipped` olur |
 
 Tekrar bekleyen kişi `pending` durumunda, `reason = 'retry'` ve dolu `next_attempt_at` ile durur; sayaçta ilk gönderimlerden bu şekilde ayrılır. İlk gönderimde `next_attempt_at` boştur. Kanal beklemesi (429, 503) kişiyi önceki haline döndürür: ilk gönderim ilk, tekrar tekrar kalır.
@@ -364,7 +364,7 @@ D21'deki tabloya ek olarak:
 | Yöntem | Yol | İş |
 |---|---|---|
 | POST | `/api/campaigns` | İstekten kampanya oluşturur |
-| GET | `/api/meta` | Çalışma modu, model, örnek istekler ve örnek talimatlar |
+| GET | `/api/meta` | Çalışma modu, örnek istekler ve örnek talimatlar |
 | GET | `/api/campaigns`, `/api/campaigns/:id` | Yalnızca kendi kampanyaları |
 | GET | `/api/campaigns/:id/events` | SSE |
 | POST | `/api/campaigns/:id/audience/revise` | Kitleyi talimatla değiştirir |
@@ -563,7 +563,7 @@ Email'de `content`, `subject` ve `html` alanlarını taşır. Provider `{{…}}`
 
 `campaign_id` kampanyayla ilgili her span ve logda bulunur; ekranın adresindeki kimliktir. Grafana'daki **Kampanya** sayfası bu kimliği alır ve şunları gösterir:
 
-1. **Zaman çizelgesi:** Kampanyanın olayları sırasıyla (loglardan): `created`, `rule_ready`, `content_ready`, `generation_failed`, `launched`, `recipients_prepared`, `channel_stopped`, `channel_cancelled`, `channel_completed`, `completed`, `failed`.
+1. **Zaman çizelgesi:** Kampanyanın olayları sırasıyla (loglardan): `created`, `rule_ready`, `content_ready`, `generation_failed`, `launched`, `recipients_prepared`, `channel_paused`, `channel_cancelled`, `channel_completed`, `completed`, `failed`.
 2. **AI denemeleri:** Tür, deneme numarası, sonuç, hata kodu, süre, token ve maliyet.
 3. **Batch'ler:** Her biri bir satır: kanal, saat, seçilen, atlanan, kabul edilen, başarısız ve sıraya dönen kişi sayısı, provider'ın yanıtı ve süresi.
 4. **Sonuçlar:** Webhook ve kontrol işinin batch başına yazdığı teslim ve hata sayıları.
@@ -622,6 +622,7 @@ Satırdan ilgili ize gidilir. Tempo araması varsayılan olarak 20 iz döner; sa
 - **Çökme:** Worker, test programının ikinci süreç olarak açılmasıdır. Kilit veya bekletilen provider yanıtı onu istenen anda durdurur, sonra süreç öldürülür.
 - **Süreler** değer olarak verilir. Dakikalar süren tekrarlarda satırın zamanı geçmişe alınır.
 - **Gönderim testlerinin ortak sonu:** sayaçların toplamı satır sayısına eşittir; açık kanalın işi vardır; kimse izin verilenden fazla mesaj almamıştır; izni kapalı kişiye istek gitmemiştir.
+- **Elle denenenler:** Yerleşim (taşma, telefona sığma, kaydırma) ve tarayıcı bağlantı sınırı otomatik sınanmaz. Kriterin yanına test adı yerine denenen genişlik ve tarih yazılır.
 - **Bilerek bozma:** Kanal kilidi, tekil anahtar, son izin kontrolü, `batch_id` koşulu ve saniyede 100 limiti birer kez kaldırılır; düşen testin adı ticket'a yazılır.
 
 DECISIONS.md D28'deki durumlara ek olarak kanıtlanacaklar:

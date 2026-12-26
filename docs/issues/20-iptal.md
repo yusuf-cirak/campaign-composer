@@ -16,7 +16,7 @@ Pazarlamacı süren gönderimin bir kanalını geri alınamaz biçimde iptal ede
 ## Dikkat
 
 - İptal, provider'a verilmiş mesajı geri almaz; ekran bunu söyler.
-- `web/` hâlâ Durdur, Devam et ve Bitir düğmelerini taşır; değişecek yerler [backend-notes.md](../design/backend-notes.md) dosyasındadır.
+- Ekran tarafı [23](23-web-yeni-sozlesme.md)'te sahte API ile bitmiştir; burada gerçek backend'e bağlanır.
 
 ## Kabul kriterleri
 
@@ -33,4 +33,6 @@ Pazarlamacı süren gönderimin bir kanalını geri alınamaz biçimde iptal ede
 - [ ] Tamamlanmış kanala gelen iptal 409 alır
 - [ ] **İptal et** onay ister; pencere kaç kişiye gönderilmeyeceğini ve geri alınamayacağını yazar, odak **Vazgeç** düğmesinde başlar
 - [ ] İptal edilen kanalın nedeni ekranda görünür
+- [ ] Bir sekmede iptal edilen kanal, diğer görünür sekmede en geç 2 saniyede iptal edilmiş görünür
+- [ ] Tarayıcıda 8 kampanya sekmesi açıkken (biri görünür) **İptal et** çalışır (elle denenir, D62)
 - [ ] Başka kimliğin kampanyası iptal edilemez, 404 döner

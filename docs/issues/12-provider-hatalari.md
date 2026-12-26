@@ -10,6 +10,7 @@ Provider hata verdiğinde yalnızca işe yarayacak tekrarlar yapılır. Hatalı 
 
 ## Önce bitmesi gerekenler
 
+- [11: Gönderim sırasında değişen izinler](11-izin-degisimi.md)
 - [19: Teslim sonuçları webhook ve kontrol işiyle gelir](19-teslim-sonucu.md)
 
 ## Dikkat
@@ -31,6 +32,7 @@ Provider hata verdiğinde yalnızca işe yarayacak tekrarlar yapılır. Hatalı 
 - [ ] Yalnızca tekrarı kalan kampanyalar, ilk gönderim bekleyen varken 10 turdan en fazla birini alır
 - [ ] Kalıcı adres hatası tekrar denenmez ve `failed` olur
 - [ ] STOP `skipped` olur, spam şikâyetinde gönderim `delivered` kalır; ikisi de yalnızca o kanalın iznini kapatır
+- [ ] İzin değiştiricinin geçici kapattığı izne STOP veya spam şikâyeti gelirse izin 2 dakika sonra geri açılmaz
 - [ ] Üç kişiyi gösteren 400'de yalnızca o üçü `failed` olur, diğer 97 kişiye mesaj gider
 - [ ] İstekte olmayan bir kişiyi gösteren 400 kanalı iptal etmez, durdurur
 - [ ] 503'teki `Retry-After` kendi beklememizden uzunsa uygulanır

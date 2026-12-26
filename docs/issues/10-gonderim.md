@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Gönderim zinciri); D14, D15, D17, D19, D20, D42, D54, D55
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Gönderim zinciri); D14, D15, D17, D19, D20, D42, D54, D55, D59, D62
 
 ## Ne yapılacak
 
@@ -31,7 +31,7 @@ Hazırlanan gönderimler mock provider'a gider ve provider hepsini kabul eder. H
 - [ ] 5 worker ile herhangi bir 1 saniyede kanal başına en fazla 100 mesaj gönderilir
 - [ ] Sırasına geç kalan worker'ın göndermediği testle gösterilir
 - [ ] 3 worker açıkken bir kanalda aynı anda tek gönderim işi çalışır
-- [ ] Yerine başka iş başlamış, sonradan uyanan işin sonucu yazılmaz ve sayaç iki kez artmaz
+- [ ] Yerine başka iş başlamış, sonradan uyanan iş yalnızca hâlâ `sending` ve aynı `batch_id`'yi taşıyan satırları yazar; sayaç iki kez artmaz
 - [ ] Donup uyanan iş, yerine başlayan işin zincirini bitirmez ve ikinci bir zincir açmaz
 - [ ] Periyodik iş kapalıyken, zincir tam biterken eklenen kişi yine gönderilir; iki yarış sırası da testte zorlanır
 - [ ] Sonraki tur 15 dakika sonraya kuruluyken hazırlanan kampanya hemen gönderilmeye başlar

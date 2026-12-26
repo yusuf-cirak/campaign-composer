@@ -10,6 +10,7 @@ Pazarlamacının doğal dilde yazdığı istekten segment kuralı, SMS ve email 
 - [adr/](docs/adr/): Elenen seçenekler, neden seçilmedikleri ve ölçümler. Bir kararı değiştirmeden veya yeni bir araç önermeden önce ilgili ADR'ı oku.
 - [GLOSSARY.md](GLOSSARY.md): Terimler ve koddaki karşılıkları. İsim verirken bunları kullan.
 - [spec.md](docs/spec.md): Tablolar, durumlar, akışlar, API. Kod yazmadan önce ilgili bölümü oku.
+- [backend-notes.md](docs/design/backend-notes.md): Ekranın backend'den beklediği işler. Bir ticket'ı bitirmeden o ticket'ın satırlarını kontrol et ve işaretle.
 - [issues/](docs/issues/): Ticket'lar. Önündeki ticket'ları bitmiş olan en küçük numaradan devam et. Ticket, bütün kabul kriterleri kanıtlanıp işaretlenince biter; o zaman `Status: done` yap.
 
 Kod bir kararla çelişirse dur ve sor. Karar değişirse aynı değişiklikte `DECISIONS.md`, ilgili ADR, `spec.md` ve etkilenen ticket'lar güncellenir.

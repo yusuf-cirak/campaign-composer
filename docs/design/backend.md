@@ -1,11 +1,12 @@
 # Backend: kod düzeni
 
-Karar: [DECISIONS.md](../../DECISIONS.md) D38, D54, D55, D56, D57, D58, D59, D60, D61, D62. Elenen seçenekler: [ADR 0012](../adr/0012-modular-monolith.md), [ADR 0027](../adr/0027-domain-modeli.md), [ADR 0028](../adr/0028-kilit-sirasi.md), [ADR 0029](../adr/0029-postgres-semasi.md), [ADR 0030](../adr/0030-kutuphaneler-ve-kurulum.md), [ADR 0031](../adr/0031-hata-yonetimi.md). Davranışın tek kaynağı [spec.md](../spec.md)'dir; bu dosya yalnızca kodun nerede durduğunu anlatır.
+Karar: [DECISIONS.md](../../DECISIONS.md) D38, D54, D55, D56, D57, D58, D59, D60, D61, D62. Elenen seçenekler: [ADR 0012](../adr/0012-modular-monolith.md), [ADR 0027](../adr/0027-domain-modeli.md), [ADR 0028](../adr/0028-kilit-sirasi.md), [ADR 0029](../adr/0029-postgres-semasi.md), [ADR 0030](../adr/0030-kutuphaneler-ve-kurulum.md), [ADR 0031](../adr/0031-hata-yonetimi.md), [ADR 0032](../adr/0032-provider-sozlesmesi.md), [ADR 0033](../adr/0033-http-api-sozlesmesi.md), [ADR 0034](../adr/0034-gozlemlenebilirlik.md), [ADR 0035](../adr/0035-test-yaklasimi.md). Davranışın tek kaynağı [spec.md](../spec.md)'dir; bu dosya yalnızca kodun nerede durduğunu anlatır.
 
 ## Klasörler
 
 ```
 cmd/{api,worker,mock-provider}/   her biri ayrı program; yalnızca bağlantıları kurar
+cmd/eval/            `make eval` (D28)
 internal/
   domain/            tek paket, konuya göre dosyalar: kurallar, durumlar, içerik kontrolü
   application/       use case'ler ve ihtiyaç duydukları interface'ler
@@ -22,6 +23,8 @@ internal/
     worker/          River worker'ları
   mockprovider/      sahte SMS ve email servisi
   obs/               ortak alanları context'e ekler, span'i hatasıyla kapatır
+  contract/testdata/ iki tarafın okuduğu örnek JSON'lar; Go kodu içermez
+  test/              süreç testleri, `e2e/` ve ortak yardımcılar (`testkit/`)
 ```
 
 **Bir akış iki use case paketine uyuyorsa:** AI üretimi başlatabilen her istek `composer`'dadır; `acknowledge-unsupported` de oraya girer. Birden çok alana yazan akış, onu başlatan pakette kalır.
@@ -37,7 +40,7 @@ internal/
 | `infrastructure/bootstrap` | `telemetry`, `config`, `postgres`, `river`, `valkey`. Onu yalnızca `cmd/*` import eder |
 | `presentation/*` | `domain`, `application` ve kendi kütüphanesi. `worker` → `river` (iş tipleri), `httpapi` → `provider` (webhook gövdesi ve imza) |
 | `mockprovider` | `telemetry`, `config`. Provider istemcisini import etmez; sözleşme hatası iki tarafta birden gizlenmesin (D59) |
-| `cmd/*` | Hepsi |
+| `cmd/*`, `test/*` | Hepsi. `test/*` paketlerini yalnızca `_test.go` dosyaları import eder |
 
 `make test` içindeki bir Go testi import'ları bu tabloyla karşılaştırır ve tabloda olmayanı reddeder. Kuralın tek yeri o testtir, linter'da kopyası tutulmaz.
 

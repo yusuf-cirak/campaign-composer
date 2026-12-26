@@ -130,4 +130,4 @@ Bir kampanyanın bir kanaldaki gönderiminin, kalan kişilere yollanmadan kesin 
 _Kullanma_: durdurma, duraklatma, bitirme
 
 **Atlanan** (`skipped`):
-İzin, kural veya iptal nedeniyle gönderilmeyen gönderim. Hata değildir.
+İzin, kural, kapalı adres veya iptal nedeniyle gönderilmeyen gönderim. Hata değildir.
