@@ -15,7 +15,7 @@ Son akışlar da `Transact` kullanır. Kampanyanın bitişine `Campaign` karar v
 ## Dikkat
 
 - HTTP API, tablolar ve gönderim davranışı değişmez.
-- Hazırlama ve iptalde satırlar Go'ya yüklenmez, toplu SQL kalır.
+- Hazırlama ve iptalde satırlar Go'ya yüklenmez, toplu SQL kalır. **Sonuç:** Hazırlama böyledir. İptal ve süresi dolanlar bu ticket'tan önce de 5.000'erlik gruplarla yükleniyordu ve öyle kaldı; D54'e uymaz, karar bekliyor.
 
 ## Kabul kriterleri
 

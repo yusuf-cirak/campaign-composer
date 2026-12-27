@@ -74,7 +74,8 @@ internal/
 - Sonuç `Skipped(SkipReason)` veya `Failed(FailReason)` ile kurulur; `failed` + `consent_revoked` derlenmez.
 - Metin her zaman kurulabilir. `Check(brief)` sorunları döner, `Launch` hata düzeyindekini reddeder.
 - **Satırlar `domain`'e yüklenir:** gönderim turu (en fazla 100), webhook (en fazla 1.000), kontrol işi. Tek toplu `UPDATE` ile yazılır.
-- **Yalnızca SQL çalışır:** hazırlama, iptalde kalanlar, süresi dolanlar. Eski ve yeni durumu `domain` verir, SQL'e parametre olarak gider.
+- **Yalnızca SQL çalışır:** hazırlama.
+- **D54'ten sapma, karar bekliyor:** İptalde kalanlar ve süresi dolanlar herkeste aynı sonucu alır, ama 5.000'erlik gruplarla Go'ya yüklenir (`endWaiting`, `settle.go`). D54 burada yalnızca SQL ister.
 - Göndermeden önceki izin, adres ve kural kontrolü SQL'dedir, çünkü kural zaten SQL'e çevrilir.
 
 ## Interface'ler
