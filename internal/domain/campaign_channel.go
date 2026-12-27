@@ -1,0 +1,76 @@
+package domain
+
+import (
+	"fmt"
+	"time"
+)
+
+type ChannelStatus string
+
+const (
+	ChannelSending    ChannelStatus = "sending"
+	ChannelCancelling ChannelStatus = "cancelling" // people still wait to be skipped
+	ChannelCancelled  ChannelStatus = "cancelled"
+	ChannelCompleted  ChannelStatus = "completed"
+)
+
+type CancelReason string
+
+const (
+	CancelledByUser   CancelReason = "user"
+	CancelledContent  CancelReason = "content_rejected"
+	CancelledRejected CancelReason = "request_rejected"
+)
+
+// PauseReason is why nothing is sent on a channel for now.
+type PauseReason string
+
+const (
+	PausedRateLimited PauseReason = "rate_limited"
+	PausedUnavailable PauseReason = "unavailable"
+	PausedAuth        PauseReason = "auth"
+)
+
+// Pause stops a channel for all campaigns.
+type Pause struct {
+	Reason PauseReason `json:"reason"`
+	Until  time.Time   `json:"until"`
+}
+
+// CampaignChannelState is the stored form of a CampaignChannel.
+type CampaignChannelState struct {
+	CampaignID   CampaignID
+	Channel      Channel
+	Status       ChannelStatus
+	Target       int64
+	CancelReason *CancelReason
+	FinishedAt   *time.Time
+}
+
+// CampaignChannel is the sending of one launched campaign on one channel.
+type CampaignChannel struct{ state CampaignChannelState }
+
+// NewCampaignChannel starts sending to the target. Without anybody it is complete at once.
+func NewCampaignChannel(id CampaignID, channel Channel, target int64, now time.Time) CampaignChannel {
+	c := CampaignChannel{state: CampaignChannelState{CampaignID: id, Channel: channel, Status: ChannelSending, Target: target}}
+	if target == 0 {
+		c.state.Status, c.state.FinishedAt = ChannelCompleted, &now
+	}
+	return c
+}
+
+func RestoreCampaignChannel(s CampaignChannelState) (CampaignChannel, error) {
+	c := CampaignChannel{state: s}
+	isCancelled := s.Status == ChannelCancelling || s.Status == ChannelCancelled
+	if isCancelled != (s.CancelReason != nil) || c.IsOpen() != (s.FinishedAt == nil) {
+		return CampaignChannel{}, fmt.Errorf("campaign %s: %s status %s contradicts its fields", s.CampaignID, s.Channel, s.Status)
+	}
+	return c, nil
+}
+
+func (c CampaignChannel) State() CampaignChannelState { return c.state }
+
+// IsOpen tells whether there is still work to do.
+func (c CampaignChannel) IsOpen() bool {
+	return c.state.Status == ChannelSending || c.state.Status == ChannelCancelling
+}

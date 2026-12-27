@@ -13,7 +13,6 @@ import (
 	"net/http/cookiejar"
 	"os"
 	"os/exec"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -72,6 +71,8 @@ func openStore(ctx context.Context, url string) (*postgres.DB, func(), error) {
 	return postgres.New(pool, jobs), pool.Close, err
 }
 
+var testPolicy = domain.ContentPolicy{AllowedDomains: []string{"magaza.example"}}
+
 func newAPI(ctx context.Context, url, cache string, o stackOptions) (*fiber.App, func(), error) {
 	log := o.log
 	const manyRequests = 1000 // tests create campaigns faster than people
@@ -88,10 +89,10 @@ func newAPI(ctx context.Context, url, cache string, o stackOptions) (*fiber.App,
 		Log: log, IsLiveMode: o.isLive,
 		OwnerLimit: cmp.Or(o.ownerLimit, manyRequests), IPLimit: cmp.Or(o.ipLimit, manyRequests),
 		Composer:  composer.New(store, log, !o.isLive),
-		Campaigns: campaign.New(store),
+		Campaigns: campaign.New(store, testPolicy),
 		Live:      campaign.NewLive(store, log, campaign.LiveTimings{Every: 100 * time.Millisecond, GiveUp: 2 * time.Second}),
 		Feed:      composer.NewFeed(valkey.NewDrafts(client), log),
-		Policy:    domain.ContentPolicy{AllowedDomains: []string{"magaza.example"}},
+		Policy:    testPolicy,
 		ButtonURL: "https://magaza.example/sepet",
 	}), stop, nil
 }
@@ -116,6 +117,7 @@ func runWorker(ctx context.Context, url, cache string, ai composer.LLM, log *zap
 		Workers: worker.New(worker.Options{
 			Cleanup:   delivery.NewCleanup(store),
 			Generator: composer.NewGenerator(store, valkey.NewDrafts(client), ai, testBudget, log),
+			Preparer:  delivery.NewPreparer(store, log),
 		}),
 		Periodic:     worker.Periodic(),
 		PollInterval: 100 * time.Millisecond,
@@ -189,10 +191,11 @@ type stackOptions struct {
 // stack is api and worker in this process over real Postgres and Valkey.
 type stack struct {
 	testing.TB
-	db     testkit.DB
-	addr   string
-	log    *zap.Logger
-	logged *lockedBuffer // what api and worker of this process log, unless the test brings its own logger
+	db      testkit.DB
+	addr    string
+	options stackOptions
+	log     *zap.Logger
+	logged  *lockedBuffer // what api and worker of this process log, unless the test brings its own logger
 }
 
 const (
@@ -230,18 +233,26 @@ func newStack(t testing.TB, o stackOptions) *stack {
 	}
 	go func() { _ = app.Listener(listener, fiber.ListenConfig{DisableStartupMessage: true}) }()
 	t.Cleanup(func() { _ = app.ShutdownWithTimeout(time.Second) })
+	s := &stack{TB: t, db: db, addr: listener.Addr().String(), options: o, log: o.log, logged: logged}
 	if !o.noWorker {
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan error, 1)
-		go func() { done <- runWorker(ctx, db.URL, o.cache, o.ai, o.log) }()
-		t.Cleanup(func() {
-			cancel()
-			if err := <-done; err != nil {
-				t.Error(err)
-			}
-		})
+		s.work()
 	}
-	return &stack{TB: t, db: db, addr: listener.Addr().String(), log: o.log, logged: logged}
+	return s
+}
+
+// work runs a worker in this process until stop or the end of the test.
+func (s *stack) work() (stop func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- runWorker(ctx, s.db.URL, s.options.cache, s.options.ai, s.log) }()
+	stop = sync.OnceFunc(func() {
+		cancel()
+		if err := <-done; err != nil {
+			s.Error(err)
+		}
+	})
+	s.Cleanup(stop)
+	return stop
 }
 
 // visitor is one browser: it keeps its cookie.
@@ -337,7 +348,23 @@ type state struct {
 		Enabled    bool
 		Recipients int64
 		Content    map[string]any
+		Delivery   *progress
 	}
+}
+
+type progress struct {
+	Status  string
+	Target  int64
+	Counts  map[string]int64
+	Reasons []struct {
+		Status, Reason string
+		Count          int64
+	}
+	Wait *struct {
+		Reason string
+		Until  time.Time
+	}
+	CancelReason *string `json:"cancel_reason"`
 }
 
 func (s state) isIdle() bool {
@@ -345,16 +372,21 @@ func (s state) isIdle() bool {
 }
 
 func (s state) recipients(channel domain.Channel) int64 {
-	i := slices.IndexFunc(s.Channels, func(c struct {
-		Channel    domain.Channel
-		Enabled    bool
-		Recipients int64
-		Content    map[string]any
-	},
-	) bool {
-		return c.Channel == channel
-	})
-	return s.Channels[i].Recipients
+	for _, c := range s.Channels {
+		if c.Channel == channel {
+			return c.Recipients
+		}
+	}
+	return 0
+}
+
+func (s state) delivery(channel domain.Channel) progress {
+	for _, c := range s.Channels {
+		if c.Channel == channel && c.Delivery != nil {
+			return *c.Delivery
+		}
+	}
+	return progress{}
 }
 
 func parse(t testing.TB, body string) state {

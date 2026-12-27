@@ -2,6 +2,7 @@ package campaign
 
 import (
 	"context"
+	"time"
 
 	"smart-campaign-composer/internal/domain"
 	"smart-campaign-composer/internal/obs"
@@ -20,7 +21,7 @@ func (s *Service) EditSMS(ctx context.Context, r Change, text domain.SMSContent)
 	if err := text.CheckSize(); err != nil {
 		return err
 	}
-	return s.edit(ctx, "campaign.edit_sms", r, func(_ context.Context, c *domain.Campaign) error {
+	return s.edit(ctx, "campaign.edit_sms", r, s.store.SaveCampaign, func(_ context.Context, c *domain.Campaign) error {
 		c.SetSMS(text)
 		return nil
 	})
@@ -31,7 +32,7 @@ func (s *Service) EditEmail(ctx context.Context, r Change, text domain.EmailCont
 	if err := text.CheckSize(); err != nil {
 		return err
 	}
-	return s.edit(ctx, "campaign.edit_email", r, func(_ context.Context, c *domain.Campaign) error {
+	return s.edit(ctx, "campaign.edit_email", r, s.store.SaveCampaign, func(_ context.Context, c *domain.Campaign) error {
 		c.SetEmail(text)
 		return nil
 	})
@@ -40,7 +41,7 @@ func (s *Service) EditEmail(ctx context.Context, r Change, text domain.EmailCont
 // SelectChannels opens and closes channels. It never starts an AI call: the marketer asks for a missing
 // text separately.
 func (s *Service) SelectChannels(ctx context.Context, r Change, channels []domain.Channel) error {
-	return s.edit(ctx, "campaign.select_channels", r, func(ctx context.Context, c *domain.Campaign) error {
+	return s.edit(ctx, "campaign.select_channels", r, s.store.SaveCampaign, func(ctx context.Context, c *domain.Campaign) error {
 		if err := c.SetChannels(channels); err != nil {
 			return err
 		}
@@ -50,7 +51,7 @@ func (s *Service) SelectChannels(ctx context.Context, r Change, channels []domai
 
 // IncludeBlocked decides whether closed addresses are tried as well.
 func (s *Service) IncludeBlocked(ctx context.Context, r Change, include bool) error {
-	return s.edit(ctx, "campaign.include_blocked", r, func(ctx context.Context, c *domain.Campaign) error {
+	return s.edit(ctx, "campaign.include_blocked", r, s.store.SaveCampaign, func(ctx context.Context, c *domain.Campaign) error {
 		c.SetIncludeBlocked(include)
 		return s.recount(ctx, c)
 	})
@@ -66,9 +67,17 @@ func (s *Service) recount(ctx context.Context, c *domain.Campaign) error {
 	return nil
 }
 
+// Launch hands the campaign over to the workers. It cannot be taken back.
+func (s *Service) Launch(ctx context.Context, r Change) error {
+	return s.edit(ctx, "campaign.launch", r, s.store.LaunchCampaign, func(_ context.Context, c *domain.Campaign) error {
+		return c.Launch(time.Now(), s.policy)
+	})
+}
+
 // edit is the shared path of every change without the AI.
 func (s *Service) edit(
-	ctx context.Context, name string, r Change, change func(context.Context, *domain.Campaign) error,
+	ctx context.Context, name string, r Change,
+	save func(context.Context, domain.Campaign) (bool, error), change func(context.Context, *domain.Campaign) error,
 ) (err error) {
 	ctx, span := obs.Start(ctx, name, obs.Campaign(r.Campaign))
 	defer func() { obs.End(span, err) }()
@@ -80,7 +89,7 @@ func (s *Service) edit(
 	if err := change(ctx, &c); err != nil {
 		return err
 	}
-	isSaved, err := s.store.SaveCampaign(ctx, c)
+	isSaved, err := save(ctx, c)
 	if isSaved || err != nil {
 		return err
 	}

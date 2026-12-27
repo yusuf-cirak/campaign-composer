@@ -39,13 +39,14 @@ func run() error {
 	}
 	defer stopInternal()
 
+	policy := domain.ContentPolicy{AllowedDomains: cfg.AllowedDomains}
 	app := httpapi.New(httpapi.Options{
 		Log: shared.Log, IsLiveMode: cfg.LiveMode,
 		Composer:  composer.New(shared.DB, shared.Log, !cfg.LiveMode),
-		Campaigns: campaign.New(shared.DB),
+		Campaigns: campaign.New(shared.DB, policy),
 		Live:      campaign.NewLive(shared.DB, shared.Log, campaign.DefaultLiveTimings),
 		Feed:      composer.NewFeed(valkey.NewDrafts(shared.Valkey), shared.Log),
-		Policy:    domain.ContentPolicy{AllowedDomains: cfg.AllowedDomains}, ButtonURL: cfg.ButtonURL,
+		Policy:    policy, ButtonURL: cfg.ButtonURL,
 		OwnerLimit: cfg.OwnerRateLimit, IPLimit: cfg.IPRateLimit,
 	})
 	shared.Log.Info("api is ready")

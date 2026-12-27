@@ -1,0 +1,104 @@
+{
+  "id": "01990000-0000-7000-8000-000000000001",
+  "prompt": "Son 30 günde sepetine ürün ekleyip satın almayan İstanbul'daki müşterilere %15 indirim duyur, samimi bir dille yaz.",
+  "status": "completed",
+  "version": 3,
+  "server_time": "2026-03-04T09:30:00Z",
+  "rejection_reason": null,
+  "failure": null,
+  "generation": {
+    "id": "01990000-0000-7000-8000-000000000009",
+    "kind": "content",
+    "status": "succeeded",
+    "run": 1,
+    "restarted": false,
+    "error": null
+  },
+  "audience": {
+    "description": "Şehri İstanbul olan, son 30 günde en az 1 kez sepetine ürün ekleyen ve son 30 günde hiç satın alma yapmayan müşteriler.",
+    "everyone": false,
+    "unique_recipients": 4500,
+    "include_blocked": false,
+    "unsupported": [],
+    "unsupported_acknowledged": false
+  },
+  "channels": [
+    {
+      "channel": "sms",
+      "enabled": true,
+      "recipients": 3000,
+      "blocked": [
+        {
+          "reason": "landline",
+          "count": 7
+        }
+      ],
+      "content": {
+        "text": "Sepetindeki ürünler seni bekliyor! Bu hafta %15 indirimle tamamla: magaza.example/sepet",
+        "opt_out_text": " RET yaz 1234",
+        "issues": []
+      },
+      "delivery": {
+        "status": "completed",
+        "target": 0,
+        "counts": {
+          "delivered": 0,
+          "awaiting": 0,
+          "pending": 0,
+          "retry": 0,
+          "skipped": 0,
+          "failed": 0,
+          "unconfirmed": 0
+        },
+        "reasons": [],
+        "wait": null,
+        "cancel_reason": null
+      }
+    },
+    {
+      "channel": "email",
+      "enabled": true,
+      "recipients": 3500,
+      "blocked": [],
+      "content": {
+        "subject": "Sepetindeki ürünlerde %15 indirim",
+        "heading": "Sepetin hâlâ seni bekliyor",
+        "paragraphs": [
+          "Merhaba {{first_name}}, geçen günlerde beğenip sepetine eklediğin ürünleri senin için ayırdık.",
+          "Bu hafta sonuna kadar siparişini tamamlarsan %15 indirim kazanıyorsun."
+        ],
+        "button_text": "Sepetime dön",
+        "button_url": "https://magaza.example/sepet",
+        "opt_out_text": "Bu emailleri almak istemiyorsan aboneliğini buradan kapatabilirsin.",
+        "issues": []
+      },
+      "delivery": {
+        "status": "completed",
+        "target": 3500,
+        "counts": {
+          "delivered": 3400,
+          "awaiting": 60,
+          "pending": 0,
+          "retry": 0,
+          "skipped": 30,
+          "failed": 0,
+          "unconfirmed": 10
+        },
+        "reasons": [
+          {
+            "status": "skipped",
+            "reason": "consent_revoked",
+            "count": 30
+          },
+          {
+            "status": "unconfirmed",
+            "reason": "no_result",
+            "count": 10
+          }
+        ],
+        "wait": null,
+        "cancel_reason": null
+      }
+    }
+  ]
+}

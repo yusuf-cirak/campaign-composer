@@ -35,6 +35,8 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D55, D18 ve D19.
 | 10.000 müşteri | 256 ms |
 | 1 milyon müşteri | 25,9 sn |
 
+Uygulamanın kendi koduyla, 10.000 müşteride İstanbul örneğinin kuralı 1.000 gönderimi 66 ms'de yazdı (`TestPrepare_TenThousandCustomers`, test container'ı, 27 Aralık 2026).
+
 | Zincir biterken kişi eklenir | İşsiz kalan |
 |---|---|
 | Önce bak, sonra bitir | 4 / 120 |

@@ -379,10 +379,12 @@ func (s *stack) passTime() {
 }
 
 // waitForBlocked waits until a session of this database stops at a lock.
-func (s *stack) waitForBlocked() {
+func (s *stack) waitForBlocked() { s.Helper(); s.waitForBlockedSessions(1) }
+
+func (s *stack) waitForBlockedSessions(n int) {
 	s.Helper()
-	testkit.Eventually(s, 30*time.Second, "a session to stop at the lock", func() bool {
-		return testkit.Query[int](s, s.db, "SELECT count(*) FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0 AND datname = current_database()") == 1
+	testkit.Eventually(s, 30*time.Second, "sessions to stop at the lock", func() bool {
+		return testkit.Query[int](s, s.db, "SELECT count(*) FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0 AND datname = current_database()") == n
 	})
 }
 

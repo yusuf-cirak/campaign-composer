@@ -50,7 +50,33 @@ type channelResponse struct {
 	Recipients int64                 `json:"recipients"`
 	Blocked    []domain.BlockedCount `json:"blocked"`
 	Content    any                   `json:"content"` // smsResponse, emailResponse or null
-	Delivery   any                   `json:"delivery"`
+	Delivery   *deliveryResponse     `json:"delivery"`
+}
+
+type deliveryResponse struct {
+	Status       domain.ChannelStatus `json:"status"`
+	Target       int64                `json:"target"`
+	Counts       countsResponse       `json:"counts"`
+	Reasons      []reasonResponse     `json:"reasons"`
+	Wait         *domain.Pause        `json:"wait"`
+	CancelReason *domain.CancelReason `json:"cancel_reason"`
+}
+
+// countsResponse always adds up to the target.
+type countsResponse struct {
+	Delivered   int64 `json:"delivered"`
+	Awaiting    int64 `json:"awaiting"`
+	Pending     int64 `json:"pending"`
+	Retry       int64 `json:"retry"`
+	Skipped     int64 `json:"skipped"`
+	Failed      int64 `json:"failed"`
+	Unconfirmed int64 `json:"unconfirmed"`
+}
+
+type reasonResponse struct {
+	Status domain.DeliveryStatus `json:"status"`
+	Reason string                `json:"reason"`
+	Count  int64                 `json:"count"`
 }
 
 type smsResponse struct {
@@ -101,7 +127,47 @@ func (s *server) view(snapshot campaign.Snapshot) campaignResponse {
 		response.Channels = append(response.Channels, channelResponse{
 			Channel: channel, Enabled: slices.Contains(state.Channels, channel),
 			Recipients: count.Recipients, Blocked: count.Blocked, Content: s.content(state, channel),
+			Delivery: progress(snapshot.Channels, channel),
 		})
+	}
+	return response
+}
+
+func progress(list []campaign.ChannelProgress, channel domain.Channel) *deliveryResponse {
+	i := slices.IndexFunc(list, func(p campaign.ChannelProgress) bool { return p.Channel.State().Channel == channel })
+	if i < 0 {
+		return nil
+	}
+	state := list[i].Channel.State()
+	response := &deliveryResponse{
+		Status: state.Status, Target: state.Target, Reasons: []reasonResponse{}, CancelReason: state.CancelReason,
+	}
+	counts := &response.Counts
+	for _, c := range list[i].Counts {
+		switch c.Status {
+		case domain.Pending:
+			if c.Reason == domain.ReasonRetry {
+				counts.Retry += c.Count
+			} else {
+				counts.Pending += c.Count
+			}
+		case domain.Sending, domain.Unknown, domain.ProviderSent:
+			counts.Awaiting += c.Count
+		case domain.Delivered:
+			counts.Delivered += c.Count
+		case domain.Skipped:
+			counts.Skipped += c.Count
+		case domain.Failed:
+			counts.Failed += c.Count
+		case domain.Unconfirmed:
+			counts.Unconfirmed += c.Count
+		}
+		if c.Status == domain.Skipped || c.Status == domain.Failed || c.Status == domain.Unconfirmed {
+			response.Reasons = append(response.Reasons, reasonResponse(c))
+		}
+	}
+	if state.Status == domain.ChannelSending && counts.Pending+counts.Retry > 0 {
+		response.Wait = list[i].Pause
 	}
 	return response
 }

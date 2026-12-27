@@ -3,6 +3,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/riverqueue/river"
@@ -16,6 +17,7 @@ import (
 type Options struct {
 	Cleanup   *delivery.Cleanup
 	Generator *composer.Generator
+	Preparer  *delivery.Preparer
 }
 
 // New registers every job.
@@ -25,10 +27,22 @@ func New(o Options) *river.Workers {
 		return o.Cleanup.Run(ctx)
 	}))
 	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.WatchArgs]) error {
-		return o.Generator.ReleaseOrphans(ctx)
+		return errors.Join(o.Generator.ReleaseOrphans(ctx), o.Preparer.FailAbandoned(ctx))
 	}))
 	river.AddWorker(workers, &generate{generator: o.Generator})
+	river.AddWorker(workers, &prepare{preparer: o.Preparer})
 	return workers
+}
+
+type prepare struct {
+	river.WorkerDefaults[jobs.PrepareArgs]
+	preparer *delivery.Preparer
+}
+
+func (*prepare) Timeout(*river.Job[jobs.PrepareArgs]) time.Duration { return jobs.PrepareTimeout }
+
+func (w *prepare) Work(ctx context.Context, job *river.Job[jobs.PrepareArgs]) error {
+	return w.preparer.Run(ctx, job.Args.CampaignID)
 }
 
 type generate struct {

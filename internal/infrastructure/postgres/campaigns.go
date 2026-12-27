@@ -12,7 +12,7 @@ import (
 
 const campaignColumns = `id, owner_id, prompt, status, version, generation_id, brief, rule, unsupported,
 	unsupported_ack_at, include_blocked, channels, recipient_counts, rejection_reason, failure_stage, failure_code,
-	sms_text, email_content, unique_recipient_count, created_at, launched_at, finished_at`
+	sms_text, email_content, unique_recipient_count, created_at, launched_at, expanded_at, finished_at`
 
 type rowQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -24,7 +24,7 @@ func scanCampaign(row pgx.Row, more ...any) (domain.Campaign, error) {
 	err := row.Scan(append([]any{
 		&s.ID, &s.OwnerID, &s.Prompt, &s.Status, &s.Version, &s.GenerationID, &s.Brief, &s.Rule, &s.Unsupported,
 		&s.UnsupportedAckAt, &s.IncludeBlocked, &s.Channels, &s.Counts, &s.RejectionReason, &s.FailureStage, &s.FailureCode,
-		&sms, &s.Email, &s.UniqueRecipients, &s.CreatedAt, &s.LaunchedAt, &s.FinishedAt,
+		&sms, &s.Email, &s.UniqueRecipients, &s.CreatedAt, &s.LaunchedAt, &s.ExpandedAt, &s.FinishedAt,
 	}, more...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Campaign{}, domain.ErrNotFound
@@ -43,8 +43,7 @@ func (db *DB) Campaign(ctx context.Context, id domain.CampaignID) (domain.Campai
 	return scanCampaign(db.pool.QueryRow(ctx, "SELECT "+campaignColumns+" FROM campaigns WHERE id = $1", id))
 }
 
-// saveCampaign is the only write of a campaign before its launch, and the launch itself. It changes the
-// row only if it still looks the way it was read.
+// saveCampaign is the only write of a campaign. It changes the row only if it still looks the way it was read.
 func saveCampaign(ctx context.Context, tx pgx.Tx, c domain.Campaign) (bool, error) {
 	s, guard := c.State(), c.Guard()
 	var sms *string
@@ -54,12 +53,12 @@ func saveCampaign(ctx context.Context, tx pgx.Tx, c domain.Campaign) (bool, erro
 	tag, err := tx.Exec(ctx, `UPDATE campaigns SET version = version + 1, status = $5, generation_id = $6,
 		brief = $7, rule = $8, unsupported = $9, unsupported_ack_at = $10, include_blocked = $11, channels = $12,
 		recipient_counts = $13, rejection_reason = $14, failure_stage = $15, failure_code = $16, sms_text = $17,
-		email_content = $18, launched_at = $19
+		email_content = $18, launched_at = $19, unique_recipient_count = $20, expanded_at = $21, finished_at = $22
 		WHERE id = $1 AND version = $2 AND status = $3 AND generation_id IS NOT DISTINCT FROM $4`,
 		s.ID, guard.Version, guard.Status, guard.GenerationID, s.Status, s.GenerationID,
 		s.Brief, s.Rule, s.Unsupported, s.UnsupportedAckAt, s.IncludeBlocked, s.Channels,
 		s.Counts, s.RejectionReason, s.FailureStage, s.FailureCode, sms,
-		s.Email, s.LaunchedAt)
+		s.Email, s.LaunchedAt, s.UniqueRecipients, s.ExpandedAt, s.FinishedAt)
 	if err != nil {
 		return false, fmt.Errorf("saving campaign: %w", err)
 	}

@@ -219,15 +219,20 @@ test('HTML in a message stays text; the variable shows a sample name', async () 
   expect(document.querySelector('main img')).toBeNull()
 })
 
-test('review shows every warning', async () => {
+test('review shows the numbers, the final texts and every warning', async () => {
   await open('uyarilar', 3)
+  const review = within(await screen.findByRole('region', { name: 'Kontrol' }))
   for (const text of [
     /bütün müşterilere gidiyor/,
     /Uygulanamayan koşul: Kedisi olan müşteriler/,
     /7 kapalı telefon ve 12 kapalı email adresi de denenecek/,
     /SMS metnindeki indirim/,
+    /3\.000 SMS ve 5\.000 email/,
+    /6\.200 farklı kişi/,
+    /RET yaz 1234/,
+    /aboneliğini buradan kapatabilirsin/,
   ])
-    expect(await screen.findByText(text)).toBeVisible()
+    expect(await review.findByText(text)).toBeVisible()
 })
 
 test('double clicking to the review never launches; the dialog starts on cancel', async () => {

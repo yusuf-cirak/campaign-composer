@@ -37,6 +37,7 @@ func (s *server) routeEdits(api fiber.Router) {
 	api.Patch("/campaigns/:id/content/:channel", s.editText)
 	api.Patch("/campaigns/:id/channels", s.selectChannels)
 	api.Patch("/campaigns/:id/audience", s.includeBlocked)
+	api.Post("/campaigns/:id/launch", s.launch)
 }
 
 // edit runs a change of the campaign in the address and answers with the new state.
@@ -114,4 +115,12 @@ func (s *server) includeBlocked(c fiber.Ctx) error {
 	return s.edit(c, body.Version, func(ctx context.Context, r campaign.Change) error {
 		return s.Campaigns.IncludeBlocked(ctx, r, *body.IncludeBlocked)
 	})
+}
+
+func (s *server) launch(c fiber.Ctx) error {
+	body, err := decode[versionRequest](c)
+	if err != nil {
+		return err
+	}
+	return s.edit(c, body.Version, s.Campaigns.Launch)
 }

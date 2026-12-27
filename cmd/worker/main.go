@@ -64,6 +64,7 @@ func run() error {
 		Workers: worker.New(worker.Options{
 			Cleanup:   delivery.NewCleanup(shared.DB),
 			Generator: composer.NewGenerator(shared.DB, valkey.NewDrafts(shared.Valkey), ai, cfg.AIDailyBudget, shared.Log),
+			Preparer:  delivery.NewPreparer(shared.DB, shared.Log),
 		}),
 		Periodic: worker.Periodic(),
 	})

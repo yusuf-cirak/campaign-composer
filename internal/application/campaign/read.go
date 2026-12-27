@@ -13,7 +13,15 @@ import (
 type Snapshot struct {
 	Campaign   domain.Campaign
 	Generation *domain.Generation // the running one, or else the last one
+	Channels   []ChannelProgress  // empty until the recipients are written
 	ReadAt     time.Time          // the database's clock
+}
+
+// ChannelProgress is the sending of one channel.
+type ChannelProgress struct {
+	Channel domain.CampaignChannel
+	Counts  []domain.StatusCount // without zeros
+	Pause   *domain.Pause
 }
 
 // Summary is one line of the history.
@@ -38,15 +46,22 @@ type Store interface {
 	Campaign(ctx context.Context, id domain.CampaignID) (domain.Campaign, error)
 	// SaveCampaign reports false when the row is no longer in the state it was read in.
 	SaveCampaign(ctx context.Context, c domain.Campaign) (bool, error)
+	// LaunchCampaign also queues the preparation of the recipients.
+	LaunchCampaign(ctx context.Context, c domain.Campaign) (bool, error)
 	CountAudience(
 		ctx context.Context, rule domain.Rule, selected []domain.Channel, includeBlocked bool,
 	) (domain.RecipientCounts, error)
 }
 
 // Service reads and edits campaigns.
-type Service struct{ store Store }
+type Service struct {
+	store  Store
+	policy domain.ContentPolicy
+}
 
-func New(store Store) *Service { return &Service{store: store} }
+func New(store Store, policy domain.ContentPolicy) *Service {
+	return &Service{store: store, policy: policy}
+}
 
 // Get always reads the database, so a marketer sees their own change.
 func (s *Service) Get(ctx context.Context, owner domain.OwnerID, id domain.CampaignID) (_ Snapshot, err error) {

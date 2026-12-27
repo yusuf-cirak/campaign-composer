@@ -87,6 +87,7 @@ type CampaignState struct {
 	UniqueRecipients *int64 // fixed once the recipients are written
 	CreatedAt        time.Time
 	LaunchedAt       *time.Time
+	ExpandedAt       *time.Time // when the recipients were written
 	FinishedAt       *time.Time
 }
 
@@ -241,6 +242,46 @@ func (c Campaign) Recipients(channel Channel) int64 {
 		return 0
 	}
 	return c.state.Counts.Channels[channel].Recipients
+}
+
+// Launch closes the campaign for changes. Callers check CheckEditable first.
+func (c *Campaign) Launch(now time.Time, policy ContentPolicy) error {
+	if len(c.state.Channels) == 0 || c.NeedsAcknowledgement() {
+		return ErrNotLaunchable
+	}
+	for _, channel := range c.state.Channels {
+		if c.Recipients(channel) == 0 || !c.hasText(channel) || HasErrors(c.issues(channel, policy)) {
+			return ErrNotLaunchable
+		}
+	}
+	c.state.Status, c.state.LaunchedAt = CampaignQueued, &now
+	return nil
+}
+
+func (c Campaign) issues(channel Channel, policy ContentPolicy) []Issue {
+	if channel == SMS {
+		return c.state.SMS.Check(c.state.Brief, policy)
+	}
+	return c.state.Email.Check(c.state.Brief, policy)
+}
+
+// StartSending follows the preparation. A campaign that reaches nobody any more is complete at once.
+func (c *Campaign) StartSending(unique int64, channels []CampaignChannel, now time.Time) {
+	c.state.Status, c.state.UniqueRecipients, c.state.ExpandedAt = CampaignSending, &unique, &now
+	if !slices.ContainsFunc(channels, CampaignChannel.IsOpen) {
+		c.Complete(now)
+	}
+}
+
+// Complete ends a campaign whose channels are all closed.
+func (c *Campaign) Complete(now time.Time) {
+	c.state.Status, c.state.FinishedAt = CampaignCompleted, &now
+}
+
+// FailExpansion ends a campaign whose recipients could not be written. It cannot be tried again.
+func (c *Campaign) FailExpansion() {
+	stage, code := ExpansionStage, "expansion_failed"
+	c.state.Status, c.state.FailureStage, c.state.FailureCode = CampaignFailed, &stage, &code
 }
 
 func (c Campaign) hasText(channel Channel) bool {

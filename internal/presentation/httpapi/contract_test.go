@@ -38,6 +38,7 @@ func TestContract_RequestExamples(t *testing.T) {
 		"channels":                reads[channelsRequest],
 		"content-email":           reads[emailRequest],
 		"content-sms":             reads[smsRequest],
+		"launch":                  reads[versionRequest],
 	}
 	files, err := filepath.Glob(examples + "/requests/*.json")
 	if err != nil || len(files) == 0 {
@@ -189,7 +190,43 @@ func snapshots(t *testing.T) map[string]campaign.Snapshot {
 	}
 	reason, stage, code := "Bu bir kampanya isteği değil.", domain.RuleStage, "invalid_output"
 	noRule := func(s *domain.CampaignState) { s.Rule, s.Brief, s.Counts, s.Channels = nil, nil, nil, nil }
+	launched := func(status domain.CampaignStatus) campaign.Snapshot {
+		return build(domain.GenerationState{Kind: domain.ContentGeneration, Status: domain.GenerationSucceeded, Runs: 1},
+			func(s *domain.CampaignState) {
+				s.SMS, s.Email = &domain.SMSContent{Text: example.SMS}, &example.Email
+				s.Status, s.LaunchedAt, s.ExpandedAt, s.UniqueRecipients = status, &testTime, &testTime, &counts.Unique
+			})
+	}
+	channel := func(state domain.CampaignChannelState, counts ...domain.StatusCount) campaign.ChannelProgress {
+		c, err := domain.RestoreCampaignChannel(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return campaign.ChannelProgress{Channel: c, Counts: counts}
+	}
+	refused := domain.CancelledContent
+	sending, completed := launched(domain.CampaignSending), launched(domain.CampaignCompleted)
+	sending.Channels = []campaign.ChannelProgress{
+		channel(domain.CampaignChannelState{Channel: domain.SMS, Status: domain.ChannelSending, Target: 3000},
+			domain.StatusCount{Status: domain.Delivered, Count: 612}, domain.StatusCount{Status: domain.Failed, Reason: "landline", Count: 14},
+			domain.StatusCount{Status: domain.Pending, Count: 2063}, domain.StatusCount{Status: domain.Pending, Reason: "retry", Count: 9},
+			domain.StatusCount{Status: domain.ProviderSent, Count: 200}, domain.StatusCount{Status: domain.Sending, Count: 100},
+			domain.StatusCount{Status: domain.Unknown, Count: 2}),
+		channel(domain.CampaignChannelState{
+			Channel: domain.Email, Status: domain.ChannelCancelling, Target: 3500, CancelReason: &refused,
+		}, domain.StatusCount{Status: domain.Failed, Reason: "content_rejected", Count: 100},
+			domain.StatusCount{Status: domain.Pending, Count: 3400}),
+	}
+	sending.Channels[0].Pause = &domain.Pause{Reason: domain.PausedRateLimited, Until: testTime.Add(time.Minute)}
+	completed.Channels = []campaign.ChannelProgress{
+		channel(domain.CampaignChannelState{Channel: domain.SMS, Status: domain.ChannelCompleted, FinishedAt: &testTime}),
+		channel(domain.CampaignChannelState{Channel: domain.Email, Status: domain.ChannelCompleted, Target: 3500, FinishedAt: &testTime},
+			domain.StatusCount{Status: domain.Delivered, Count: 3400}, domain.StatusCount{Status: domain.ProviderSent, Count: 60},
+			domain.StatusCount{Status: domain.Skipped, Reason: "consent_revoked", Count: 30},
+			domain.StatusCount{Status: domain.Unconfirmed, Reason: "no_result", Count: 10}),
+	}
 	return map[string]campaign.Snapshot{
+		"sending": sending, "completed": completed,
 		"generating": build(domain.GenerationState{Kind: domain.RuleGeneration, Status: domain.GenerationQueued},
 			func(s *domain.CampaignState) {
 				noRule(s)

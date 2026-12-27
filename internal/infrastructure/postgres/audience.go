@@ -166,6 +166,20 @@ const openBlock = `LEFT JOIN LATERAL (
 	  AND a.address_hash = sha256(convert_to(CASE k.channel WHEN 'sms' THEN c.phone ELSE c.email END, 'UTF8'))
 	ORDER BY a.blocked_at DESC LIMIT 1) blocked ON true`
 
+// audience lists the matching people once per channel they allow, with the reason of a closed address.
+// The statement that uses it continues from there.
+func audience(matching string) string {
+	return `WITH c AS (SELECT c.id, c.phone, c.email FROM customers c` + matching + `),
+people AS (
+	SELECT c.id, k.channel, coalesce(blocked.reason, '') AS reason
+	FROM c JOIN customer_consents k ON k.customer_id = c.id AND k.allowed ` + openBlock + `)`
+}
+
+// isReached picks the rows of people that get a message.
+func isReached(selected []domain.Channel, includeBlocked bool, args *sqlArgs) string {
+	return "channel = ANY(" + args.add(selected) + "::text[]) AND (reason = '' OR " + args.add(includeBlocked) + "::boolean)"
+}
+
 // CountAudience counts the people each channel would reach now.
 func (db *DB) CountAudience(
 	ctx context.Context, rule domain.Rule, selected []domain.Channel, includeBlocked bool,
@@ -185,13 +199,9 @@ func countAudience(
 	if err != nil {
 		return domain.RecipientCounts{}, err
 	}
-	sql := `WITH c AS (SELECT c.id, c.phone, c.email FROM customers c` + matching + `),
-people AS (
-	SELECT c.id, k.channel, coalesce(blocked.reason, '') AS reason
-	FROM c JOIN customer_consents k ON k.customer_id = c.id AND k.allowed ` + openBlock + `)
+	sql := audience(matching) + `
 SELECT coalesce(channel, ''), coalesce(reason, ''), count(*),
-	count(DISTINCT id) FILTER (WHERE channel = ANY(` + args.add(selected) + `::text[]) AND (reason = '' OR ` +
-		args.add(includeBlocked) + `))
+	count(DISTINCT id) FILTER (WHERE ` + isReached(selected, includeBlocked, &args) + `)
 FROM people GROUP BY GROUPING SETS ((channel, reason), ()) ORDER BY 1, 2`
 	rows, err := q.Query(ctx, sql, args...)
 	if err != nil {

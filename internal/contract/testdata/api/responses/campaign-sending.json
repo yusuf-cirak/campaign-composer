@@ -1,0 +1,108 @@
+{
+  "id": "01990000-0000-7000-8000-000000000001",
+  "prompt": "Son 30 günde sepetine ürün ekleyip satın almayan İstanbul'daki müşterilere %15 indirim duyur, samimi bir dille yaz.",
+  "status": "sending",
+  "version": 3,
+  "server_time": "2026-03-04T09:30:00Z",
+  "rejection_reason": null,
+  "failure": null,
+  "generation": {
+    "id": "01990000-0000-7000-8000-000000000009",
+    "kind": "content",
+    "status": "succeeded",
+    "run": 1,
+    "restarted": false,
+    "error": null
+  },
+  "audience": {
+    "description": "Şehri İstanbul olan, son 30 günde en az 1 kez sepetine ürün ekleyen ve son 30 günde hiç satın alma yapmayan müşteriler.",
+    "everyone": false,
+    "unique_recipients": 4500,
+    "include_blocked": false,
+    "unsupported": [],
+    "unsupported_acknowledged": false
+  },
+  "channels": [
+    {
+      "channel": "sms",
+      "enabled": true,
+      "recipients": 3000,
+      "blocked": [
+        {
+          "reason": "landline",
+          "count": 7
+        }
+      ],
+      "content": {
+        "text": "Sepetindeki ürünler seni bekliyor! Bu hafta %15 indirimle tamamla: magaza.example/sepet",
+        "opt_out_text": " RET yaz 1234",
+        "issues": []
+      },
+      "delivery": {
+        "status": "sending",
+        "target": 3000,
+        "counts": {
+          "delivered": 612,
+          "awaiting": 302,
+          "pending": 2063,
+          "retry": 9,
+          "skipped": 0,
+          "failed": 14,
+          "unconfirmed": 0
+        },
+        "reasons": [
+          {
+            "status": "failed",
+            "reason": "landline",
+            "count": 14
+          }
+        ],
+        "wait": {
+          "reason": "rate_limited",
+          "until": "2026-03-04T09:31:00Z"
+        },
+        "cancel_reason": null
+      }
+    },
+    {
+      "channel": "email",
+      "enabled": true,
+      "recipients": 3500,
+      "blocked": [],
+      "content": {
+        "subject": "Sepetindeki ürünlerde %15 indirim",
+        "heading": "Sepetin hâlâ seni bekliyor",
+        "paragraphs": [
+          "Merhaba {{first_name}}, geçen günlerde beğenip sepetine eklediğin ürünleri senin için ayırdık.",
+          "Bu hafta sonuna kadar siparişini tamamlarsan %15 indirim kazanıyorsun."
+        ],
+        "button_text": "Sepetime dön",
+        "button_url": "https://magaza.example/sepet",
+        "opt_out_text": "Bu emailleri almak istemiyorsan aboneliğini buradan kapatabilirsin.",
+        "issues": []
+      },
+      "delivery": {
+        "status": "cancelling",
+        "target": 3500,
+        "counts": {
+          "delivered": 0,
+          "awaiting": 0,
+          "pending": 3400,
+          "retry": 0,
+          "skipped": 0,
+          "failed": 100,
+          "unconfirmed": 0
+        },
+        "reasons": [
+          {
+            "status": "failed",
+            "reason": "content_rejected",
+            "count": 100
+          }
+        ],
+        "wait": null,
+        "cancel_reason": "content_rejected"
+      }
+    }
+  ]
+}
