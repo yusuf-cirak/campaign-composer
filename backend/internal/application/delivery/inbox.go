@@ -10,16 +10,9 @@ import (
 	"smart-campaign-composer/internal/obs"
 )
 
-// Event is one webhook event. The address in it is dropped on arrival.
-type Event struct {
-	ID         string
-	OccurredAt time.Time
-	Result     domain.Result
-}
-
 type InboxStore interface {
 	// StoreEvents keeps every event once and makes sure a job works on them. It returns how many are new.
-	StoreEvents(ctx context.Context, events []Event) (int, error)
+	StoreEvents(ctx context.Context, events []domain.WebhookEvent) (int, error)
 }
 
 // Inbox stores what the provider reports. A job applies it later, so the provider gets its answer fast.
@@ -31,7 +24,7 @@ type Inbox struct {
 func NewInbox(store InboxStore, log *zap.Logger) *Inbox { return &Inbox{store: store, log: log} }
 
 // Receive stores the events of one request. broken is how many others were not usable.
-func (i *Inbox) Receive(ctx context.Context, events []Event, broken int) (err error) {
+func (i *Inbox) Receive(ctx context.Context, events []domain.WebhookEvent, broken int) (err error) {
 	ctx, span := obs.Start(ctx, "webhook.receive")
 	defer func() { obs.End(span, err) }()
 	if broken > 0 {

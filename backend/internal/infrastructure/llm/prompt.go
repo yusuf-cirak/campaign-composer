@@ -129,7 +129,7 @@ func catalog() string {
 	}
 	text.WriteString("- Profile fields:\n")
 	list(domain.ProfileFields)
-	for _, b := range domain.Behaviors {
+	for _, b := range domain.BehaviorTypes {
 		fmt.Fprintf(&text, "- Behavior %q with properties:\n", b.Type)
 		list(b.Properties)
 	}
@@ -149,7 +149,7 @@ var ruleSchema = func() string {
 	}
 	var types []string
 	var properties []domain.Property
-	for _, b := range domain.Behaviors {
+	for _, b := range domain.BehaviorTypes {
 		types = append(types, b.Type)
 		properties = append(properties, b.Properties...)
 	}

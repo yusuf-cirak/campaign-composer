@@ -52,26 +52,27 @@ var (
 )
 
 type seededCustomer struct {
-	id          int64
+	domain.Customer
+
 	class       consentClass
-	city        string
 	isAbandoned bool
 	hasFullCart bool
 	usesApp     bool
 	isPurchaser bool
 }
 
-type seedEvent struct {
-	customerID int64
-	kind       string
-	at         time.Time
-	properties map[string]any
+type seeder struct {
+	rnd       *rand.Rand
+	now       time.Time
+	behaviors []domain.Behavior
 }
 
-type seeder struct {
-	rnd    *rand.Rand
-	now    time.Time
-	events []seedEvent
+// consents are given or refused when the customer registers.
+func (c seededCustomer) consents() []domain.Consent {
+	return []domain.Consent{
+		{CustomerID: c.ID, Channel: domain.SMS, IsAllowed: c.class == bothChannels || c.class == smsOnly, UpdatedAt: c.RegisteredAt},
+		{CustomerID: c.ID, Channel: domain.Email, IsAllowed: c.class == bothChannels || c.class == emailOnly, UpdatedAt: c.RegisteredAt},
+	}
 }
 
 // Seed writes the demo customers. The same key gives the same people on every machine; only the dates
@@ -86,9 +87,9 @@ func Seed(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	for _, c := range customers {
-		s.addEvents(c)
+		s.addBehaviors(c)
 	}
-	return s.writeEvents(ctx, tx)
+	return s.writeBehaviors(ctx, tx)
 }
 
 func pick[T any](rnd *rand.Rand, items []T) T { return items[rnd.IntN(len(items))] }
@@ -104,8 +105,8 @@ func (s *seeder) assign() []seededCustomer {
 		next += size
 	}
 	for i := range customers {
-		customers[i].id = int64(i + 1)
-		customers[i].city = pick(s.rnd, domain.Cities)
+		customers[i].ID = domain.CustomerID(i + 1)
+		customers[i].City = pick(s.rnd, domain.Cities)
 	}
 	mark := func(sizes [classCount]int, set func(*seededCustomer)) {
 		for class, size := range sizes {
@@ -121,60 +122,62 @@ func (s *seeder) assign() []seededCustomer {
 			customers[i].class = class
 		}
 	}
-	mark(abandoned, func(c *seededCustomer) { c.isAbandoned, c.city = true, domain.Cities[0] })
+	mark(abandoned, func(c *seededCustomer) { c.isAbandoned, c.City = true, domain.Cities[0] })
 	mark(fullCart, func(c *seededCustomer) { c.hasFullCart = true })
 	mark(appVisitor, func(c *seededCustomer) { c.usesApp = true })
 	mark(purchaser, func(c *seededCustomer) { c.isPurchaser = true })
 	return customers
 }
 
-func (s *seeder) addEvents(c seededCustomer) {
+func (s *seeder) addBehaviors(c seededCustomer) {
 	hasRecentPurchase := c.isPurchaser && !c.isAbandoned && s.rnd.IntN(2) == 0
 	if c.isPurchaser {
 		when := pick(s.rnd, []ageRange{lastMonth, twoMonths})
 		if hasRecentPurchase {
 			when = recent
 		}
-		s.addProduct(c.id, "purchase", when, s.price(100, 3000))
+		s.addProduct(c.ID, "purchase", when, s.price(100, 3000))
 	}
 
 	// In İstanbul a recent cart without a recent purchase would join the abandoned audience.
 	cartAge := lastMonth
-	if c.isAbandoned || hasRecentPurchase || c.city != domain.Cities[0] {
+	if c.isAbandoned || hasRecentPurchase || c.City != domain.Cities[0] {
 		cartAge = recent
 	}
 	switch {
 	case c.hasFullCart:
-		s.addProduct(c.id, "cart_add", cartAge, s.price(600, 2000))
-		s.addProduct(c.id, "cart_add", cartAge, s.price(400, 1500))
+		s.addProduct(c.ID, "cart_add", cartAge, s.price(600, 2000))
+		s.addProduct(c.ID, "cart_add", cartAge, s.price(400, 1500))
 	case c.isAbandoned || s.rnd.IntN(3) == 0:
-		s.addProduct(c.id, "cart_add", cartAge, s.price(50, 900))
+		s.addProduct(c.ID, "cart_add", cartAge, s.price(50, 900))
 	}
 
 	if c.usesApp {
-		s.add(c.id, "visit", recent, map[string]any{"platform": pick(s.rnd, []string{"ios", "android"})})
+		s.add(c.ID, "visit", recent, map[string]any{"platform": pick(s.rnd, []string{"ios", "android"})})
 	} else if s.rnd.IntN(2) == 0 {
-		s.add(c.id, "visit", recent, map[string]any{"platform": "web"})
+		s.add(c.ID, "visit", recent, map[string]any{"platform": "web"})
 	}
 
 	for range 1 + s.rnd.IntN(3) {
-		s.addProduct(c.id, pick(s.rnd, []string{"cart_add", "purchase"}), longAgo, s.price(50, 3000))
+		s.addProduct(c.ID, pick(s.rnd, []string{"cart_add", "purchase"}), longAgo, s.price(50, 3000))
 	}
-	s.add(c.id, "visit", longAgo, map[string]any{"platform": pick(s.rnd, domain.Platforms)})
+	s.add(c.ID, "visit", longAgo, map[string]any{"platform": pick(s.rnd, domain.Platforms)})
 }
 
 func (s *seeder) price(low, high int) float64 { return float64(low + s.rnd.IntN(high-low)) }
 
-func (s *seeder) addProduct(customer int64, kind string, age ageRange, price float64) {
+func (s *seeder) addProduct(customer domain.CustomerID, kind string, age ageRange, price float64) {
 	s.add(customer, kind, age, map[string]any{
 		"category": pick(s.rnd, domain.Categories), "brand": pick(s.rnd, domain.Brands), "price": price,
 	})
 }
 
-func (s *seeder) add(customer int64, kind string, age ageRange, properties map[string]any) {
+func (s *seeder) add(customer domain.CustomerID, kind string, age ageRange, properties map[string]any) {
 	daysAgo := age.from + s.rnd.IntN(age.to-age.from+1)
 	at := s.now.Add(-time.Duration(daysAgo)*day + time.Duration(s.rnd.IntN(int(day/time.Second)))*time.Second)
-	s.events = append(s.events, seedEvent{customerID: customer, kind: kind, at: at, properties: properties})
+	s.behaviors = append(s.behaviors, domain.Behavior{
+		ID: int64(len(s.behaviors) + 1), CustomerID: customer, Type: kind, OccurredAt: at, Properties: properties,
+	})
 }
 
 var (
@@ -189,26 +192,28 @@ func (s *seeder) writeCustomers(ctx context.Context, tx pgx.Tx, customers []seed
 	rows := make([][]any, 0, len(customers))
 	consents := make([][]any, 0, len(customers)*len(domain.Channels))
 	for _, c := range customers {
-		gender, names := domain.Genders[0], femaleNames
+		var names []string
+		c.Gender, names = domain.Genders[0], femaleNames
 		if s.rnd.IntN(2) == 0 {
-			gender, names = domain.Genders[1], maleNames
+			c.Gender, names = domain.Genders[1], maleNames
 		}
-		firstName := pick(s.rnd, names)
+		c.FirstName = pick(s.rnd, names)
 		const nameless = 50 // one in fifty has no first name
-		if c.id%nameless == 0 {
-			firstName = ""
+		if c.ID%nameless == 0 {
+			c.FirstName = ""
 		}
 		const youngest, ageSpread = 18, 52
-		birth := s.now.AddDate(-youngest-s.rnd.IntN(ageSpread), 0, -s.rnd.IntN(365))
+		c.BirthDate = s.now.AddDate(-youngest-s.rnd.IntN(ageSpread), 0, -s.rnd.IntN(365))
 		const oldestDays, newestDays = 2000, 400
-		registered := s.now.Add(-time.Duration(newestDays+s.rnd.IntN(oldestDays-newestDays)) * day)
+		c.RegisteredAt = s.now.Add(-time.Duration(newestDays+s.rnd.IntN(oldestDays-newestDays)) * day)
+		c.LastName = pick(s.rnd, lastNames)
+		c.Email, c.Phone = fmt.Sprintf("musteri%d@example.com", c.ID), fmt.Sprintf("+90555%07d", c.ID)
 		rows = append(rows, []any{
-			c.id, firstName, pick(s.rnd, lastNames), fmt.Sprintf("musteri%d@example.com", c.id),
-			fmt.Sprintf("+90555%07d", c.id), c.city, birth, gender, registered,
+			c.ID, c.FirstName, c.LastName, c.Email, c.Phone, c.City, c.BirthDate, c.Gender, c.RegisteredAt,
 		})
-		consents = append(consents,
-			[]any{c.id, domain.SMS, c.class == bothChannels || c.class == smsOnly, registered},
-			[]any{c.id, domain.Email, c.class == bothChannels || c.class == emailOnly, registered})
+		for _, consent := range c.consents() {
+			consents = append(consents, []any{consent.CustomerID, consent.Channel, consent.IsAllowed, consent.UpdatedAt})
+		}
 	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"customers"}, []string{
 		"id", "first_name", "last_name", "email", "phone", "city", "birth_date", "gender", "registered_at",
@@ -222,13 +227,10 @@ func (s *seeder) writeCustomers(ctx context.Context, tx pgx.Tx, customers []seed
 	return nil
 }
 
-func (s *seeder) writeEvents(ctx context.Context, tx pgx.Tx) error {
+func (s *seeder) writeBehaviors(ctx context.Context, tx pgx.Tx) error {
 	_, err := tx.CopyFrom(ctx, pgx.Identifier{"customer_behaviors"},
 		[]string{"id", "customer_id", "behavior_type", "occurred_at", "properties"},
-		pgx.CopyFromSlice(len(s.events), func(i int) ([]any, error) {
-			e := s.events[i]
-			return behaviorRow(int64(i+1), e)
-		}))
+		pgx.CopyFromSlice(len(s.behaviors), func(i int) ([]any, error) { return behaviorRow(s.behaviors[i]) }))
 	if err != nil {
 		return fmt.Errorf("writing behaviors: %w", err)
 	}
@@ -236,13 +238,13 @@ func (s *seeder) writeEvents(ctx context.Context, tx pgx.Tx) error {
 }
 
 // behaviorRow is the only way to a behavior row: the catalog checks the properties first.
-func behaviorRow(id int64, e seedEvent) ([]any, error) {
-	if err := domain.CheckBehavior(e.kind, e.properties); err != nil {
+func behaviorRow(b domain.Behavior) ([]any, error) {
+	if err := b.Check(); err != nil {
 		return nil, err
 	}
-	properties, err := json.Marshal(e.properties, json.Deterministic(true))
+	properties, err := json.Marshal(b.Properties, json.Deterministic(true))
 	if err != nil {
 		return nil, fmt.Errorf("encoding properties: %w", err)
 	}
-	return []any{id, e.customerID, e.kind, e.at, properties}, nil
+	return []any{b.ID, b.CustomerID, b.Type, b.OccurredAt, properties}, nil
 }

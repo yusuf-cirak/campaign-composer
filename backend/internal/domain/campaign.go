@@ -42,9 +42,6 @@ const (
 	ExpansionStage FailureStage = "expansion"
 )
 
-// BlockReason is why an address is closed.
-type BlockReason string
-
 // BlockedCount is how many matching people have a closed address for one reason.
 type BlockedCount struct {
 	Reason BlockReason `json:"reason"`

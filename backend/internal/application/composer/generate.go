@@ -209,7 +209,7 @@ func (j *generation) ask(ctx context.Context, call Call) (domain.GenerationError
 	default:
 		draft.complete(ctx, answer.Text)
 	}
-	saveErr := j.save(ctx, Spent{answer.Usage, reserved}, func(g *domain.Generation) {
+	saveErr := j.save(ctx, Spent{Usage: answer.Usage, Budget: reserved.Settled(answer.CostUSD)}, func(g *domain.Generation) {
 		if answer.Text != "" {
 			g.SetAnswer(answer.Text)
 		}
@@ -222,10 +222,10 @@ func (j *generation) ask(ctx context.Context, call Call) (domain.GenerationError
 
 // reserve sets the highest price aside. If this process dies during the call, the money stays set aside
 // and counts as spent, because the call may have been paid. The next day starts from zero.
-func (j *generation) reserve(ctx context.Context, call Call) (Reservation, bool, error) {
+func (j *generation) reserve(ctx context.Context, call Call) (domain.AIBudget, bool, error) {
 	most := j.llm.MostUSD(call)
 	if most == 0 {
-		return Reservation{}, true, nil
+		return domain.AIBudget{}, true, nil
 	}
 	return j.store.ReserveBudget(ctx, most, j.dailyBudget)
 }

@@ -96,10 +96,10 @@ func TestSeed_CoversSpecialCustomers(t *testing.T) {
 	}
 }
 
-func TestCheckBehavior_GuardsWrites(t *testing.T) {
+func TestBehavior_CheckGuardsWrites(t *testing.T) {
 	t.Parallel()
 	good := map[string]any{"category": "çanta", "brand": "Lale", "price": 10.0}
-	if err := domain.CheckBehavior("purchase", good); err != nil {
+	if err := (domain.Behavior{Type: "purchase", Properties: good}).Check(); err != nil {
 		t.Errorf("a valid behavior was refused: %v", err)
 	}
 	for name, bad := range map[string]map[string]any{
@@ -109,11 +109,11 @@ func TestCheckBehavior_GuardsWrites(t *testing.T) {
 		"wrong type":       {"category": "çanta", "brand": "Lale", "price": "10"},
 		"unknown value":    {"category": "uçak", "brand": "Lale", "price": 10.0},
 	} {
-		if err := domain.CheckBehavior("purchase", bad); err == nil {
+		if err := (domain.Behavior{Type: "purchase", Properties: bad}).Check(); err == nil {
 			t.Errorf("%s was accepted", name)
 		}
 	}
-	if err := domain.CheckBehavior("refund", good); err == nil {
+	if err := (domain.Behavior{Type: "refund", Properties: good}).Check(); err == nil {
 		t.Error("an unknown behavior was accepted")
 	}
 }

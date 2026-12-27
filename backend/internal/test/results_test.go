@@ -395,7 +395,7 @@ func TestResults_LastTwoResultsCloseTheCampaign(t *testing.T) {
 					if err := parsed.Batch.UnmarshalText([]byte(r.Batch)); err != nil {
 						t.Fatal(err)
 					}
-					if _, err := store.StoreEvents(t.Context(), []delivery.Event{{ID: fmt.Sprint(round, "-", i), OccurredAt: time.Now(), Result: parsed}}); err != nil {
+					if _, err := store.StoreEvents(t.Context(), []domain.WebhookEvent{{ID: fmt.Sprint(round, "-", i), OccurredAt: time.Now(), Result: parsed}}); err != nil {
 						t.Fatal(err)
 					}
 				}

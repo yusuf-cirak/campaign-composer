@@ -37,26 +37,11 @@ var failReasons = map[Channel]map[string]FailReason{
 	},
 }
 
-// IsAddressFault tells whether the address itself is the reason, so the next campaign fails too (D45).
-func (r FailReason) IsAddressFault() bool {
-	return slices.Contains([]FailReason{Landline, InvalidFormat, UnknownNumber, MailboxNotFound}, r)
-}
-
-// NeedsSecondCampaign tells whether one failure is not enough to close the address.
-func (r FailReason) NeedsSecondCampaign() bool { return r == UnknownNumber }
-
-// AddressFault is a permanent error of one person's address.
-type AddressFault struct {
-	CustomerID CustomerID
-	Reason     FailReason
-	Code       string
-}
-
 // ResultEffects is everything a set of results changes in one campaign channel.
 type ResultEffects struct {
 	Rows        []Delivery // all rows, changed or not
-	OptOuts     []CustomerID
-	Faults      []AddressFault
+	OptOuts     []Consent  // withdrawn
+	Faults      []AddressBlock
 	Reached     []CustomerID // a delivery proves that the address works
 	Unknown     []Result     // results with a code we do not know
 	Applied     int
@@ -84,7 +69,7 @@ func (e *ResultEffects) apply(ch CampaignChannel, d *Delivery, r Result, waits [
 	// Whoever does not want messages is heard whatever became of the message.
 	isStop := r.Code == codeStop && ch.state.Channel == SMS && (r.Status == ResultUndelivered || r.Status == ResultFailed)
 	if isStop || r.Status == ResultSpamReport {
-		e.OptOuts = append(e.OptOuts, d.CustomerID)
+		e.OptOuts = append(e.OptOuts, Consent{CustomerID: d.CustomerID, Channel: ch.state.Channel})
 	}
 	switch r.Status {
 	case ResultSent, ResultDeferred:
@@ -119,7 +104,9 @@ func (e *ResultEffects) apply(ch CampaignChannel, d *Delivery, r Result, waits [
 		e.Unknown = append(e.Unknown, r)
 	}
 	if reason.IsAddressFault() {
-		e.Faults = append(e.Faults, AddressFault{CustomerID: d.CustomerID, Reason: reason, Code: r.Code})
+		e.Faults = append(e.Faults, AddressBlock{
+			CustomerID: d.CustomerID, Channel: ch.state.Channel, Reason: reason, ProviderCode: r.Code, CampaignID: ch.state.CampaignID,
+		})
 	}
 	isLate := d.Status == Unconfirmed
 	*d = d.confirmed(now)

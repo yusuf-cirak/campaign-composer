@@ -1,9 +1,6 @@
 package domain
 
-import (
-	"fmt"
-	"slices"
-)
+import "slices"
 
 // ValueType is the type a catalog property holds.
 type ValueType string
@@ -20,8 +17,8 @@ type Property struct {
 	Values []string
 }
 
-// Behavior describes one kind of event and the properties it always carries.
-type Behavior struct {
+// BehaviorType describes one kind of behavior and the properties it always carries.
+type BehaviorType struct {
 	Type       string
 	Properties []Property
 }
@@ -37,7 +34,7 @@ var (
 	Platforms  = []string{"web", "ios", "android"}
 )
 
-// ProfileFields and Behaviors are the whole catalog. Prompt, validation and seed all read it.
+// ProfileFields and BehaviorTypes are the whole catalog. Prompt, validation and seed all read it.
 var (
 	ProfileFields = []Property{
 		{Name: "city", Type: TextValue, Values: Cities},
@@ -50,7 +47,7 @@ var (
 		{Name: "brand", Type: TextValue},
 		{Name: "price", Type: NumberValue},
 	}
-	Behaviors = []Behavior{
+	BehaviorTypes = []BehaviorType{
 		{Type: "cart_add", Properties: productProperties},
 		{Type: "purchase", Properties: productProperties},
 		{Type: "visit", Properties: []Property{{Name: "platform", Type: TextValue, Values: Platforms}}},
@@ -65,40 +62,10 @@ func findProperty(properties []Property, name string) (Property, bool) {
 	return properties[i], true
 }
 
-func findBehavior(name string) (Behavior, bool) {
-	i := slices.IndexFunc(Behaviors, func(b Behavior) bool { return b.Type == name })
+func findBehaviorType(name string) (BehaviorType, bool) {
+	i := slices.IndexFunc(BehaviorTypes, func(b BehaviorType) bool { return b.Type == name })
 	if i < 0 {
-		return Behavior{}, false
+		return BehaviorType{}, false
 	}
-	return Behaviors[i], true
-}
-
-// CheckBehavior guards writes: the database stores properties as JSON and cannot check their types.
-func CheckBehavior(behaviorType string, properties map[string]any) error {
-	behavior, ok := findBehavior(behaviorType)
-	if !ok {
-		return fmt.Errorf("unknown behavior %q", behaviorType)
-	}
-	if len(properties) != len(behavior.Properties) {
-		return fmt.Errorf("behavior %q needs exactly %d properties", behaviorType, len(behavior.Properties))
-	}
-	for _, p := range behavior.Properties {
-		value, ok := properties[p.Name]
-		if !ok {
-			return fmt.Errorf("behavior %q lacks property %q", behaviorType, p.Name)
-		}
-		switch v := value.(type) {
-		case string:
-			if p.Type != TextValue || (len(p.Values) > 0 && !slices.Contains(p.Values, v)) {
-				return fmt.Errorf("behavior %q: wrong value for %q", behaviorType, p.Name)
-			}
-		case float64:
-			if p.Type != NumberValue {
-				return fmt.Errorf("behavior %q: %q must be text", behaviorType, p.Name)
-			}
-		default:
-			return fmt.Errorf("behavior %q: unsupported type for %q", behaviorType, p.Name)
-		}
-	}
-	return nil
+	return BehaviorTypes[i], true
 }

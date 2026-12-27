@@ -20,12 +20,13 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"smart-campaign-composer/internal/application/delivery"
+	"smart-campaign-composer/internal/domain"
 	"smart-campaign-composer/internal/infrastructure/provider"
 )
 
 type countingInbox struct{ events int }
 
-func (c *countingInbox) StoreEvents(_ context.Context, events []delivery.Event) (int, error) {
+func (c *countingInbox) StoreEvents(_ context.Context, events []domain.WebhookEvent) (int, error) {
 	c.events += len(events)
 	return len(events), nil
 }

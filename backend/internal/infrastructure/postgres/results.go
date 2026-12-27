@@ -17,7 +17,7 @@ import (
 )
 
 // StoreEvents implements delivery.InboxStore.
-func (db *DB) StoreEvents(ctx context.Context, events []delivery.Event) (int, error) {
+func (db *DB) StoreEvents(ctx context.Context, events []domain.WebhookEvent) (int, error) {
 	n := len(events)
 	ids, deliveries, batches := make([]string, n), make([]domain.DeliveryID, n), make([]domain.BatchID, n)
 	statuses, codes, times := make([]string, n), make([]string, n), make([]time.Time, n)
@@ -201,22 +201,22 @@ func writeAddresses(ctx context.Context, tx *transaction, all []channelResults) 
 				return fmt.Errorf("opening addresses: %w", err)
 			}
 		}
-		for _, f := range slices.SortedFunc(slices.Values(c.effects.Faults), func(a, b domain.AddressFault) int {
+		for _, f := range slices.SortedFunc(slices.Values(c.effects.Faults), func(a, b domain.AddressBlock) int {
 			return int(a.CustomerID - b.CustomerID)
 		}) {
-			var isClosed bool
+			block := f
 			err := tx.QueryRow(ctx, `INSERT INTO address_blocks (customer_id, channel, address_hash, reason, provider_code, campaign_id, blocked_at)
 				SELECT c.id, $2, `+currentAddress+`, $3, $4, $5, CASE WHEN NOT $6 OR EXISTS (SELECT 1 FROM address_blocks a
 					WHERE a.customer_id = c.id AND a.channel = $2 AND a.campaign_id <> $5 AND a.reason = $3
 						AND a.address_hash = `+currentAddress+` AND a.lifted_at IS NULL) THEN now() END
-				FROM customers c WHERE c.id = $1 ON CONFLICT DO NOTHING RETURNING blocked_at IS NOT NULL`,
-				f.CustomerID, s.Channel, f.Reason, f.Code, s.CampaignID, f.Reason.NeedsSecondCampaign()).Scan(&isClosed)
+				FROM customers c WHERE c.id = $1 ON CONFLICT DO NOTHING RETURNING blocked_at`,
+				f.CustomerID, f.Channel, f.Reason, f.ProviderCode, f.CampaignID, f.NeedsSecondCampaign()).Scan(&block.BlockedAt)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("closing address: %w", err)
 			}
-			if isClosed {
+			if block.IsClosed() {
 				tx.afterCommit(func() {
-					obs.Count(ctx, obs.ClosedAddresses, 1, "channel", string(s.Channel), "reason", string(f.Reason))
+					obs.Count(ctx, obs.ClosedAddresses, 1, "channel", string(f.Channel), "reason", string(f.Reason))
 				})
 			}
 		}
@@ -229,8 +229,8 @@ func closeConsents(ctx context.Context, tx *transaction, all []channelResults) e
 	var customers []domain.CustomerID
 	var channels []domain.Channel
 	for _, c := range all {
-		for _, id := range c.effects.OptOuts {
-			customers, channels = append(customers, id), append(channels, c.channel.State().Channel)
+		for _, consent := range c.effects.OptOuts {
+			customers, channels = append(customers, consent.CustomerID), append(channels, consent.Channel)
 		}
 	}
 	if len(customers) == 0 {

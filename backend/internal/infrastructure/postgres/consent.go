@@ -27,13 +27,17 @@ func (db *DB) ToggleConsents(ctx context.Context, customers int, revertAfter tim
 				ORDER BY k.customer_id, k.channel FOR NO KEY UPDATE OF k)
 			UPDATE customer_consents k SET allowed = NOT k.allowed, updated_at = clock_timestamp()
 			FROM locked WHERE k.customer_id = locked.customer_id AND k.channel = locked.channel
-			RETURNING k.customer_id, k.channel, k.updated_at`, customers, river.RevertConsentsArgs{}.Kind())
+			RETURNING k.customer_id, k.channel, k.allowed, k.updated_at`, customers, river.RevertConsentsArgs{}.Kind())
 		if err != nil {
 			return fmt.Errorf("toggling consents: %w", err)
 		}
-		changes, err := pgx.CollectRows(rows, pgx.RowToStructByPos[domain.ConsentChange])
+		consents, err := pgx.CollectRows(rows, pgx.RowToStructByPos[domain.Consent])
 		if err != nil {
 			return fmt.Errorf("toggling consents: %w", err)
+		}
+		changes := make([]domain.ConsentChange, len(consents))
+		for i, c := range consents {
+			changes[i] = c.Change()
 		}
 		return db.jobs.InsertAt(ctx, tx, river.RevertConsentsArgs{Changes: changes}, time.Now().Add(revertAfter))
 	})

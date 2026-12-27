@@ -99,11 +99,12 @@ func (db *DB) SaveProgress(
 	return db.changed(ctx,
 		func(tx *transaction) (bool, error) { return saveGeneration(ctx, tx, before, after, spent.Usage) },
 		func(tx *transaction) (bool, error) {
-			if spent.USD == 0 {
+			part := spent.Budget
+			if part.ReservedUSD == 0 {
 				return true, nil
 			}
 			_, err := tx.Exec(ctx, `UPDATE ai_budget SET reserved_usd = reserved_usd - $2::float8::numeric(12, 6),
-				spent_usd = spent_usd + $3::float8::numeric(12, 6) WHERE day = $1`, spent.Day, spent.USD, spent.CostUSD)
+				spent_usd = spent_usd + $3::float8::numeric(12, 6) WHERE day = $1`, part.Day, part.ReservedUSD, part.SpentUSD)
 			if err != nil {
 				return false, fmt.Errorf("settling the ai budget: %w", err)
 			}
@@ -112,8 +113,8 @@ func (db *DB) SaveProgress(
 }
 
 // ReserveBudget checks and reserves in one statement, so parallel calls cannot pass the limit together.
-func (db *DB) ReserveBudget(ctx context.Context, usd, dailyLimit float64) (composer.Reservation, bool, error) {
-	reserved := composer.Reservation{USD: usd}
+func (db *DB) ReserveBudget(ctx context.Context, usd, dailyLimit float64) (domain.AIBudget, bool, error) {
+	reserved := domain.AIBudget{ReservedUSD: usd}
 	err := db.pool.QueryRow(ctx, `INSERT INTO ai_budget AS b (day, reserved_usd)
 		SELECT (now() AT TIME ZONE 'UTC')::date, $1::float8 WHERE $1::float8 <= $2::float8
 		ON CONFLICT (day) DO UPDATE SET reserved_usd = b.reserved_usd + excluded.reserved_usd

@@ -161,7 +161,7 @@ func (c Condition) validateBehavior() error {
 	if c.Field != "" {
 		return errors.New("a behavior condition has no field")
 	}
-	behavior, ok := findBehavior(c.Type)
+	behavior, ok := findBehaviorType(c.Type)
 	if !ok {
 		return errors.New("unknown behavior type")
 	}
@@ -260,7 +260,7 @@ func (c Condition) hasUnknownValue() bool {
 		property, _ := findProperty(ProfileFields, c.Field)
 		return isUnknown(property, c.Value)
 	}
-	behavior, _ := findBehavior(c.Type)
+	behavior, _ := findBehaviorType(c.Type)
 	return slices.ContainsFunc(c.Where, func(f Filter) bool {
 		property, _ := findProperty(behavior.Properties, f.Property)
 		return isUnknown(property, f.Value)

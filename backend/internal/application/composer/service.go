@@ -29,7 +29,7 @@ type Store interface {
 	// SaveProgress stores a running generation and adds what the call has used.
 	SaveProgress(ctx context.Context, before, after domain.Generation, spent Spent) (bool, error)
 	// ReserveBudget sets money aside for one call, unless the day's total would exceed the limit.
-	ReserveBudget(ctx context.Context, usd, dailyLimit float64) (Reservation, bool, error)
+	ReserveBudget(ctx context.Context, usd, dailyLimit float64) (domain.AIBudget, bool, error)
 	// FinishGeneration stores the result. next, when present, is queued and keeps the campaign locked.
 	FinishGeneration(ctx context.Context, c domain.Campaign, g domain.Generation, next *domain.Generation) (bool, error)
 

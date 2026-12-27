@@ -44,16 +44,11 @@ type Usage struct {
 	CostUSD      float64
 }
 
-// Reservation is money set aside for one call on one day of the budget.
-type Reservation struct {
-	Day time.Time
-	USD float64
-}
-
-// Spent is what a call has used, and the reservation its real price replaces.
+// Spent is what a call has used, and its part of the day's budget.
 type Spent struct {
 	Usage
-	Reservation
+
+	Budget domain.AIBudget
 }
 
 type Answer struct {

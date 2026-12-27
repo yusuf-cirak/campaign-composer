@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"time"
 
-	"smart-campaign-composer/internal/application/delivery"
 	"smart-campaign-composer/internal/domain"
 )
 
@@ -45,7 +44,7 @@ func CheckSignature(secret, timestamp, signature string, body []byte, now time.T
 
 // ParseWebhook reads the events it understands and counts the others. Its errors never quote the body,
 // which holds addresses.
-func ParseWebhook(body []byte) (events []delivery.Event, broken int, err error) {
+func ParseWebhook(body []byte) (events []domain.WebhookEvent, broken int, err error) {
 	var raw []jsontext.Value
 	if err := json.Unmarshal(body, &raw); err != nil || raw == nil {
 		return nil, 0, ErrBadWebhook
@@ -65,20 +64,20 @@ var (
 	codePattern    = regexp.MustCompile(`^[A-Za-z0-9._-]{0,20}$`)
 )
 
-func parseEvent(raw jsontext.Value) (delivery.Event, bool) {
+func parseEvent(raw jsontext.Value) (domain.WebhookEvent, bool) {
 	var e struct {
 		EventID    string    `json:"event_id"`
 		OccurredAt time.Time `json:"occurred_at"`
 		statusItem
 	}
 	if err := json.Unmarshal(raw, &e); err != nil {
-		return delivery.Event{}, false
+		return domain.WebhookEvent{}, false
 	}
 	result, err := e.result()
 	if err != nil || result.Status == domain.ResultSent || !eventIDPattern.MatchString(e.EventID) || e.OccurredAt.IsZero() {
-		return delivery.Event{}, false
+		return domain.WebhookEvent{}, false
 	}
-	return delivery.Event{ID: e.EventID, OccurredAt: e.OccurredAt, Result: result}, true
+	return domain.WebhookEvent{ID: e.EventID, OccurredAt: e.OccurredAt, Result: result}, true
 }
 
 // statusItem is what a webhook event and a line of a query answer have in common.
