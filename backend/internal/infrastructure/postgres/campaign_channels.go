@@ -2,10 +2,13 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"smart-campaign-composer/internal/application/delivery"
 	"smart-campaign-composer/internal/domain"
 )
 
@@ -120,6 +123,21 @@ func (tx *transaction) SendingCampaigns(ctx context.Context, channel domain.Chan
 	return ids, nil
 }
 
+// OverdueChannels implements delivery.ResultStore.
+func (db *DB) OverdueChannels(ctx context.Context, launchedBefore time.Time) ([]delivery.ChannelRef, error) {
+	rows, err := db.pool.Query(ctx, `SELECT cc.campaign_id, cc.channel FROM campaign_channels cc JOIN campaigns c ON c.id = cc.campaign_id
+		WHERE cc.status = 'sending' AND c.launched_at < $1 AND EXISTS (SELECT 1 FROM deliveries d
+			WHERE d.channel = cc.channel AND d.campaign_id = cc.campaign_id AND d.status = 'pending')`, launchedBefore)
+	if err != nil {
+		return nil, fmt.Errorf("looking for old campaigns: %w", err)
+	}
+	channels, err := pgx.CollectRows(rows, pgx.RowToStructByPos[delivery.ChannelRef])
+	if err != nil {
+		return nil, fmt.Errorf("looking for old campaigns: %w", err)
+	}
+	return channels, nil
+}
+
 func scanChannel(row pgx.CollectableRow) (domain.CampaignChannel, error) {
 	s, err := pgx.RowToStructByPos[domain.CampaignChannelState](row)
 	if err != nil {
@@ -135,6 +153,9 @@ func lockChannel(
 	err := tx.QueryRow(ctx, `SELECT status, target_count, cancel_reason, finished_at FROM campaign_channels
 		WHERE campaign_id = $1 AND channel = $2 FOR NO KEY UPDATE`, id, channel).
 		Scan(&s.Status, &s.Target, &s.CancelReason, &s.FinishedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.CampaignChannel{}, domain.ErrNotFound
+	}
 	if err != nil {
 		return domain.CampaignChannel{}, fmt.Errorf("locking channel: %w", err)
 	}
@@ -156,8 +177,8 @@ func readCounters(ctx context.Context, tx *transaction, s domain.CampaignChannel
 
 func writeChannel(ctx context.Context, tx *transaction, ch domain.CampaignChannel) error {
 	s := ch.State()
-	if _, err := tx.Exec(ctx, `UPDATE campaign_channels SET status = $3, cancel_reason = $4, finished_at = $5
-		WHERE campaign_id = $1 AND channel = $2`, s.CampaignID, s.Channel, s.Status, s.CancelReason, s.FinishedAt); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE campaign_channels SET status = $3, target_count = $4, cancel_reason = $5, finished_at = $6
+		WHERE campaign_id = $1 AND channel = $2`, s.CampaignID, s.Channel, s.Status, s.Target, s.CancelReason, s.FinishedAt); err != nil {
 		return fmt.Errorf("writing channel: %w", err)
 	}
 	return nil

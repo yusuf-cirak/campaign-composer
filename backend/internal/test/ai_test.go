@@ -147,7 +147,7 @@ func TestBudget_ParallelCampaignsStopAtTheLimit(t *testing.T) {
 func TestBudget_ReservationsOfDeadCallsEndWithTheDay(t *testing.T) {
 	t.Parallel()
 	s := newStack(t, stackOptions{template: testkit.Empty, noWorker: true})
-	store, stop, err := openStore(t.Context(), s.db.URL, zap.NewNop())
+	store, stop, err := openStore(t.Context(), s.db.URL)
 	if err != nil {
 		t.Fatal(err)
 	}

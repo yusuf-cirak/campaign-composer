@@ -42,20 +42,6 @@ func latestGeneration(ctx context.Context, q rowQuerier, id domain.CampaignID) (
 		ORDER BY created_at DESC, id DESC LIMIT 1`, id))
 }
 
-// CreateCampaign opens the campaign, its first generation and the job together. It reports false when
-// the ID is taken.
-func (db *DB) CreateCampaign(ctx context.Context, c domain.Campaign, g domain.Generation) (bool, error) {
-	return db.changed(ctx, func(tx *transaction) (bool, error) {
-		s := c.State()
-		tag, err := tx.Exec(ctx, `INSERT INTO campaigns (id, owner_id, prompt, status, generation_id)
-			VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING`, s.ID, s.OwnerID, s.Prompt, s.Status, s.GenerationID)
-		if err != nil {
-			return false, fmt.Errorf("creating campaign: %w", err)
-		}
-		return tag.RowsAffected() == 1, nil
-	}, db.queueGeneration(ctx, g))
-}
-
 // StartGeneration locks the campaign with a new generation and queues it.
 func (db *DB) StartGeneration(ctx context.Context, c domain.Campaign, g domain.Generation) (bool, error) {
 	return db.changed(ctx,
@@ -99,34 +85,8 @@ func (db *DB) SaveProgress(
 	return db.changed(ctx,
 		func(tx *transaction) (bool, error) { return saveGeneration(ctx, tx, before, after, spent.Usage) },
 		func(tx *transaction) (bool, error) {
-			part := spent.Budget
-			if part.ReservedUSD == 0 {
-				return true, nil
-			}
-			_, err := tx.Exec(ctx, `UPDATE ai_budget SET reserved_usd = reserved_usd - $2::float8::numeric(12, 6),
-				spent_usd = spent_usd + $3::float8::numeric(12, 6) WHERE day = $1`, part.Day, part.ReservedUSD, part.SpentUSD)
-			if err != nil {
-				return false, fmt.Errorf("settling the ai budget: %w", err)
-			}
-			return true, nil
+			return true, settleBudget(ctx, tx, spent.Budget)
 		})
-}
-
-// ReserveBudget checks and reserves in one statement, so parallel calls cannot pass the limit together.
-func (db *DB) ReserveBudget(ctx context.Context, usd, dailyLimit float64) (domain.AIBudget, bool, error) {
-	reserved := domain.AIBudget{ReservedUSD: usd}
-	err := db.pool.QueryRow(ctx, `INSERT INTO ai_budget AS b (day, reserved_usd)
-		SELECT (now() AT TIME ZONE 'UTC')::date, $1::float8 WHERE $1::float8 <= $2::float8
-		ON CONFLICT (day) DO UPDATE SET reserved_usd = b.reserved_usd + excluded.reserved_usd
-			WHERE b.reserved_usd + b.spent_usd + excluded.reserved_usd <= $2::float8::numeric
-		RETURNING day`, usd, dailyLimit).Scan(&reserved.Day)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return reserved, false, nil
-	}
-	if err != nil {
-		return reserved, false, fmt.Errorf("reserving ai budget: %w", err)
-	}
-	return reserved, true, nil
 }
 
 // saveGeneration requires the run number and the state that were read. A run that froze and woke up

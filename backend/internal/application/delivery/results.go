@@ -19,8 +19,14 @@ type ResultStore interface {
 	DueBatches(ctx context.Context, channel domain.Channel, limit int) ([]domain.BatchID, error)
 	// UnclearBatches lists batches whose messages were maybe sent and whose next question is due.
 	UnclearBatches(ctx context.Context, channel domain.Channel, limit int) ([]domain.BatchID, error)
-	// Expire fails the people still waiting in campaigns launched before the time.
-	Expire(ctx context.Context, launchedBefore time.Time) (int, error)
+	// OverdueChannels lists where people still wait although the launch was before the time.
+	OverdueChannels(ctx context.Context, launchedBefore time.Time) ([]ChannelRef, error)
+}
+
+// ChannelRef names one channel of a campaign.
+type ChannelRef struct {
+	Campaign domain.CampaignID
+	Channel  domain.Channel
 }
 
 type Lookup interface {
@@ -82,7 +88,7 @@ func (r *Results) judge(now time.Time) judge { return judge{codes: r.codes, wait
 
 // Check asks the provider about messages whose result is late, and ends what waited too long.
 func (r *Results) Check(ctx context.Context) error {
-	expired, err := r.store.Expire(ctx, time.Now().Add(-domain.ExpireAfter))
+	expired, err := r.expire(ctx)
 	if expired > 0 {
 		r.log.Warn("people were not reached within a day", obs.Ctx(ctx), zap.Int("people", expired))
 		obs.Count(ctx, obs.Expired, expired)
@@ -91,6 +97,23 @@ func (r *Results) Check(ctx context.Context) error {
 		err = errors.Join(err, r.checkChannel(ctx, channel))
 	}
 	return err
+}
+
+// expire fails the people who waited too long.
+func (r *Results) expire(ctx context.Context) (total int, err error) {
+	channels, err := r.store.OverdueChannels(ctx, time.Now().Add(-domain.ExpireAfter))
+	if err != nil {
+		return 0, err
+	}
+	for _, c := range channels {
+		n, err := endWaiting(ctx, r.store, r.log, c.Campaign, c.Channel, func(d domain.Delivery) domain.Delivery {
+			return d.Failed(domain.Expired)
+		})
+		if total += n; err != nil {
+			return total, err
+		}
+	}
+	return total, nil
 }
 
 // checkChannel asks about one batch after the other. shortcut: a provider that lets every question time

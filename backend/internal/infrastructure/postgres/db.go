@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"go.uber.org/zap"
 
 	"smart-campaign-composer/internal/infrastructure/river"
 )
@@ -21,11 +20,10 @@ import (
 type DB struct {
 	pool *pgxpool.Pool
 	jobs *river.Jobs
-	log  *zap.Logger
 }
 
-func New(pool *pgxpool.Pool, jobs *river.Jobs, log *zap.Logger) *DB {
-	return &DB{pool: pool, jobs: jobs, log: log}
+func New(pool *pgxpool.Pool, jobs *river.Jobs) *DB {
+	return &DB{pool: pool, jobs: jobs}
 }
 
 // Open connects lazily: the first query dials.

@@ -75,6 +75,7 @@ func NewCampaignChannel(id CampaignID, channel Channel, target int64, now time.T
 		return c
 	}
 	c.count(Pending, "", target)
+	c.people = int(target)
 	return c
 }
 
@@ -143,9 +144,22 @@ func (c CampaignChannel) Moves() []StatusCount {
 	return list
 }
 
-// IsDone tells whether an open channel has nothing left to do.
+// IsDone tells whether an open channel has nothing left to do. A sent SMS may still come back for a retry;
+// an email may not, and neither may anything on a cancelled channel.
 func (c CampaignChannel) IsDone() bool {
-	return c.counts != nil && c.Close(c.current(), time.Time{}) // c is a copy
+	if !c.IsOpen() || c.counts == nil {
+		return false
+	}
+	return !slices.ContainsFunc(c.current(), func(n StatusCount) bool {
+		switch n.Status {
+		case Pending, Sending, Unknown:
+			return n.Count > 0
+		case ProviderSent:
+			return n.Count > 0 && c.state.Channel == SMS && c.IsSending()
+		case Delivered, Failed, Skipped, Unconfirmed:
+		}
+		return false
+	})
 }
 
 // current are the stored counters with everything that changed since.
@@ -166,7 +180,12 @@ func (c *CampaignChannel) CloseIfDone(now time.Time) bool {
 	if !c.IsDone() {
 		return false
 	}
-	c.end(now)
+	c.state.FinishedAt = &now
+	if c.IsSending() {
+		c.state.Status = ChannelCompleted
+	} else {
+		c.state.Status = ChannelCancelled
+	}
 	return true
 }
 
@@ -196,37 +215,4 @@ func (c *CampaignChannel) CancelByUser() (isChanged bool, err error) {
 	case ChannelCompleted:
 	}
 	return false, ErrChannelStateChanged
-}
-
-// Close ends the channel once nothing is left to do and reports whether it did. A sent SMS may still
-// come back for a retry; an email may not, and neither may anything on a cancelled channel.
-func (c *CampaignChannel) Close(counts []StatusCount, now time.Time) bool {
-	if !c.IsOpen() {
-		return false
-	}
-	for _, count := range counts {
-		if count.Count == 0 {
-			continue
-		}
-		switch count.Status {
-		case Pending, Sending, Unknown:
-			return false
-		case ProviderSent:
-			if c.state.Channel == SMS && c.IsSending() {
-				return false
-			}
-		case Delivered, Failed, Skipped, Unconfirmed:
-		}
-	}
-	c.end(now)
-	return true
-}
-
-func (c *CampaignChannel) end(now time.Time) {
-	c.state.FinishedAt = &now
-	if c.IsSending() {
-		c.state.Status = ChannelCompleted
-	} else {
-		c.state.Status = ChannelCancelled
-	}
 }

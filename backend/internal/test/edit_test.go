@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"go.uber.org/zap"
-
 	"smart-campaign-composer/internal/application/composer"
 	"smart-campaign-composer/internal/domain"
 	"smart-campaign-composer/internal/test/testkit"
@@ -319,7 +317,7 @@ func TestRevise_LocksEverythingElse(t *testing.T) {
 
 	// The job disappears while the AI still writes: the lock opens and the late text is dropped.
 	testkit.Exec(t, s.db, "UPDATE river.river_job SET state = 'cancelled', finalized_at = now() WHERE kind = 'ai.generate' AND finalized_at IS NULL")
-	store, stop, err := openStore(t.Context(), s.db.URL, zap.NewNop())
+	store, stop, err := openStore(t.Context(), s.db.URL)
 	if err != nil {
 		t.Fatal(err)
 	}

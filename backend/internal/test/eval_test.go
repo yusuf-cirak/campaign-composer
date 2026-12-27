@@ -97,7 +97,7 @@ type evalReport []evalResult
 // the budget guard are part of what is measured.
 func evaluate(t *testing.T, ai composer.LLM) evalReport {
 	t.Helper()
-	store, closeStore, err := openStore(t.Context(), testkit.NewDB(t, testkit.Seeded).URL, zap.NewNop())
+	store, closeStore, err := openStore(t.Context(), testkit.NewDB(t, testkit.Seeded).URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -513,7 +513,7 @@ func TestEval_OutageIsNotSuccess(t *testing.T) {
 // An expected audience of nobody or everybody would let wrong rules pass.
 func TestEval_ExamplesCanFail(t *testing.T) {
 	t.Parallel()
-	store, closeStore, err := openStore(t.Context(), testkit.NewDB(t, testkit.Seeded).URL, zap.NewNop())
+	store, closeStore, err := openStore(t.Context(), testkit.NewDB(t, testkit.Seeded).URL)
 	if err != nil {
 		t.Fatal(err)
 	}

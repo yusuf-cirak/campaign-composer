@@ -51,6 +51,48 @@ func count(ctx context.Context, tx Tx, ch *domain.CampaignChannel, before, after
 	return nil
 }
 
+// endWaiting ends everybody still waiting in a channel, in steps short enough to let others in between.
+func endWaiting(
+	ctx context.Context, store Transactor, log *zap.Logger,
+	id domain.CampaignID, channel domain.Channel, end func(domain.Delivery) domain.Delivery,
+) (total int, err error) {
+	const step = 5000
+	for {
+		var n int
+		var saved settled
+		err := store.Transact(ctx, func(tx Tx) (err error) {
+			n, saved, err = endSome(ctx, tx, id, channel, step, end)
+			return err
+		})
+		if err != nil {
+			return total, err
+		}
+		saved.report(ctx, log)
+		if total += n; n < step {
+			return total, nil
+		}
+	}
+}
+
+func endSome(
+	ctx context.Context, tx Tx, id domain.CampaignID, channel domain.Channel, limit int, end func(domain.Delivery) domain.Delivery,
+) (n int, saved settled, err error) {
+	ch, err := tx.LockChannel(ctx, id, channel)
+	if err != nil {
+		return 0, saved, err
+	}
+	people, err := tx.LockNextWaiting(ctx, id, channel, limit)
+	if err != nil {
+		return 0, saved, err
+	}
+	after := make([]domain.Delivery, len(people))
+	for i, d := range people {
+		after[i] = end(d)
+	}
+	saved, err = settle(ctx, tx, ch, people, after, time.Now())
+	return len(people), saved, err
+}
+
 // completeCampaign follows a closed channel. Locking first lets the last two channels see each other.
 func completeCampaign(ctx context.Context, tx Tx, id domain.CampaignID, now time.Time) (isCompleted bool, err error) {
 	campaign, err := tx.LockCampaign(ctx, id)

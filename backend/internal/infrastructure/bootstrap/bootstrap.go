@@ -62,7 +62,7 @@ func Open(ctx context.Context, service string, cfg config.Base, stdout io.Writer
 	if s.Jobs, err = river.NewJobs(s.Pool); err != nil {
 		return nil, err
 	}
-	s.DB = postgres.New(s.Pool, s.Jobs, s.Log)
+	s.DB = postgres.New(s.Pool, s.Jobs)
 	if s.Valkey, err = valkey.Open(cfg.ValkeyAddr, s.Log); err != nil {
 		return nil, err
 	}

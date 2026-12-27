@@ -62,6 +62,13 @@ func TestTransact_RefusesStepsThatBreakItsRules(t *testing.T) {
 			_, _ = tx.LockChannel(ctx, id, domain.Email)
 			return nil
 		}, "lock order"},
+		"a preparation that locks its campaign late": {func(ctx context.Context, tx delivery.Tx) error {
+			if _, err := tx.LockChannel(ctx, id, domain.Email); err != nil {
+				return err
+			}
+			_, _, err := tx.LockQueuedCampaign(ctx, id)
+			return err
+		}, "locks its campaign first"},
 		"people without their channel": {func(ctx context.Context, tx delivery.Tx) error {
 			_, _, _, err := accept(ctx, tx)
 			return err
@@ -120,6 +127,20 @@ func TestTransact_RefusesStepsThatBreakItsRules(t *testing.T) {
 	testkit.Exec(t, s.db, "UPDATE campaigns SET status = 'completed', finished_at = now()")
 }
 
+// root is the variable at the start of a.b.c.
+func root(e ast.Expr) string {
+	for {
+		switch x := e.(type) {
+		case *ast.SelectorExpr:
+			e = x.X
+		case *ast.Ident:
+			return x.Name
+		default:
+			return ""
+		}
+	}
+}
+
 // outsiders finds steps of a transaction that can reach something outside it: the use case's own store
 // would write in another transaction, and the provider would be called under locks (D38).
 func outsiders(file *ast.File) (found []string, transactions int) {
@@ -133,25 +154,26 @@ func outsiders(file *ast.File) (found []string, transactions int) {
 	}
 	for _, decl := range file.Decls {
 		f, ok := decl.(*ast.FuncDecl)
-		if !ok || f.Recv == nil || f.Body == nil {
+		if !ok || f.Body == nil {
 			continue
 		}
-		if hasTx(f.Type) {
+		if f.Recv != nil && hasTx(f.Type) {
 			found = append(found, f.Name.Name+" is a method")
 		}
-		if len(f.Recv.List[0].Names) == 0 {
-			continue
-		}
-		receiver := f.Recv.List[0].Names[0].Name
 		ast.Inspect(f.Body, func(n ast.Node) bool {
-			steps, ok := n.(*ast.FuncLit)
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) == 0 {
+				return true
+			}
+			steps, ok := call.Args[len(call.Args)-1].(*ast.FuncLit)
 			if !ok || !hasTx(steps.Type) {
 				return true
 			}
 			transactions++
+			owner := root(call.Fun)
 			ast.Inspect(steps.Body, func(n ast.Node) bool {
-				if name, ok := n.(*ast.Ident); ok && name.Name == receiver {
-					found = append(found, f.Name.Name+" uses "+receiver)
+				if name, ok := n.(*ast.Ident); ok && name.Name == owner {
+					found = append(found, f.Name.Name+" uses "+owner)
 				}
 				return true
 			})
@@ -176,6 +198,8 @@ func TestArchitecture_TransactionsReachNothingOutside(t *testing.T) {
 		"func (s *Sender) a() { s.store.Transact(ctx, func(tx Tx) error { return save(ctx, tx, s.store) }) }": 1,
 		"func (s *Sender) save(ctx context.Context, tx Tx) error { return nil }":                              1,
 		"func save(ctx context.Context, tx Tx) error { return nil }":                                          0,
+		"func a(store Transactor) { store.Transact(ctx, func(tx Tx) error { return save(ctx, tx) }) }":        0,
+		"func a(store Transactor) { store.Transact(ctx, func(tx Tx) error { return store.Save(ctx) }) }":      1,
 	} {
 		if found, _ := outsiders(parse("example.go", "package p\n"+source)); len(found) != want {
 			t.Errorf("%s: %v", source, found)

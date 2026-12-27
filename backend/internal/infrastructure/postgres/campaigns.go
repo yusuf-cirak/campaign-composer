@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/river"
 )
 
 const campaignColumns = `id, owner_id, prompt, status, version, generation_id, brief, rule, unsupported,
@@ -86,9 +87,65 @@ func (db *DB) changed(ctx context.Context, steps ...func(*transaction) (bool, er
 	return err == nil, err
 }
 
+// CreateCampaign opens the campaign, its first generation and the job together. It reports false when
+// the ID is taken.
+func (db *DB) CreateCampaign(ctx context.Context, c domain.Campaign, g domain.Generation) (bool, error) {
+	return db.changed(ctx, func(tx *transaction) (bool, error) {
+		s := c.State()
+		tag, err := tx.Exec(ctx, `INSERT INTO campaigns (id, owner_id, prompt, status, generation_id)
+			VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING`, s.ID, s.OwnerID, s.Prompt, s.Status, s.GenerationID)
+		if err != nil {
+			return false, fmt.Errorf("creating campaign: %w", err)
+		}
+		return tag.RowsAffected() == 1, nil
+	}, db.queueGeneration(ctx, g))
+}
+
+// LaunchCampaign writes the launch and the job that prepares the recipients, or neither.
+func (db *DB) LaunchCampaign(ctx context.Context, c domain.Campaign) (bool, error) {
+	return db.changed(ctx,
+		func(tx *transaction) (bool, error) { return saveCampaign(ctx, tx, c) },
+		func(tx *transaction) (bool, error) {
+			return true, db.jobs.Insert(ctx, tx, river.PrepareArgs{CampaignID: c.ID()})
+		})
+}
+
+// AbandonedPreparations implements delivery.PrepareStore. Launch and job are written together, and a job
+// ends after its campaign has moved on, so a queued campaign without an open job is really stuck.
+func (db *DB) AbandonedPreparations(ctx context.Context) ([]domain.CampaignID, error) {
+	rows, err := db.pool.Query(ctx, `SELECT c.id FROM campaigns c WHERE c.status = 'queued'
+		AND NOT EXISTS (SELECT 1 FROM river.river_job j WHERE j.kind = $1 AND j.finalized_at IS NULL
+			AND j.args ->> 'campaign_id' = c.id::text)`, river.PrepareArgs{}.Kind())
+	if err != nil {
+		return nil, fmt.Errorf("finding abandoned preparations: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[domain.CampaignID])
+	if err != nil {
+		return nil, fmt.Errorf("finding abandoned preparations: %w", err)
+	}
+	return ids, nil
+}
+
 // SaveCampaign writes a change that needs no job.
 func (db *DB) SaveCampaign(ctx context.Context, c domain.Campaign) (bool, error) {
 	return db.changed(ctx, func(tx *transaction) (bool, error) { return saveCampaign(ctx, tx, c) })
+}
+
+// LockQueuedCampaign implements delivery.Tx. It is the one lock outside the usual order (D55): nobody can
+// hold the channels yet, because they do not exist.
+func (tx *transaction) LockQueuedCampaign(
+	ctx context.Context, id domain.CampaignID,
+) (c domain.Campaign, isQueued bool, err error) {
+	if tx.reached != 0 {
+		tx.broken = fmt.Errorf("%w: the preparation locks its campaign first", errLockOrder)
+		return c, false, tx.broken
+	}
+	c, err = scanCampaign(tx.QueryRow(ctx,
+		"SELECT "+campaignColumns+" FROM campaigns WHERE id = $1 AND status = 'queued' FOR NO KEY UPDATE", id))
+	if errors.Is(err, domain.ErrNotFound) {
+		return c, false, nil
+	}
+	return c, err == nil, err
 }
 
 // LockCampaign implements delivery.Tx.
@@ -105,6 +162,7 @@ func (tx *transaction) SaveCampaign(ctx context.Context, c domain.Campaign) erro
 	if err := tx.enter(atCampaigns); err != nil {
 		return err
 	}
+	delete(tx.closed, c.ID()) // a preparation decides about its campaign without LockCampaign
 	isSaved, err := saveCampaign(ctx, tx, c)
 	if err == nil && !isSaved {
 		return errNoChange

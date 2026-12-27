@@ -129,6 +129,15 @@ func (db *DB) WakeChannel(ctx context.Context, channel domain.Channel) (isWoken 
 	return isWoken, err
 }
 
+// StartChain implements delivery.Tx.
+func (tx *transaction) StartChain(ctx context.Context, channel domain.Channel) error {
+	if err := tx.enter(atJobs); err != nil {
+		return err
+	}
+	_, err := tx.jobs.Wake(ctx, tx, river.SendArgs{Channel: channel})
+	return err
+}
+
 // WakeChain implements delivery.Tx.
 func (tx *transaction) WakeChain(ctx context.Context, channel domain.Channel) (isWoken bool, err error) {
 	if err := tx.enter(atJobs); err != nil {

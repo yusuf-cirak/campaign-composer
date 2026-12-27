@@ -2,6 +2,7 @@ package test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"smart-campaign-composer/internal/application/composer"
 	"smart-campaign-composer/internal/application/delivery"
@@ -40,7 +42,7 @@ func (v *visitor) reaches(id, status string) state {
 
 func (s *stack) store() *postgres.DB {
 	s.Helper()
-	store, stop, err := openStore(s.Context(), s.db.URL, zap.NewNop())
+	store, stop, err := openStore(s.Context(), s.db.URL)
 	if err != nil {
 		s.Fatal(err)
 	}
@@ -175,26 +177,25 @@ func TestPrepare_CopiesOfTheJobWriteOnce(t *testing.T) {
 	t.Parallel()
 	s, v, draft := draftStack(t)
 	v.mustLaunch(draft)
-	store, id := s.store(), campaignID(t, draft.ID)
+	core, logs := observer.New(zap.InfoLevel)
+	preparer, id := delivery.NewPreparer(s.store(), zap.New(core)), campaignID(t, draft.ID)
+	prepared := func() int { return logs.FilterField(zap.String("event", "recipients_prepared")).Len() } // channels
 	release := s.hold("SELECT 1 FROM campaigns WHERE id = $1 FOR UPDATE", draft.ID)
-	written := make(chan int, 2)
-	for range cap(written) {
-		go func() {
-			channels, err := store.PrepareRecipients(t.Context(), id)
-			if err != nil {
-				t.Error(err)
-			}
-			written <- len(channels)
-		}()
+	done := make(chan error, 2)
+	for range cap(done) {
+		go func() { done <- preparer.Run(t.Context(), id) }()
 	}
 	s.waitForBlockedSessions(2)
 	release()
-	if a, b := <-written, <-written; a+b != 2 || a*b != 0 {
-		t.Errorf("the copies wrote %d and %d channels, want one of them both channels", a, b)
+	if err := errors.Join(<-done, <-done); err != nil {
+		t.Error(err)
+	}
+	if n := prepared(); n != 2 {
+		t.Errorf("the copies wrote %d channels, want one of them both channels", n)
 	}
 	rows := testkit.Query[int](t, s.db, "SELECT count(*) FROM deliveries")
-	if channels, err := store.PrepareRecipients(t.Context(), id); err != nil || len(channels) != 0 {
-		t.Errorf("a third run wrote %d channels, %v", len(channels), err)
+	if err := preparer.Run(t.Context(), id); err != nil || prepared() != 2 {
+		t.Errorf("a third run left %d channels, %v", prepared(), err)
 	}
 	if again := testkit.Query[int](t, s.db, "SELECT count(*) FROM deliveries"); again != rows || rows == 0 {
 		t.Errorf("%d deliveries became %d", rows, again)
@@ -403,10 +404,10 @@ func TestPrepare_TenThousandCustomers(t *testing.T) {
 	s, v, draft := draftStack(t)
 	v.mustLaunch(draft)
 	begin := time.Now()
-	channels, err := s.store().PrepareRecipients(t.Context(), campaignID(t, draft.ID))
+	err := delivery.NewPreparer(s.store(), s.log).Run(t.Context(), campaignID(t, draft.ID))
 	took := time.Since(begin)
-	if err != nil || len(channels) != 2 {
-		t.Fatalf("%d channels, %v", len(channels), err)
+	if n := testkit.Query[int](t, s.db, "SELECT count(*) FROM campaign_channels"); err != nil || n != 2 {
+		t.Fatalf("%d channels, %v", n, err)
 	}
 	rows := testkit.Query[int](t, s.db, "SELECT count(*) FROM deliveries")
 	t.Logf("%d deliveries from 10,000 customers in %v", rows, took)

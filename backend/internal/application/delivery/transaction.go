@@ -16,9 +16,17 @@ type Transactor interface {
 // Tx is what a use case may do inside a transaction. The steps lock in the order of this list (D55); one
 // out of order fails, and so does the commit when a step that has to follow is missing.
 type Tx interface {
+	// LockQueuedCampaign comes first in its transaction, before the channels of the campaign exist. It
+	// waits for another preparation and reports false when the campaign has moved on.
+	LockQueuedCampaign(ctx context.Context, id domain.CampaignID) (c domain.Campaign, isQueued bool, err error)
+	// AddRecipients writes one waiting delivery per person and channel, without moving them through Go. It
+	// returns how many there are on each channel, and how many different people.
+	AddRecipients(ctx context.Context, c domain.Campaign) (targets map[domain.Channel]int64, unique int64, err error)
+
 	// TakeEvents locks stored webhook events, the oldest first, and marks them as done.
 	TakeEvents(ctx context.Context, limit int) ([]domain.WebhookEvent, error)
 
+	// LockChannel returns ErrNotFound for a channel that was never started.
 	LockChannel(ctx context.Context, id domain.CampaignID, channel domain.Channel) (domain.CampaignChannel, error)
 	// LockChannels returns the channels of a batch and of these people.
 	LockChannels(ctx context.Context, batch domain.BatchID, people []domain.DeliveryID) ([]domain.CampaignChannel, error)
@@ -27,6 +35,8 @@ type Tx interface {
 
 	// LockWaiting returns those of the people who still wait.
 	LockWaiting(ctx context.Context, people []domain.DeliveryID) ([]domain.Delivery, error)
+	// LockNextWaiting returns at most limit people who wait in the channel, for a first or another attempt.
+	LockNextWaiting(ctx context.Context, id domain.CampaignID, channel domain.Channel, limit int) ([]domain.Delivery, error)
 	// LockBatch returns the people of the batch who are in one of the states.
 	LockBatch(ctx context.Context, batch domain.BatchID, states ...domain.DeliveryStatus) ([]domain.Delivery, error)
 	// LockReported returns those of the batch and of the people who belong to the channel.
@@ -64,6 +74,8 @@ type Tx interface {
 
 	// SkipWaitingLater queues the job that skips everybody still waiting in a cancelled channel.
 	SkipWaitingLater(ctx context.Context, id domain.CampaignID, channel domain.Channel) error
+	// StartChain adds the job of a chain that has work now, unless one is on its way.
+	StartChain(ctx context.Context, channel domain.Channel) error
 	// WakeChain adds the job of a chain if somebody waits and none is on its way.
 	WakeChain(ctx context.Context, channel domain.Channel) (isWoken bool, err error)
 	// ContinueChain is the only end of a send job: it completes the job, then looks who waits, then adds

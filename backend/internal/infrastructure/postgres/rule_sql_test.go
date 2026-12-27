@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"go.uber.org/zap"
-
 	"smart-campaign-composer/internal/application/composer"
 	"smart-campaign-composer/internal/domain"
 	"smart-campaign-composer/internal/infrastructure/postgres"
@@ -17,7 +15,7 @@ import (
 
 func store(t testing.TB, db testkit.DB) *postgres.DB {
 	t.Helper()
-	return postgres.New(db.Pool, nil, zap.NewNop())
+	return postgres.New(db.Pool, nil)
 }
 
 type event struct {

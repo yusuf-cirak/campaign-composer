@@ -71,7 +71,7 @@ func TestMain(m *testing.M) {
 		app, _, err := newAPI(context.Background(), os.Getenv(dbEnv), os.Getenv(valkeyEnv), stackOptions{log: log, isLive: true})
 		must(err)
 		if os.Getenv(otlpEnv) != "" {
-			store, _, err := openStore(context.Background(), os.Getenv(dbEnv), log)
+			store, _, err := openStore(context.Background(), os.Getenv(dbEnv))
 			must(err)
 			go func() { _ = delivery.NewMonitor(store, log).Run(context.Background()) }()
 		}
@@ -99,13 +99,13 @@ func must(err error) {
 	}
 }
 
-func openStore(ctx context.Context, url string, log *zap.Logger) (*postgres.DB, func(), error) {
+func openStore(ctx context.Context, url string) (*postgres.DB, func(), error) {
 	pool, err := postgres.Open(ctx, url)
 	if err != nil {
 		return nil, nil, err
 	}
 	jobs, err := river.NewJobs(pool)
-	return postgres.New(pool, jobs, log), pool.Close, err
+	return postgres.New(pool, jobs), pool.Close, err
 }
 
 var testPolicy = domain.ContentPolicy{AllowedDomains: []string{"magaza.example"}}
@@ -113,7 +113,7 @@ var testPolicy = domain.ContentPolicy{AllowedDomains: []string{"magaza.example"}
 func newAPI(ctx context.Context, url, cache string, o stackOptions) (*fiber.App, func(), error) {
 	log := o.log
 	const manyRequests = 1000 // tests create campaigns faster than people
-	store, closeStore, err := openStore(ctx, url, log)
+	store, closeStore, err := openStore(ctx, url)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -163,7 +163,7 @@ func runWorker(ctx context.Context, w workerSetup) error {
 		return err
 	}
 	defer client.Close()
-	store := postgres.New(pool, jobs, log)
+	store := postgres.New(pool, jobs)
 	messages, waits := provider.NewClient(w.provider, testProviderKey), testRetryWaits
 	if w.retryWaits != nil {
 		waits = w.retryWaits

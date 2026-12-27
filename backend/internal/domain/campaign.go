@@ -273,13 +273,8 @@ func (c *Campaign) CompleteIfDone(channels []CampaignChannel, now time.Time) boo
 	if slices.ContainsFunc(channels, CampaignChannel.IsOpen) {
 		return false
 	}
-	c.Complete(now)
-	return true
-}
-
-// Complete ends a campaign whose channels are all closed.
-func (c *Campaign) Complete(now time.Time) {
 	c.state.Status, c.state.FinishedAt = CampaignCompleted, &now
+	return true
 }
 
 // FailExpansion ends a campaign whose recipients could not be written. It cannot be tried again.

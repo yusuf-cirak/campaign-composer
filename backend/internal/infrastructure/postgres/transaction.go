@@ -36,16 +36,13 @@ type channelKey struct {
 type transaction struct {
 	pgx.Tx
 
-	jobs    *river.Jobs
-	reports []func() // of the flows that do not use delivery.Tx yet
+	jobs *river.Jobs
 
 	reached   stage
 	broken    error
 	unsettled map[channelKey]int         // people saved, their channel not yet
 	closed    map[domain.CampaignID]bool // a channel was closed, the campaign not looked at yet
 }
-
-func (tx *transaction) afterCommit(report func()) { tx.reports = append(tx.reports, report) }
 
 var errLockOrder = errors.New("postgres: step breaks the lock order")
 
@@ -86,15 +83,8 @@ func (db *DB) Transact(ctx context.Context, steps func(delivery.Tx) error) error
 // inTx commits only when run succeeds.
 func (db *DB) inTx(ctx context.Context, run func(*transaction) error) error {
 	tx := transaction{jobs: db.jobs, unsettled: map[channelKey]int{}, closed: map[domain.CampaignID]bool{}}
-	err := pgx.BeginFunc(ctx, db.pool, func(raw pgx.Tx) error {
+	return pgx.BeginFunc(ctx, db.pool, func(raw pgx.Tx) error {
 		tx.Tx = raw
 		return run(&tx)
 	})
-	if err != nil {
-		return err
-	}
-	for _, report := range tx.reports {
-		report()
-	}
-	return nil
 }

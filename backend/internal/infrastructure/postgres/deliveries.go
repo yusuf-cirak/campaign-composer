@@ -96,12 +96,71 @@ func (db *DB) batches(ctx context.Context, sql string, args ...any) ([]domain.Ba
 	return list, nil
 }
 
+// AddRecipients implements delivery.Tx. The time windows of the rule start at the launch.
+func (tx *transaction) AddRecipients(
+	ctx context.Context, c domain.Campaign,
+) (targets map[domain.Channel]int64, unique int64, err error) {
+	if err := tx.enter(atDeliveries); err != nil {
+		return nil, 0, err
+	}
+	s := c.State()
+	// The deliveries refer to these rows. Their real values follow once the people are counted.
+	if _, err := tx.Exec(ctx, `INSERT INTO campaign_channels (campaign_id, channel, status, target_count)
+		SELECT $1, unnest($2::text[]), 'sending', 0`, s.ID, s.Channels); err != nil {
+		return nil, 0, fmt.Errorf("creating channels: %w", err)
+	}
+	var args sqlArgs
+	matching, err := segment(*s.Rule, *s.LaunchedAt, nil, &args)
+	if err != nil {
+		return nil, 0, err
+	}
+	sql := audience(matching) + `, added AS (
+	INSERT INTO deliveries (campaign_id, customer_id, channel, status)
+	SELECT ` + args.add(s.ID) + `, id, channel, ` + args.add(domain.Pending) + ` FROM people
+	WHERE ` + isReached(s.Channels, s.IncludeBlocked, &args) + ` ORDER BY id, channel
+	ON CONFLICT DO NOTHING RETURNING customer_id, channel)
+SELECT coalesce(channel, ''), count(*), count(DISTINCT customer_id) FROM added GROUP BY GROUPING SETS ((channel), ())`
+	rows, err := tx.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("writing deliveries: %w", err)
+	}
+	targets = map[domain.Channel]int64{}
+	var channel domain.Channel
+	var count, people int64
+	_, err = pgx.ForEachRow(rows, []any{&channel, &count, &people}, func() error {
+		if channel == "" { // the total row
+			unique = people
+		} else {
+			targets[channel] = count
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("writing deliveries: %w", err)
+	}
+	for channel, n := range targets {
+		tx.unsettled[channelKey{s.ID, channel}] = int(n)
+	}
+	return targets, unique, nil
+}
+
 // LockWaiting implements delivery.Tx.
 func (tx *transaction) LockWaiting(ctx context.Context, people []domain.DeliveryID) ([]domain.Delivery, error) {
 	if err := tx.enter(atDeliveries); err != nil {
 		return nil, err
 	}
 	return lockDeliveries(ctx, tx, "id = ANY($1) AND status = 'pending'", people)
+}
+
+// LockNextWaiting implements delivery.Tx.
+func (tx *transaction) LockNextWaiting(
+	ctx context.Context, id domain.CampaignID, channel domain.Channel, limit int,
+) ([]domain.Delivery, error) {
+	if err := tx.enter(atDeliveries); err != nil {
+		return nil, err
+	}
+	return lockDeliveries(ctx, tx, `id IN (SELECT id FROM deliveries
+		WHERE channel = $1 AND campaign_id = $2 AND status = 'pending' LIMIT $3)`, channel, id, limit)
 }
 
 // LockBatch implements delivery.Tx.
