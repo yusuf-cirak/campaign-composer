@@ -190,14 +190,12 @@ func (tx *transaction) LockBatch(
 
 // LockReported implements delivery.Tx.
 func (tx *transaction) LockReported(
-	ctx context.Context, ch domain.CampaignChannel, batch domain.BatchID, people []domain.DeliveryID,
+	ctx context.Context, batch domain.BatchID, people []domain.DeliveryID,
 ) ([]domain.Delivery, error) {
 	if err := tx.enter(atDeliveries); err != nil {
 		return nil, err
 	}
-	s := ch.State()
-	return lockDeliveries(ctx, tx, "(id = ANY($1) OR batch_id = $2) AND campaign_id = $3 AND channel = $4",
-		people, batch, s.CampaignID, s.Channel)
+	return lockDeliveries(ctx, tx, "id = ANY($1) OR batch_id = $2", people, batch)
 }
 
 // CountBatches implements delivery.Tx.

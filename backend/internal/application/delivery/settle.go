@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"go.uber.org/zap"
@@ -21,7 +22,7 @@ type settled struct {
 func settle(
 	ctx context.Context, tx Tx, ch domain.CampaignChannel, before, after []domain.Delivery, now time.Time,
 ) (s settled, err error) {
-	if err := count(ctx, tx, &ch, before, after); err != nil {
+	if err := ch.Settle(before, after); err != nil {
 		return s, err
 	}
 	if err := tx.SaveDeliveries(ctx, after); err != nil {
@@ -30,35 +31,38 @@ func settle(
 	return saveChannel(ctx, tx, ch, now)
 }
 
-// saveChannel has to follow the people and the counters. It ends the channel and the campaign when
-// nothing is left to do.
+// saveChannel has to follow the people. It ends the channel and the campaign when nothing is left to do.
 func saveChannel(ctx context.Context, tx Tx, ch domain.CampaignChannel, now time.Time) (s settled, err error) {
-	s.isClosed = ch.CloseIfDone(now)
-	s.channel = ch.State()
-	if err := tx.SaveChannel(ctx, ch); err != nil || !s.isClosed {
+	channels := []domain.CampaignChannel{ch}
+	if err := readCounters(ctx, tx, channels); err != nil {
 		return s, err
 	}
-	s.isCampaignCompleted, err = completeCampaign(ctx, tx, s.channel.CampaignID, now)
+	ch = channels[0]
+	s.isClosed = ch.CloseIfDone(now)
+	s.channel = ch.State()
+	if err := tx.SaveChannels(ctx, ch); err != nil || !s.isClosed {
+		return s, err
+	}
+	completed, err := completeCampaigns(ctx, tx, []domain.CampaignID{s.channel.CampaignID}, now)
+	s.isCampaignCompleted = len(completed) > 0
 	return s, err
 }
 
-// count moves the counters by what changed, and reads the stored ones if the channel can still end.
-func count(ctx context.Context, tx Tx, ch *domain.CampaignChannel, before, after []domain.Delivery) error {
-	if err := ch.Settle(before, after); err != nil {
-		return err
-	}
-	return readCounters(ctx, tx, ch)
-}
-
-func readCounters(ctx context.Context, tx Tx, ch *domain.CampaignChannel) error {
-	if !ch.IsOpen() {
+// readCounters gives the channels that can still end their stored counters.
+func readCounters(ctx context.Context, tx Tx, channels []domain.CampaignChannel) error {
+	open := slices.DeleteFunc(slices.Clone(channels), func(ch domain.CampaignChannel) bool { return !ch.IsOpen() })
+	if len(open) == 0 {
 		return nil
 	}
-	counts, err := tx.Counters(ctx, *ch)
+	counts, err := tx.Counters(ctx, open...)
 	if err != nil {
 		return err
 	}
-	ch.ReadCounters(counts)
+	for i := range channels {
+		if channels[i].IsOpen() {
+			channels[i].ReadCounters(counts[refOf(channels[i])])
+		}
+	}
 	return nil
 }
 
@@ -97,27 +101,41 @@ func endSome(
 		return 0, saved, err
 	}
 	ch.SettleAll(before, end)
-	if err := readCounters(ctx, tx, &ch); err != nil {
-		return 0, saved, err
-	}
 	saved, err = saveChannel(ctx, tx, ch, time.Now())
 	return ch.Settled(), saved, err
 }
 
-// completeCampaign follows a closed channel. Locking first lets the last two channels see each other.
-func completeCampaign(ctx context.Context, tx Tx, id domain.CampaignID, now time.Time) (isCompleted bool, err error) {
-	campaign, err := tx.LockCampaign(ctx, id)
+// completeCampaigns follows closed channels. Locking first lets the last two channels of a campaign see
+// each other.
+func completeCampaigns(
+	ctx context.Context, tx Tx, ids []domain.CampaignID, now time.Time,
+) (completed []domain.CampaignID, err error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	campaigns, err := tx.LockCampaigns(ctx, ids...)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	channels, err := tx.CampaignChannels(ctx, id)
+	all, err := tx.CampaignChannels(ctx, ids...)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	if !campaign.CompleteIfDone(channels, now) {
-		return false, nil
+	channels := map[domain.CampaignID][]domain.CampaignChannel{}
+	for _, ch := range all {
+		id := ch.State().CampaignID
+		channels[id] = append(channels[id], ch)
 	}
-	return true, tx.SaveCampaign(ctx, campaign)
+	var done []domain.Campaign
+	for _, c := range campaigns {
+		if c.CompleteIfDone(channels[c.ID()], now) {
+			done, completed = append(done, c), append(completed, c.ID())
+		}
+	}
+	if len(done) == 0 {
+		return nil, nil
+	}
+	return completed, tx.SaveCampaigns(ctx, done...)
 }
 
 // pause is an interruption that made the channel wait longer than before.

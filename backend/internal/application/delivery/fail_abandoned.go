@@ -10,33 +10,24 @@ import (
 )
 
 // FailAbandoned ends the campaigns whose preparation used up its attempts, even if the worker died in
-// the last one.
-func (p *Preparer) FailAbandoned(ctx context.Context) error {
-	ids, err := p.store.AbandonedPreparations(ctx)
-	if err != nil {
+// the last one. If one of them changes meanwhile, all wait for the next run.
+func (p *Preparer) FailAbandoned(ctx context.Context) (err error) {
+	campaigns, err := p.store.AbandonedPreparations(ctx)
+	if err != nil || len(campaigns) == 0 {
 		return err
 	}
-	for _, id := range ids {
-		if err := p.fail(ctx, id); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (p *Preparer) fail(ctx context.Context, id domain.CampaignID) (err error) {
-	ctx, span := obs.Start(ctx, "delivery.fail_preparation", obs.Campaign(id))
+	ctx, span := obs.Start(ctx, "delivery.fail_preparation")
 	defer func() { obs.End(span, err) }()
-
-	c, err := p.store.Campaign(ctx, id)
-	if err != nil || c.Status() != domain.CampaignQueued {
+	for i := range campaigns {
+		campaigns[i].FailExpansion()
+	}
+	if err := p.store.Transact(ctx, func(tx Tx) error { return tx.SaveCampaigns(ctx, campaigns...) }); err != nil {
 		return err
 	}
-	c.FailExpansion()
-	isSaved, err := p.store.SaveCampaign(ctx, c)
-	if isSaved {
+	for _, c := range campaigns {
+		ctx := obs.Tag(ctx, obs.Campaign(c.ID()))
 		obs.Event(ctx, p.log, "failed", zap.String("stage", string(domain.ExpansionStage)))
 		p.log.Error("campaign failed", obs.Ctx(ctx), zap.String("stage", string(domain.ExpansionStage)))
 	}
-	return err
+	return nil
 }

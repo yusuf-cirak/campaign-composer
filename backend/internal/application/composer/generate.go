@@ -26,11 +26,19 @@ type GeneratorStore interface {
 	FinishGeneration(ctx context.Context, c domain.Campaign, g domain.Generation, next *domain.Generation) (bool, error)
 
 	// OrphanGenerations lists the generations that hold a campaign while no job works for them.
-	OrphanGenerations(ctx context.Context) ([]domain.GenerationID, error)
+	OrphanGenerations(ctx context.Context) ([]Held, error)
+	// EndGenerations stores the end of all of them, or of none when one has changed since it was read.
+	EndGenerations(ctx context.Context, held []Held) (bool, error)
 
 	CountAudience(
 		ctx context.Context, rule domain.Rule, selected []domain.Channel, includeBlocked bool,
 	) (domain.RecipientCounts, error)
+}
+
+// Held is a campaign with the generation that locks it.
+type Held struct {
+	Campaign   domain.Campaign
+	Generation domain.Generation
 }
 
 // Drafts holds the live text while the AI writes. It only helps: every failure is survivable.

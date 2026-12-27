@@ -69,5 +69,5 @@ func cancelChannel(
 		return saved, err
 	}
 	saved.isCancelled = true
-	return saved, tx.SkipWaitingLater(ctx, id, channel)
+	return saved, tx.SkipWaitingLater(ctx, refOf(ch))
 }

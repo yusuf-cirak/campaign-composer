@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"smart-campaign-composer/internal/domain"
 	"smart-campaign-composer/internal/infrastructure/river"
@@ -46,24 +47,30 @@ func (db *DB) Campaign(ctx context.Context, id domain.CampaignID) (domain.Campai
 
 // saveCampaign is the only write of a campaign. It changes the row only if it still looks the way it was read.
 func saveCampaign(ctx context.Context, tx *transaction, c domain.Campaign) (bool, error) {
+	sql, args := campaignUpdate(c)
+	tag, err := tx.Exec(ctx, sql, args...)
+	if err != nil {
+		return false, fmt.Errorf("saving campaign: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+func campaignUpdate(c domain.Campaign) (sql string, args []any) {
 	s, guard := c.State(), c.Guard()
 	var sms *string
 	if s.SMS != nil {
 		sms = &s.SMS.Text
 	}
-	tag, err := tx.Exec(ctx, `UPDATE campaigns SET version = version + 1, status = $5, generation_id = $6,
+	return `UPDATE campaigns SET version = version + 1, status = $5, generation_id = $6,
 		brief = $7, rule = $8, unsupported = $9, unsupported_ack_at = $10, include_blocked = $11, channels = $12,
 		recipient_counts = $13, rejection_reason = $14, failure_stage = $15, failure_code = $16, sms_text = $17,
 		email_content = $18, launched_at = $19, unique_recipient_count = $20, expanded_at = $21, finished_at = $22
-		WHERE id = $1 AND version = $2 AND status = $3 AND generation_id IS NOT DISTINCT FROM $4`,
+		WHERE id = $1 AND version = $2 AND status = $3 AND generation_id IS NOT DISTINCT FROM $4`, []any{
 		s.ID, guard.Version, guard.Status, guard.GenerationID, s.Status, s.GenerationID,
 		s.Brief, s.Rule, s.Unsupported, s.UnsupportedAckAt, s.IncludeBlocked, s.Channels,
 		s.Counts, s.RejectionReason, s.FailureStage, s.FailureCode, sms,
-		s.Email, s.LaunchedAt, s.UniqueRecipients, s.ExpandedAt, s.FinishedAt)
-	if err != nil {
-		return false, fmt.Errorf("saving campaign: %w", err)
+		s.Email, s.LaunchedAt, s.UniqueRecipients, s.ExpandedAt, s.FinishedAt,
 	}
-	return tag.RowsAffected() == 1, nil
 }
 
 // errNoChange rolls a transaction back because a condition no longer held.
@@ -112,18 +119,21 @@ func (db *DB) LaunchCampaign(ctx context.Context, c domain.Campaign) (bool, erro
 
 // AbandonedPreparations implements delivery.PrepareStore. Launch and job are written together, and a job
 // ends after its campaign has moved on, so a queued campaign without an open job is really stuck.
-func (db *DB) AbandonedPreparations(ctx context.Context) ([]domain.CampaignID, error) {
-	rows, err := db.pool.Query(ctx, `SELECT c.id FROM campaigns c WHERE c.status = 'queued'
+func (db *DB) AbandonedPreparations(ctx context.Context) ([]domain.Campaign, error) {
+	return collectCampaigns(db.pool.Query(ctx, "SELECT "+campaignColumns+` FROM campaigns c WHERE c.status = 'queued'
 		AND NOT EXISTS (SELECT 1 FROM river.river_job j WHERE j.kind = $1 AND j.finalized_at IS NULL
-			AND j.args ->> 'campaign_id' = c.id::text)`, river.PrepareArgs{}.Kind())
+			AND j.args ->> 'campaign_id' = c.id::text) ORDER BY id`, river.PrepareArgs{}.Kind()))
+}
+
+func collectCampaigns(rows pgx.Rows, err error) ([]domain.Campaign, error) {
 	if err != nil {
-		return nil, fmt.Errorf("finding abandoned preparations: %w", err)
+		return nil, fmt.Errorf("reading campaigns: %w", err)
 	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[domain.CampaignID])
+	campaigns, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.Campaign, error) { return scanCampaign(row) })
 	if err != nil {
-		return nil, fmt.Errorf("finding abandoned preparations: %w", err)
+		return nil, fmt.Errorf("reading campaigns: %w", err)
 	}
-	return ids, nil
+	return campaigns, nil
 }
 
 // SaveCampaign writes a change that needs no job.
@@ -148,24 +158,40 @@ func (tx *transaction) LockQueuedCampaign(
 	return c, err == nil, err
 }
 
-// LockCampaign implements delivery.Tx.
-func (tx *transaction) LockCampaign(ctx context.Context, id domain.CampaignID) (domain.Campaign, error) {
+// LockCampaigns implements delivery.Tx. The order of the locks is the same for everybody.
+func (tx *transaction) LockCampaigns(ctx context.Context, ids ...domain.CampaignID) ([]domain.Campaign, error) {
 	if err := tx.enter(atCampaigns); err != nil {
-		return domain.Campaign{}, err
+		return nil, err
 	}
-	delete(tx.closed, id)
-	return scanCampaign(tx.QueryRow(ctx, "SELECT "+campaignColumns+" FROM campaigns WHERE id = $1 FOR NO KEY UPDATE", id))
+	campaigns, err := collectCampaigns(tx.Query(ctx,
+		"SELECT "+campaignColumns+" FROM campaigns WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE", ids))
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range campaigns {
+		delete(tx.closed, c.ID())
+	}
+	return campaigns, nil
 }
 
-// SaveCampaign implements delivery.Tx.
-func (tx *transaction) SaveCampaign(ctx context.Context, c domain.Campaign) error {
+// SaveCampaigns implements delivery.Tx. All updates travel in one round trip.
+func (tx *transaction) SaveCampaigns(ctx context.Context, campaigns ...domain.Campaign) error {
 	if err := tx.enter(atCampaigns); err != nil {
 		return err
 	}
-	delete(tx.closed, c.ID()) // a preparation decides about its campaign without LockCampaign
-	isSaved, err := saveCampaign(ctx, tx, c)
-	if err == nil && !isSaved {
-		return errNoChange
+	var batch pgx.Batch
+	for _, c := range campaigns {
+		delete(tx.closed, c.ID()) // a preparation decides about its campaign without LockCampaigns
+		sql, args := campaignUpdate(c)
+		batch.Queue(sql, args...).Exec(func(tag pgconn.CommandTag) error {
+			if tag.RowsAffected() != 1 {
+				return errNoChange
+			}
+			return nil
+		})
 	}
-	return err
+	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+		return fmt.Errorf("saving campaigns: %w", err)
+	}
+	return nil
 }

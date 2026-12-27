@@ -65,11 +65,13 @@ func (tx *transaction) ResetFailures(ctx context.Context, channel domain.Channel
 }
 
 // SkipWaitingLater implements delivery.Tx.
-func (tx *transaction) SkipWaitingLater(ctx context.Context, id domain.CampaignID, channel domain.Channel) error {
+func (tx *transaction) SkipWaitingLater(ctx context.Context, channels ...delivery.ChannelRef) error {
 	if err := tx.enter(atJobs); err != nil {
 		return err
 	}
-	return tx.jobs.Insert(ctx, tx, river.CancelArgs{CampaignID: id, Channel: channel})
+	return tx.jobs.InsertMany(ctx, tx, column(channels, func(c delivery.ChannelRef) river.CancelArgs {
+		return river.CancelArgs{CampaignID: c.Campaign, Channel: c.Channel}
+	}))
 }
 
 // ContinueChain implements delivery.Tx. The job must be complete before the look at who waits: somebody

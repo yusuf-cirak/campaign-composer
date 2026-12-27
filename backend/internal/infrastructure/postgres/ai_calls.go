@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"smart-campaign-composer/internal/application/composer"
 	"smart-campaign-composer/internal/domain"
@@ -112,9 +113,8 @@ func (db *DB) FinishGeneration(
 	steps := []func(*transaction) (bool, error){
 		func(tx *transaction) (bool, error) { return saveCampaign(ctx, tx, c) },
 		func(tx *transaction) (bool, error) {
-			s := g.State()
-			tag, err := tx.Exec(ctx, `UPDATE ai_calls SET status = $3, error = nullif($4, '')
-				WHERE id = $1 AND runs = $2 AND status IN ('queued', 'running')`, s.ID, s.Runs, s.Status, s.Failure)
+			sql, args := generationEnd(g)
+			tag, err := tx.Exec(ctx, sql, args...)
 			if err != nil {
 				return false, fmt.Errorf("finishing generation: %w", err)
 			}
@@ -127,18 +127,60 @@ func (db *DB) FinishGeneration(
 	return db.changed(ctx, steps...)
 }
 
+func generationEnd(g domain.Generation) (sql string, args []any) {
+	s := g.State()
+	return `UPDATE ai_calls SET status = $3, error = nullif($4, '')
+		WHERE id = $1 AND runs = $2 AND status IN ('queued', 'running')`, []any{s.ID, s.Runs, s.Status, s.Failure}
+}
+
+// EndGenerations writes the campaigns and their generations in one round trip, or nothing at all.
+func (db *DB) EndGenerations(ctx context.Context, held []composer.Held) (bool, error) {
+	return db.changed(ctx, func(tx *transaction) (bool, error) {
+		isDone := true
+		note := func(tag pgconn.CommandTag) error {
+			isDone = isDone && tag.RowsAffected() == 1
+			return nil
+		}
+		var batch pgx.Batch
+		for _, h := range held {
+			sql, args := campaignUpdate(h.Campaign)
+			batch.Queue(sql, args...).Exec(note)
+			sql, args = generationEnd(h.Generation)
+			batch.Queue(sql, args...).Exec(note)
+		}
+		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+			return false, fmt.Errorf("ending generations: %w", err)
+		}
+		return isDone, nil
+	})
+}
+
 // OrphanGenerations finds locked campaigns without an unfinished job. Generation and job are written
 // together, so one statement never sees only one of them.
-func (db *DB) OrphanGenerations(ctx context.Context) ([]domain.GenerationID, error) {
-	rows, err := db.pool.Query(ctx, `SELECT c.generation_id FROM campaigns c WHERE c.generation_id IS NOT NULL
-		AND NOT EXISTS (SELECT 1 FROM river.river_job j WHERE j.kind = $1 AND j.finalized_at IS NULL
-			AND j.args ->> 'generation_id' = c.generation_id::text)`, river.GenerateArgs{}.Kind())
-	if err != nil {
-		return nil, fmt.Errorf("finding orphan generations: %w", err)
+func (db *DB) OrphanGenerations(ctx context.Context) ([]composer.Held, error) {
+	campaigns, err := collectCampaigns(db.pool.Query(ctx, "SELECT "+campaignColumns+` FROM campaigns c
+		WHERE c.generation_id IS NOT NULL
+			AND NOT EXISTS (SELECT 1 FROM river.river_job j WHERE j.kind = $1 AND j.finalized_at IS NULL
+				AND j.args ->> 'generation_id' = c.generation_id::text) ORDER BY id`, river.GenerateArgs{}.Kind()))
+	if err != nil || len(campaigns) == 0 {
+		return nil, err
 	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[domain.GenerationID])
+	rows, err := db.pool.Query(ctx, "SELECT "+generationColumns+" FROM ai_calls WHERE id = ANY($1)",
+		column(campaigns, func(c domain.Campaign) *domain.GenerationID { return c.State().GenerationID }))
 	if err != nil {
-		return nil, fmt.Errorf("finding orphan generations: %w", err)
+		return nil, fmt.Errorf("reading orphan generations: %w", err)
 	}
-	return ids, nil
+	generations, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.Generation, error) { return scanGeneration(row) })
+	if err != nil {
+		return nil, fmt.Errorf("reading orphan generations: %w", err)
+	}
+	held := make([]composer.Held, 0, len(campaigns))
+	for _, c := range campaigns {
+		for _, g := range generations {
+			if c.IsLockedBy(g.ID()) {
+				held = append(held, composer.Held{Campaign: c, Generation: g})
+			}
+		}
+	}
+	return held, nil
 }

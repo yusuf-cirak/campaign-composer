@@ -57,9 +57,12 @@ func (d *Drafts) write(ctx context.Context, key string, commands valkey.Commands
 func (d *Drafts) Completed(
 	ctx context.Context, id domain.GenerationID, after, last int,
 ) (answer string, isFound bool, err error) {
+	commands := make(valkey.Commands, 0, max(last-after, 0))
 	for run := last; run > after; run-- {
-		entries, err := d.client.Do(ctx,
-			d.client.B().Xrevrange().Key(draftKey(id, run)).End("+").Start("-").Count(1).Build()).AsXRange()
+		commands = append(commands, d.client.B().Xrevrange().Key(draftKey(id, run)).End("+").Start("-").Count(1).Build())
+	}
+	for _, result := range d.client.DoMulti(ctx, commands...) {
+		entries, err := result.AsXRange()
 		if err != nil && !valkey.IsValkeyNil(err) {
 			return "", false, failed(ctx, "reading draft", err)
 		}

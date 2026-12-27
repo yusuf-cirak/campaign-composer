@@ -146,6 +146,18 @@ func (j *Jobs) Insert(ctx context.Context, tx pgx.Tx, args river.JobArgs) error 
 	return err
 }
 
+// InsertMany adds a job for each of the channels in one statement. Like Insert, it passes over twins.
+func (j *Jobs) InsertMany(ctx context.Context, tx pgx.Tx, args []CancelArgs) error {
+	params := make([]river.InsertManyParams, len(args))
+	for i, a := range args {
+		params[i].Args = a
+	}
+	if _, err := j.client.InsertManyTx(ctx, tx, params); err != nil {
+		return fmt.Errorf("inserting %d jobs %s: %w", len(args), CancelArgs{}.Kind(), err)
+	}
+	return nil
+}
+
 // InsertAt adds a job that starts later.
 func (j *Jobs) InsertAt(ctx context.Context, tx pgx.Tx, args river.JobArgs, at time.Time) error {
 	_, err := j.insert(ctx, tx, args, at)

@@ -42,7 +42,7 @@ func TestTransact_RefusesStepsThatBreakItsRules(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		ch.ReadCounters(counts)
+		ch.ReadCounters(counts[delivery.ChannelRef{Campaign: id, Channel: domain.Email}])
 		return ch.Settle(before, after)
 	}
 	for name, tt := range map[string]struct {
@@ -50,14 +50,14 @@ func TestTransact_RefusesStepsThatBreakItsRules(t *testing.T) {
 		want  string
 	}{
 		"a lock out of order": {func(ctx context.Context, tx delivery.Tx) error {
-			if _, err := tx.LockCampaign(ctx, id); err != nil {
+			if _, err := tx.LockCampaigns(ctx, id); err != nil {
 				return err
 			}
 			_, err := tx.LockChannel(ctx, id, domain.Email)
 			return err
 		}, "lock order"},
 		"a lock out of order whose error is ignored": {func(ctx context.Context, tx delivery.Tx) error {
-			if _, err := tx.LockCampaign(ctx, id); err != nil {
+			if _, err := tx.LockCampaigns(ctx, id); err != nil {
 				return err
 			}
 			_, _ = tx.LockChannel(ctx, id, domain.Email)
@@ -87,7 +87,7 @@ func TestTransact_RefusesStepsThatBreakItsRules(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return tx.SaveChannel(ctx, ch)
+			return tx.SaveChannels(ctx, ch)
 		}, "counted 0 people, 1 were saved"},
 		"an open channel without a look at its counters": {func(ctx context.Context, tx delivery.Tx) error {
 			ch, before, after, err := accept(ctx, tx)
@@ -97,7 +97,7 @@ func TestTransact_RefusesStepsThatBreakItsRules(t *testing.T) {
 			if err := ch.Settle(before, after); err != nil {
 				return err
 			}
-			return tx.SaveChannel(ctx, ch)
+			return tx.SaveChannels(ctx, ch)
 		}, "were not read"},
 		"a finished channel left open": {func(ctx context.Context, tx delivery.Tx) error {
 			ch, before, after, err := accept(ctx, tx)
@@ -107,7 +107,7 @@ func TestTransact_RefusesStepsThatBreakItsRules(t *testing.T) {
 			if err := count(ctx, tx, &ch, before, after); err != nil {
 				return err
 			}
-			return tx.SaveChannel(ctx, ch)
+			return tx.SaveChannels(ctx, ch)
 		}, "done but still open"},
 		"a closed channel without its campaign": {func(ctx context.Context, tx delivery.Tx) error {
 			ch, before, after, err := accept(ctx, tx)
@@ -118,7 +118,7 @@ func TestTransact_RefusesStepsThatBreakItsRules(t *testing.T) {
 				return err
 			}
 			ch.CloseIfDone(time.Now())
-			return tx.SaveChannel(ctx, ch)
+			return tx.SaveChannels(ctx, ch)
 		}, "without a look at its campaign"},
 	} {
 		err := s.store().Transact(t.Context(), func(tx delivery.Tx) error { return tt.steps(t.Context(), tx) })

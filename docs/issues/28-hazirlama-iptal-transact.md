@@ -62,4 +62,12 @@ Dönüşümlü üç koşu, p50:
 | 900 sabit hat hatasını işleme | 287-303 ms | 57-59 ms |
 | 100 sabit hat hatasının sorgu sayısı | 109 | 10 |
 
-Denenip geri alınanlar: sayaçları tek sorguda yazmak sorguyu azalttı ama süreyi değiştirmedi. Webhook olaylarını tek sorguyla almak sıradan webhook'u 1-2 ms yavaşlattı.
+Kullanıcı ardından "döngüde sorgu olmaz" kuralını koydu (D54). Kampanya başına atılan sorgular tek tura indi. Tur sayısı, 1 ve 5 kampanya için:
+
+| | Önce | Sonra |
+|---|---|---|
+| Webhook sonuçları | 17 ve 61 | ikisinde de aynı |
+| Yarım kalan hazırlamalar | 5 ve 21 | ikisinde de aynı |
+| Sahipsiz AI işleri | 7 ve 31 | ikisinde de aynı |
+
+Tek kampanyalı 900 olayda süre değişmedi (p50 20-22 ms). Webhook olaylarını tek sorguyla almak denendi ve geri alındı: sıradan webhook'u 1-2 ms yavaşlattı, zaten döngü değildi.

@@ -14,7 +14,8 @@ type Transactor interface {
 }
 
 // Tx is what a use case may do inside a transaction. The steps lock in the order of this list (D55); one
-// out of order fails, and so does the commit when a step that has to follow is missing.
+// out of order fails, and so does the commit when a step that has to follow is missing. Every step takes all
+// rows at once, so no use case needs a query per row.
 type Tx interface {
 	// LockQueuedCampaign comes first in its transaction, before the channels of the campaign exist. It
 	// waits for another preparation and reports false when the campaign has moved on.
@@ -36,14 +37,12 @@ type Tx interface {
 	// LockWaiting returns those of the people who still wait.
 	LockWaiting(ctx context.Context, people []domain.DeliveryID) ([]domain.Delivery, error)
 	// EndWaiting ends at most limit people who wait in the channel, for a first or another attempt, without
-	// moving them through Go. It returns how they were counted. SaveChannel has to follow.
+	// moving them through Go. It returns how they were counted. SaveChannels has to follow.
 	EndWaiting(ctx context.Context, ch domain.CampaignChannel, end domain.Ending, limit int) ([]domain.StatusCount, error)
 	// LockBatch returns the people of the batch who are in one of the states.
 	LockBatch(ctx context.Context, batch domain.BatchID, states ...domain.DeliveryStatus) ([]domain.Delivery, error)
-	// LockReported returns those of the batch and of the people who belong to the channel.
-	LockReported(
-		ctx context.Context, ch domain.CampaignChannel, batch domain.BatchID, people []domain.DeliveryID,
-	) ([]domain.Delivery, error)
+	// LockReported returns those of the batch and of the people, on all channels that LockChannels returned.
+	LockReported(ctx context.Context, batch domain.BatchID, people []domain.DeliveryID) ([]domain.Delivery, error)
 	// Recipients reads what the last check needs to know about the people.
 	Recipients(ctx context.Context, turn Turn, people []domain.Delivery) ([]domain.Recipient, error)
 	SaveDeliveries(ctx context.Context, people []domain.Delivery) error
@@ -51,21 +50,20 @@ type Tx interface {
 	CountBatches(ctx context.Context, batches []domain.BatchID) (map[domain.BatchID][]domain.StatusCount, error)
 
 	// Counters are needed before an open channel is saved.
-	Counters(ctx context.Context, ch domain.CampaignChannel) ([]domain.StatusCount, error)
-	// SaveChannel has to follow SaveDeliveries. It also writes the counters.
-	SaveChannel(ctx context.Context, ch domain.CampaignChannel) error
+	Counters(ctx context.Context, channels ...domain.CampaignChannel) (map[ChannelRef][]domain.StatusCount, error)
+	// SaveChannels has to follow SaveDeliveries. It also writes the counters.
+	SaveChannels(ctx context.Context, channels ...domain.CampaignChannel) error
 
 	// OpenAddresses lifts the blocks of people who got a message.
-	OpenAddresses(ctx context.Context, channel domain.Channel, customers []domain.CustomerID) error
-	// NoteAddressFaults keeps the permanent errors of one campaign channel and returns those that closed an
-	// address now. Two campaigns need two calls: the second has to see what the first one noted.
+	OpenAddresses(ctx context.Context, reached []AddressRef) error
+	// NoteAddressFaults keeps permanent errors and returns those that closed an address now.
 	NoteAddressFaults(ctx context.Context, faults []domain.AddressBlock) (closed []domain.AddressBlock, err error)
 	WithdrawConsents(ctx context.Context, consents []domain.Consent) error
 
-	// LockCampaign has to follow when a channel was closed. Read the channels after it.
-	LockCampaign(ctx context.Context, id domain.CampaignID) (domain.Campaign, error)
-	CampaignChannels(ctx context.Context, id domain.CampaignID) ([]domain.CampaignChannel, error)
-	SaveCampaign(ctx context.Context, c domain.Campaign) error
+	// LockCampaigns has to follow when a channel was closed. Read the channels after it.
+	LockCampaigns(ctx context.Context, ids ...domain.CampaignID) ([]domain.Campaign, error)
+	CampaignChannels(ctx context.Context, ids ...domain.CampaignID) ([]domain.CampaignChannel, error)
+	SaveCampaigns(ctx context.Context, campaigns ...domain.Campaign) error
 
 	// LockSendChain also returns the time of the database, read once the lock is held.
 	LockSendChain(ctx context.Context, channel domain.Channel) (domain.SendChain, time.Time, error)
@@ -74,8 +72,8 @@ type Tx interface {
 	ResetFailures(ctx context.Context, channel domain.Channel) error
 	SendingCampaigns(ctx context.Context, channel domain.Channel) ([]domain.CampaignID, error)
 
-	// SkipWaitingLater queues the job that skips everybody still waiting in a cancelled channel.
-	SkipWaitingLater(ctx context.Context, id domain.CampaignID, channel domain.Channel) error
+	// SkipWaitingLater queues one job per cancelled channel, which skips everybody still waiting there.
+	SkipWaitingLater(ctx context.Context, channels ...ChannelRef) error
 	// StartChain adds the job of a chain that has work now, unless one is on its way.
 	StartChain(ctx context.Context, channel domain.Channel) error
 	// WakeChain adds the job of a chain if somebody waits and none is on its way.

@@ -85,7 +85,7 @@ func closeTurn(
 		}
 	}
 	if isCancelled {
-		if err := tx.SkipWaitingLater(ctx, turn.Campaign.ID, turn.Channel); err != nil {
+		if err := tx.SkipWaitingLater(ctx, refOf(ch)); err != nil {
 			return saved, err
 		}
 	}

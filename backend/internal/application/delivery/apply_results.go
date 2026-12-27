@@ -65,25 +65,37 @@ func applyResults(
 	if err != nil {
 		return applied, err
 	}
+	if len(channels) == 0 {
+		applied.missing = slices.Collect(maps.Keys(unseen))
+		return applied, nil
+	}
+	reported, err := tx.LockReported(ctx, asked.batch, people)
+	if err != nil {
+		return applied, err
+	}
+	before := map[ChannelRef][]domain.Delivery{}
+	for _, d := range reported {
+		delete(unseen, d.ID)
+		ref := ChannelRef{Campaign: d.CampaignID, Channel: d.Channel}
+		before[ref] = append(before[ref], d)
+	}
 	applied.changes = make([]change, len(channels))
 	var after []domain.Delivery
 	for i := range channels {
 		ch, c := &channels[i], &applied.changes[i]
-		if c.before, err = tx.LockReported(ctx, *ch, asked.batch, people); err != nil {
-			return applied, err
-		}
-		for _, d := range c.before {
-			delete(unseen, d.ID)
-		}
+		c.before = before[refOf(*ch)]
 		c.effects = j.judge(*ch, c.before, results)
 		c.effects.Ask(*ch, asked.batch, asked.isAnswered, j.now)
-		if err := count(ctx, tx, ch, c.before, c.effects.Rows); err != nil {
+		if err := ch.Settle(c.before, c.effects.Rows); err != nil {
 			return applied, err
 		}
 		after = append(after, c.effects.Rows...)
 	}
 	applied.missing = slices.Collect(maps.Keys(unseen))
 	if err := tx.SaveDeliveries(ctx, after); err != nil {
+		return applied, err
+	}
+	if err := readCounters(ctx, tx, channels); err != nil {
 		return applied, err
 	}
 	pauses, err := endChannels(ctx, tx, channels, applied.changes, j.now)
@@ -93,7 +105,7 @@ func applyResults(
 	if applied.closed, err = noteAddresses(ctx, tx, applied.changes); err != nil {
 		return applied, err
 	}
-	if err := completeCampaigns(ctx, tx, applied.changes, j.now); err != nil {
+	if err := completeChanged(ctx, tx, applied.changes, j.now); err != nil {
 		return applied, err
 	}
 	applied.pauses, err = continueChains(ctx, tx, applied.changes, pauses)
@@ -137,11 +149,8 @@ func endChannels(
 			c.isClosed = ch.CloseIfDone(now)
 		}
 		c.channel = ch.State()
-		if err := tx.SaveChannel(ctx, *ch); err != nil {
-			return nil, err
-		}
 	}
-	return pauses, nil
+	return pauses, tx.SaveChannels(ctx, channels...)
 }
 
 // judgeBatches looks for a batch that failed as a whole. Batches of an ended channel are not counted.
@@ -163,21 +172,25 @@ func judgeBatches(
 // noteAddresses opens addresses that work, closes those that failed for good (D45), and closes the
 // consent of everybody who wants no more messages.
 func noteAddresses(ctx context.Context, tx Tx, changes []change) (closed []domain.AddressBlock, err error) {
+	var reached []AddressRef
+	var faults []domain.AddressBlock
 	var optOuts []domain.Consent
 	for _, c := range changes {
-		if len(c.effects.Reached) > 0 {
-			if err := tx.OpenAddresses(ctx, c.channel.Channel, c.effects.Reached); err != nil {
-				return nil, err
-			}
+		for _, customer := range c.effects.Reached {
+			reached = append(reached, AddressRef{Customer: customer, Channel: c.channel.Channel})
 		}
-		if len(c.effects.Faults) > 0 {
-			blocks, err := tx.NoteAddressFaults(ctx, c.effects.Faults)
-			if err != nil {
-				return nil, err
-			}
-			closed = append(closed, blocks...)
-		}
+		faults = append(faults, c.effects.Faults...)
 		optOuts = append(optOuts, c.effects.OptOuts...)
+	}
+	if len(reached) > 0 {
+		if err := tx.OpenAddresses(ctx, reached); err != nil {
+			return nil, err
+		}
+	}
+	if len(faults) > 0 {
+		if closed, err = tx.NoteAddressFaults(ctx, faults); err != nil {
+			return nil, err
+		}
 	}
 	if len(optOuts) == 0 {
 		return closed, nil
@@ -185,20 +198,19 @@ func noteAddresses(ctx context.Context, tx Tx, changes []change) (closed []domai
 	return closed, tx.WithdrawConsents(ctx, optOuts)
 }
 
-// completeCampaigns looks at every campaign once, after the last of its channels that ended.
-func completeCampaigns(ctx context.Context, tx Tx, changes []change, now time.Time) (err error) {
+// completeChanged looks at the campaigns of the closed channels. The last of those channels reports the end.
+func completeChanged(ctx context.Context, tx Tx, changes []change, now time.Time) error {
+	last := map[domain.CampaignID]*change{}
 	for i := range changes {
-		c := &changes[i]
-		if !c.isClosed || slices.ContainsFunc(changes[i+1:], func(later change) bool {
-			return later.isClosed && later.channel.CampaignID == c.channel.CampaignID
-		}) {
-			continue
-		}
-		if c.isCampaignCompleted, err = completeCampaign(ctx, tx, c.channel.CampaignID, now); err != nil {
-			return err
+		if c := &changes[i]; c.isClosed {
+			last[c.channel.CampaignID] = c
 		}
 	}
-	return nil
+	completed, err := completeCampaigns(ctx, tx, slices.Collect(maps.Keys(last)), now)
+	for _, id := range completed {
+		last[id].isCampaignCompleted = true
+	}
+	return err
 }
 
 // continueChains pauses the channels, skips who waits in a cancelled one and wakes those with a new retry.
@@ -213,14 +225,17 @@ func continueChains(
 		pauses = append(pauses, p)
 	}
 	retries := map[domain.Channel]bool{}
+	var cancelled []ChannelRef
 	for _, c := range changes {
 		if c.effects.NeedsRetry {
 			retries[c.channel.Channel] = true
 		}
-		if !c.isCancelled {
-			continue
+		if c.isCancelled {
+			cancelled = append(cancelled, ChannelRef{Campaign: c.channel.CampaignID, Channel: c.channel.Channel})
 		}
-		if err := tx.SkipWaitingLater(ctx, c.channel.CampaignID, c.channel.Channel); err != nil {
+	}
+	if len(cancelled) > 0 {
+		if err := tx.SkipWaitingLater(ctx, cancelled...); err != nil {
 			return nil, err
 		}
 	}

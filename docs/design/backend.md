@@ -174,6 +174,7 @@ err := s.store.Transact(ctx, func(tx Tx) (err error) {
 
 - `closeTurn` düz bir fonksiyondur: kilitler, `domain`'e karar verdirir, yazar. Store'u ve provider'ı göremez; bir test bunu denetler.
 - `Tx` metotları kilit sırasıyla dizilidir (D55, [spec §6](../spec.md)). Sırayı bozan adım, kanalı kaydedilmeyen kişi, sayacı eksik kanal ve kampanyasına bakılmayan kapanış transaction'ı geri aldırır.
+- `Tx` metotları bütün satırları birden alır; döngü içinde sorgu atılmaz (D54). `TestStore_MoreCampaignsNeedNoMoreRoundTrips` bunu denetler.
 - Log ve metriği commit'ten sonra use case yazar.
 - **Hazırlıkta** (AI ve elle düzenleme) kilit alınmaz: use case okur, `domain` karar verir, kayıt `version` koşuluyla yazılır.
 - Her yazma, okunan eski durumu koşul olarak taşır (D40) veya satır kilidi altındadır.

@@ -630,6 +630,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 - **Geçişler:** Hangi durumdan hangisine geçileceğine `domain` karar verir. SQL yalnızca satırın hâlâ okunan durumda olduğunu kontrol eder.
 - **Çelişkili durum kurulamaz:** Kampanya, üretim ve kanalda durum yalnızca metotlarla değişir. Atlanma ve başarısızlık nedenleri ayrı tiplerdir.
 - **Toplu değişiklik:** Sonuç kişiye göre değişiyorsa satırlar gruplarla okunur ve `domain` karar verir. Herkeste aynıysa yalnızca SQL çalışır.
+- **Döngüde sorgu yoktur:** Kişi veya kampanya sayısı kadar sorgu atılmaz; hepsi tek turda okunur ve yazılır. Bir test, sonuç işleme ve temizlik akışlarında 1 ve 5 kampanyanın aynı sayıda tur istediğini denetler. Kendi transaction'ı veya provider çağrısı olan işler (5.000'erlik adımlar, tek tek sorulan batch'ler) ve en fazla iki kanal üzerinde dönen adımlar bunun dışındadır.
 - **Kurala uymayan metin** saklanır ve gösterilir, ama kampanya başlatılamaz. Sorunlar saklanmaz, her okumada hesaplanır. İstenenden farklı indirim yalnızca uyarıdır.
 - **Başarısız kampanya** hangi aşamada kaldığını saklar. Alıcı hazırlama kendiliğinden 5 kez denenir; sonra kampanya kesin olarak `failed` olur ve **Tekrar dene** çalışmaz.
 

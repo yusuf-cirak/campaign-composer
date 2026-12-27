@@ -27,6 +27,17 @@ type ChannelRef struct {
 	Channel  domain.Channel
 }
 
+func refOf(ch domain.CampaignChannel) ChannelRef {
+	s := ch.State()
+	return ChannelRef{Campaign: s.CampaignID, Channel: s.Channel}
+}
+
+// AddressRef names the address of a person without showing it.
+type AddressRef struct {
+	Customer domain.CustomerID
+	Channel  domain.Channel
+}
+
 type Lookup interface {
 	// Lookup returns everybody of the batch whom the provider knows. A partial answer is an error.
 	Lookup(ctx context.Context, channel domain.Channel, batch domain.BatchID) ([]domain.Result, error)

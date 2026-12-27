@@ -13,9 +13,8 @@ import (
 type PrepareStore interface {
 	Transactor
 	// AbandonedPreparations finds queued campaigns whose job has given up.
-	AbandonedPreparations(ctx context.Context) ([]domain.CampaignID, error)
+	AbandonedPreparations(ctx context.Context) ([]domain.Campaign, error)
 	Campaign(ctx context.Context, id domain.CampaignID) (domain.Campaign, error)
-	SaveCampaign(ctx context.Context, c domain.Campaign) (bool, error)
 }
 
 // Preparer turns a launched campaign into one delivery per person and channel.
@@ -69,14 +68,13 @@ func prepareRecipients(
 		return c, nil, err
 	}
 	for _, name := range c.State().Channels {
-		channel := domain.NewCampaignChannel(id, name, targets[name], now)
-		if err := tx.SaveChannel(ctx, channel); err != nil {
-			return c, nil, err
-		}
-		channels = append(channels, channel)
+		channels = append(channels, domain.NewCampaignChannel(id, name, targets[name], now))
+	}
+	if err := tx.SaveChannels(ctx, channels...); err != nil {
+		return c, nil, err
 	}
 	c.StartSending(unique, channels, now)
-	if err := tx.SaveCampaign(ctx, c); err != nil {
+	if err := tx.SaveCampaigns(ctx, c); err != nil {
 		return c, nil, err
 	}
 	for _, channel := range channels {

@@ -52,18 +52,67 @@ func (tx *transaction) NoteTurn(ctx context.Context, id domain.CampaignID, chann
 }
 
 // Counters implements delivery.Tx. They change only under the lock of the channel.
-func (tx *transaction) Counters(ctx context.Context, ch domain.CampaignChannel) ([]domain.StatusCount, error) {
-	return readCounters(ctx, tx, ch.State())
+func (tx *transaction) Counters(
+	ctx context.Context, channels ...domain.CampaignChannel,
+) (map[delivery.ChannelRef][]domain.StatusCount, error) {
+	rows, err := tx.Query(ctx, `SELECT campaign_id, channel, status, reason, count FROM campaign_stats
+		WHERE (campaign_id, channel) IN (SELECT * FROM unnest($1::uuid[], $2::text[]))`,
+		column(channels, campaignOf), column(channels, channelOf))
+	if err != nil {
+		return nil, fmt.Errorf("reading counters: %w", err)
+	}
+	counts := make(map[delivery.ChannelRef][]domain.StatusCount, len(channels))
+	var ref delivery.ChannelRef
+	var n domain.StatusCount
+	if _, err := pgx.ForEachRow(rows, []any{&ref.Campaign, &ref.Channel, &n.Status, &n.Reason, &n.Count}, func() error {
+		counts[ref] = append(counts[ref], n)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("reading counters: %w", err)
+	}
+	return counts, nil
 }
 
-// SaveChannel implements delivery.Tx.
-func (tx *transaction) SaveChannel(ctx context.Context, ch domain.CampaignChannel) error {
+func campaignOf(ch domain.CampaignChannel) domain.CampaignID { return ch.State().CampaignID }
+func channelOf(ch domain.CampaignChannel) domain.Channel     { return ch.State().Channel }
+
+// SaveChannels implements delivery.Tx.
+func (tx *transaction) SaveChannels(ctx context.Context, channels ...domain.CampaignChannel) error {
 	if err := tx.enter(atCounters); err != nil {
 		return err
 	}
+	var moves []move
+	var changed []domain.CampaignChannel
+	for _, ch := range channels {
+		if err := tx.checkChannel(ch); err != nil {
+			return err
+		}
+		for _, n := range ch.Moves() {
+			moves = append(moves, move{ch.State().CampaignID, ch.State().Channel, n})
+		}
+		if ch.IsChanged() {
+			changed = append(changed, ch)
+		}
+	}
+	if err := moveCounters(ctx, tx, moves); err != nil {
+		return err
+	}
+	if err := writeChannels(ctx, tx, changed); err != nil {
+		return err
+	}
+	for _, ch := range channels {
+		delete(tx.unsettled, channelKey{campaignOf(ch), channelOf(ch)})
+		if ch.IsChanged() && !ch.IsOpen() {
+			tx.closed[campaignOf(ch)] = true
+		}
+	}
+	return nil
+}
+
+// checkChannel refuses a channel whose use case forgot a step.
+func (tx *transaction) checkChannel(ch domain.CampaignChannel) error {
 	s := ch.State()
-	key := channelKey{s.CampaignID, s.Channel}
-	if saved := tx.unsettled[key]; saved != ch.Settled() {
+	if saved := tx.unsettled[channelKey{s.CampaignID, s.Channel}]; saved != ch.Settled() {
 		return fmt.Errorf("campaign %s: %s counted %d people, %d were saved", s.CampaignID, s.Channel, ch.Settled(), saved)
 	}
 	if ch.IsOpen() && !ch.IsCounted() {
@@ -72,34 +121,13 @@ func (tx *transaction) SaveChannel(ctx context.Context, ch domain.CampaignChanne
 	if ch.IsOpen() && ch.IsDone() {
 		return fmt.Errorf("campaign %s: %s is done but still open", s.CampaignID, s.Channel)
 	}
-	for _, move := range ch.Moves() {
-		sql := `INSERT INTO campaign_stats AS s (campaign_id, channel, status, reason, count) VALUES ($1, $2, $3, $4, $5)
-			ON CONFLICT (campaign_id, channel, status, reason) DO UPDATE SET count = s.count + excluded.count`
-		if move.Count < 0 { // an insert would trip over the check that no counter is negative
-			sql = `UPDATE campaign_stats SET count = count + $5
-				WHERE campaign_id = $1 AND channel = $2 AND status = $3 AND reason = $4`
-		}
-		if _, err := tx.Exec(ctx, sql, s.CampaignID, s.Channel, move.Status, move.Reason, move.Count); err != nil {
-			return fmt.Errorf("moving counters: %w", err)
-		}
-	}
-	delete(tx.unsettled, key)
-	if !ch.IsChanged() {
-		return nil
-	}
-	if err := writeChannel(ctx, tx, ch); err != nil {
-		return err
-	}
-	if !ch.IsOpen() {
-		tx.closed[s.CampaignID] = true
-	}
 	return nil
 }
 
 // CampaignChannels implements delivery.Tx.
-func (tx *transaction) CampaignChannels(ctx context.Context, id domain.CampaignID) ([]domain.CampaignChannel, error) {
+func (tx *transaction) CampaignChannels(ctx context.Context, ids ...domain.CampaignID) ([]domain.CampaignChannel, error) {
 	rows, err := tx.Query(ctx, `SELECT campaign_id, channel, status, target_count, cancel_reason, finished_at
-		FROM campaign_channels WHERE campaign_id = $1`, id)
+		FROM campaign_channels WHERE campaign_id = ANY($1)`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("reading channels: %w", err)
 	}
@@ -162,24 +190,51 @@ func lockChannel(
 	return domain.RestoreCampaignChannel(s)
 }
 
-func readCounters(ctx context.Context, tx *transaction, s domain.CampaignChannelState) ([]domain.StatusCount, error) {
-	rows, err := tx.Query(ctx, "SELECT status, reason, count FROM campaign_stats WHERE campaign_id = $1 AND channel = $2",
-		s.CampaignID, s.Channel)
-	if err != nil {
-		return nil, fmt.Errorf("reading counters: %w", err)
-	}
-	counts, err := pgx.CollectRows(rows, pgx.RowToStructByPos[domain.StatusCount])
-	if err != nil {
-		return nil, fmt.Errorf("reading counters: %w", err)
-	}
-	return counts, nil
+// move is the change of one counter.
+type move struct {
+	campaign domain.CampaignID
+	channel  domain.Channel
+	by       domain.StatusCount
 }
 
-func writeChannel(ctx context.Context, tx *transaction, ch domain.CampaignChannel) error {
-	s := ch.State()
-	if _, err := tx.Exec(ctx, `UPDATE campaign_channels SET status = $3, target_count = $4, cancel_reason = $5, finished_at = $6
-		WHERE campaign_id = $1 AND channel = $2`, s.CampaignID, s.Channel, s.Status, s.Target, s.CancelReason, s.FinishedAt); err != nil {
-		return fmt.Errorf("writing channel: %w", err)
+// moveCounters runs under the lock of the channels, so a missing counter cannot appear in between. A
+// counter that would become negative fails the check of the table.
+func moveCounters(ctx context.Context, tx *transaction, moves []move) error {
+	if len(moves) == 0 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `WITH moves AS (SELECT * FROM unnest($1::uuid[], $2::text[], $3::text[], $4::text[], $5::bigint[])
+				AS m(campaign_id, channel, status, reason, count)),
+			moved AS (UPDATE campaign_stats s SET count = s.count + m.count FROM moves m
+				WHERE (s.campaign_id, s.channel, s.status, s.reason) = (m.campaign_id, m.channel, m.status, m.reason)
+				RETURNING s.campaign_id, s.channel, s.status, s.reason)
+		INSERT INTO campaign_stats (campaign_id, channel, status, reason, count)
+		SELECT * FROM moves WHERE (campaign_id, channel, status, reason) NOT IN (SELECT * FROM moved)`,
+		column(moves, func(m move) domain.CampaignID { return m.campaign }),
+		column(moves, func(m move) domain.Channel { return m.channel }),
+		column(moves, func(m move) domain.DeliveryStatus { return m.by.Status }),
+		column(moves, func(m move) string { return m.by.Reason }),
+		column(moves, func(m move) int64 { return m.by.Count })); err != nil {
+		return fmt.Errorf("moving counters: %w", err)
+	}
+	return nil
+}
+
+func writeChannels(ctx context.Context, tx *transaction, channels []domain.CampaignChannel) error {
+	if len(channels) == 0 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `UPDATE campaign_channels c SET status = n.status, target_count = n.target,
+			cancel_reason = n.cancel_reason, finished_at = n.finished_at
+		FROM unnest($1::uuid[], $2::text[], $3::text[], $4::bigint[], $5::text[], $6::timestamptz[])
+			AS n(campaign_id, channel, status, target, cancel_reason, finished_at)
+		WHERE c.campaign_id = n.campaign_id AND c.channel = n.channel`,
+		column(channels, campaignOf), column(channels, channelOf),
+		column(channels, func(ch domain.CampaignChannel) domain.ChannelStatus { return ch.State().Status }),
+		column(channels, func(ch domain.CampaignChannel) int64 { return ch.State().Target }),
+		column(channels, func(ch domain.CampaignChannel) *domain.CancelReason { return ch.State().CancelReason }),
+		column(channels, func(ch domain.CampaignChannel) *time.Time { return ch.State().FinishedAt })); err != nil {
+		return fmt.Errorf("writing channels: %w", err)
 	}
 	return nil
 }
