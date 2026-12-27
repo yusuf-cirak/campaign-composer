@@ -9,6 +9,8 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D21, D22, D44, D45.
 - 503'te kişinin deneme hakkını düşürmek (önceki tasarım): uzun kesintide numarası sağlam kişiler `failed` olurdu.
 - Kişi hatasını 30 saniye içinde 5 kez denemek (önceki tasarım): kapalı telefon bu sürede açılmaz, denemeler boşa gider.
 - Tümü 400 alan batch'i ikiye bölerek hatalıyı aramak (önceki tasarım): yaklaşık 14 istek ve kanalda yaklaşık 15 saniye demektir. Twilio hatada kişinin sırasını döndüğü için gerekmez.
+- Telefonu kapalı kişiyi hiç tekrar denememek: kampanya saniyeler içinde biter, ama ikinci denemede ulaşılacak kişiler mesajı hiç almaz.
+- Kampanyayı veritabanında tekrarlar bitmeden `completed` yapmak: gönderim turu ve iptal yalnızca `sending` kanala bakar, tekrarlar hiç gitmezdi. Bunun yerine ekran ana gönderimin bittiğini yazar.
 - Geciken email'i bizim tekrar etmemiz: Twilio zaten dener, aynı email iki kez gidebilir.
 - Mesaja süre sınırı koymamak (önceki tasarım): kesinti hakkı yakmadığı için sınır olmazsa mesaj günler sonra gidebilir.
 

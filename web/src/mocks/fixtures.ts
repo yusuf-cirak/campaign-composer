@@ -154,6 +154,7 @@ export function campaignList(length: number): CampaignList {
         { channel: 'sms', target: prepared ? 3_000 : null },
         { channel: 'email', target: prepared ? 5_000 : null },
       ],
+      first_attempts_done: status === 'sending' && i % 2 === 1,
     }
   })
 }

@@ -117,7 +117,7 @@ func TestContract_ResponseExamples(t *testing.T) {
 	responses["campaigns"] = summaries([]campaign.Summary{
 		{
 			ID: testID(1), Prompt: "Sepet indirimi", Status: domain.CampaignSending, CreatedAt: testTime,
-			Channels: []campaign.ChannelTarget{{Channel: domain.SMS, Target: &target}},
+			Channels: []campaign.ChannelTarget{{Channel: domain.SMS, Target: &target}}, FirstAttemptsDone: true,
 		},
 		{
 			ID: testID(2), Prompt: "Yaz indirimi", Status: domain.CampaignReady, CreatedAt: testTime,

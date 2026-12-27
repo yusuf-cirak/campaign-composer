@@ -86,7 +86,9 @@ func channelProgress(ctx context.Context, tx pgx.Tx, id domain.CampaignID) ([]ca
 func (db *DB) Summaries(ctx context.Context, owner domain.OwnerID, limit int) ([]campaign.Summary, error) {
 	rows, err := db.pool.Query(ctx, `SELECT c.id, c.prompt, c.status, c.created_at, c.channels,
 		(SELECT target_count FROM campaign_channels WHERE campaign_id = c.id AND channel = 'sms'),
-		(SELECT target_count FROM campaign_channels WHERE campaign_id = c.id AND channel = 'email')
+		(SELECT target_count FROM campaign_channels WHERE campaign_id = c.id AND channel = 'email'),
+		c.status = 'sending' AND NOT EXISTS (SELECT 1 FROM campaign_stats s
+			WHERE s.campaign_id = c.id AND s.status = 'pending' AND s.reason <> 'retry' AND s.count > 0)
 		FROM campaigns c WHERE c.owner_id = $1 ORDER BY c.created_at DESC, c.id DESC LIMIT $2`, owner, limit)
 	if err != nil {
 		return nil, fmt.Errorf("listing campaigns: %w", err)
@@ -95,7 +97,7 @@ func (db *DB) Summaries(ctx context.Context, owner domain.OwnerID, limit int) ([
 		var s campaign.Summary
 		var channels []domain.Channel
 		var sms, email *int64
-		if err := row.Scan(&s.ID, &s.Prompt, &s.Status, &s.CreatedAt, &channels, &sms, &email); err != nil {
+		if err := row.Scan(&s.ID, &s.Prompt, &s.Status, &s.CreatedAt, &channels, &sms, &email, &s.FirstAttemptsDone); err != nil {
 			return s, err
 		}
 		for _, channel := range channels {

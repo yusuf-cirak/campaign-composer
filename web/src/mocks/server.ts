@@ -1,6 +1,7 @@
 import { http, HttpResponse } from 'msw'
 import { sse } from 'msw/sse'
 import * as z from 'zod'
+import { firstAttemptsDone } from '@/lib/delivery'
 import { campaignList, meta } from './fixtures'
 import { Change, isExample, respond } from './respond'
 import { prepare, type Scenario } from './scenarios'
@@ -224,7 +225,14 @@ export function playScenario(
           .filter((c) => c.enabled)
           .map(({ channel, delivery }) => ({ channel, target: delivery?.target ?? null }))
         const { id, prompt, at } = created
-        list.push({ id, prompt, status: current.status, created_at: at, channels })
+        list.push({
+          id,
+          prompt,
+          status: current.status,
+          created_at: at,
+          channels,
+          first_attempts_done: current.status === 'sending' && firstAttemptsDone(current),
+        })
         list.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
       }
       return HttpResponse.json(list.slice(0, LIST_LENGTH))

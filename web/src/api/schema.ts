@@ -106,6 +106,7 @@ export const CampaignList = z.array(
     status: CampaignStatus,
     created_at: instant,
     channels: z.array(z.object({ channel: Channel, target: count.nullable() })),
+    first_attempts_done: z.boolean(),
   }),
 )
 

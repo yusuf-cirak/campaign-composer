@@ -58,6 +58,7 @@ test('history is shown newest first and says when it is empty', async () => {
   expect(rows).toHaveLength(50)
   expect(rows[0]).toHaveTextContent(/^Gönderiliyor/)
   expect(rows[1]).toHaveTextContent(/^Taslak/)
+  expect(rows[5]).toHaveTextContent(/^Ana gönderim bitti/)
   expect(within(rows[0]!).getByRole('link')).not.toBeEmptyDOMElement()
   expect(rows[0]).toHaveTextContent(/SMS [\d.]+, Email [\d.]+/)
   expect(within(rows[0]!).getByRole('time')).toHaveTextContent(/\d{1,2}:\d{2}/)

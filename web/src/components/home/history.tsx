@@ -22,12 +22,14 @@ export function History({ campaigns }: { campaigns: CampaignList }) {
         </p>
       ) : (
         <ul className="mt-2">
-          {campaigns.map(({ id, prompt, status, created_at, channels }) => (
+          {campaigns.map(({ id, prompt, status, created_at, channels, first_attempts_done }) => (
             <li
               key={id}
               className="relative grid grid-cols-[1fr_auto] items-baseline gap-x-5 gap-y-1 border-t py-3 hover:bg-card md:grid-cols-[8.5rem_minmax(0,1fr)_12.5rem_8.5rem]"
             >
-              <b className="font-semibold">{campaignStatusNames[status]}</b>
+              <b className="font-semibold">
+                {first_attempts_done ? 'Ana gönderim bitti' : campaignStatusNames[status]}
+              </b>
               <Link
                 to="/campaigns/$id"
                 params={{ id }}

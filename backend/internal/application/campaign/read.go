@@ -34,6 +34,8 @@ type Summary struct {
 	Status    domain.CampaignStatus
 	CreatedAt time.Time
 	Channels  []ChannelTarget
+	// FirstAttemptsDone: sending, but only results and retries are left.
+	FirstAttemptsDone bool
 }
 
 // ChannelTarget has no target until the recipients are written.

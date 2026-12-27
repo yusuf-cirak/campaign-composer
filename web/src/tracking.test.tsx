@@ -217,11 +217,16 @@ test('a channel with only retries left says when the next one comes', async () =
   )
   showApp()
   const text = await card('SMS')
-  expect(text.getByText('Tekrar deneme bekleniyor')).toBeVisible()
+  const left = 'Ana gönderim bitti, hata alanlar tekrar denenecek'
+  expect(text.getByText(left)).toBeVisible()
+  expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(left)
   expect(text.getByText(/Sıradaki deneme 4 dk (29|3[01]) sn sonra/)).toBeVisible()
   push(inTime(state({ delivered: 396, awaiting: 1 }), 1_000))
   await text.findByText('Sonuç bekleniyor', { selector: 'p' })
   expect(text.queryByText(/Sıradaki deneme/)).toBeNull()
+  expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
+    'Ana gönderim bitti, sonuç bekleniyor',
+  )
 })
 
 test('a lost answer is reported and not repeated', async () => {

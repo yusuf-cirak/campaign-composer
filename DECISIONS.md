@@ -346,6 +346,8 @@ Nedeni tanınmayan toplu hatada iptal etmez; kanal durur ve dakikada bir denenir
 
 **Tamamlanma:** Gönderilecek ve tekrar denenebilecek kimse kalmayınca kanal `completed` olur. SMS sonuçları beklenir, çünkü tekrar gerektirebilir. Email sonuçları beklenmez, çünkü email'i biz tekrar etmeyiz. İptal edilen kanalda tekrar açılmadığı için hiçbir kanalın sonucu beklenmez. İki kanal da kapanınca kampanya `completed` olur. Sonradan gelen sonuçlar sayıları günceller.
 
+**Tekrar beklerken:** Herkes bir kez denendiyse ekran "Gönderiliyor" yerine "Ana gönderim bitti, hata alanlar tekrar denenecek" yazar. Tekrarlar arka planda sürer, başka kişiyi veya kampanyayı bekletmez ve iptal edilebilir. Telefonu kapalı tek kişi kampanyayı 21 dakika takılmış göstermemelidir. Elenen seçenekler: [ADR 0010](docs/adr/0010-retry-ve-belirsiz-sonuc.md).
+
 **Neden:** Reddedilen metni binlerce kişiye daha denemek boşunadır. Tek ve kesin bir karar, yarım kalmış gönderim, karar süresi ve unutulan kampanya sorunlarını hiç doğurmaz. İptal geri alınamadığı için, metni daha önce birine ulaşmış kampanyayı sistem metin reddi yüzünden iptal etmez; son turda tek kalan kişinin reddi bütün kanalı kapatmamalıdır.
 
 **Bilinen sınır:** Ret sonradan geldiği için iptalden önce birkaç tur daha gidebilir. Provider'a verilmiş mesaj geri alınamaz. Teslimler başladıktan sonra gelen metin retlerinde kararı pazarlamacı verir.

@@ -358,6 +358,7 @@ D21'deki tabloya ek olarak:
 - SMS ve email ayrı izlenir. Her kanal için ekran: hedef, teslim edilen, sonuç bekleyen, tekrar denenecek, bekleyen, atlanan, başarısız ve doğrulanamayan sayıları; nedenler; kanalın bekleme nedeni ve bitiş anı.
 - Sonuç bekleyen sayısı `provider_sent`, `sending` ve `unknown` satırların toplamıdır. Tekrar denenecek sayısı `reason = 'retry'` olan `pending` satırlar, bekleyen sayısı diğer `pending` satırlardır. İptal penceresindeki kalan kişi sayısı bu iki `pending` sayısının toplamıdır.
 - Hazırlama bitince durum sayılarının toplamı her an hedefe eşittir. `queued` sırasında sayılar yerine "Alıcılar hazırlanıyor" yazar.
+- İlk kez denenecek kimse kalmayınca (`pending` 0) "Gönderiliyor" yazmaz. Tekrar bekleyen varsa başlıkta ve kanalda "Ana gönderim bitti, hata alanlar tekrar denenecek", yoksa sonuç beklendiği yazar. Geçmiş listesi "Ana gönderim bitti" gösterir. Kanal veritabanında `sending` kalır.
 - `sending` kanalda **İptal et** düğmesi görünür. İptal edilen kanalda neden yazar; yoldaki mesajların sonucu gelmeye devam eder.
 - Tamamlanmış kampanyada sonuç bekleyen varsa ayrıca yazılır ve sayılar güncellenmeye devam eder.
 
@@ -445,7 +446,7 @@ D21'deki tabloya ek olarak:
 
 ### `GET /api/campaigns` ve `GET /api/meta`
 
-- Liste öğesi: `id`, `prompt`, `status`, `created_at`, `channels` (`channel` ve `target`; taslakta `target` `null`'dır).
+- Liste öğesi: `id`, `prompt`, `status`, `created_at`, `channels` (`channel` ve `target`; taslakta `target` `null`'dır), `first_attempts_done` (kampanya `sending` iken yalnızca sonuç veya tekrar bekleniyorsa `true`).
 - Meta: `mode` (`test` veya `live`), `example_prompts` (`title`, `text`), `example_instructions` (`audience`, `sms`, `email`; her biri metin listesi).
 
 ### Hata yanıtları

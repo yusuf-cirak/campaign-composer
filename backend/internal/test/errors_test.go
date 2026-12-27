@@ -2,6 +2,7 @@ package test
 
 import (
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -459,7 +460,8 @@ func TestErrors_ScreenShowsWhenTheNextRetryComes(t *testing.T) {
 	s.work()
 	v.mustLaunch(draft)
 	testkit.Eventually(t, testWait, "only retries to be left", func() bool {
-		return s.count("channel = 'sms' AND status IN ('sending', 'provider_sent')") == 0 &&
+		return s.count("status = 'sending' OR status = 'pending' AND next_attempt_at IS NULL") == 0 &&
+			s.count("channel = 'sms' AND status = 'provider_sent'") == 0 &&
 			s.count("channel = 'sms' AND status = 'pending' AND reason = 'retry'") > 0
 	})
 	first := testkit.Query[time.Time](t, s.db, "SELECT min(next_attempt_at) FROM deliveries WHERE channel = 'sms'")
@@ -470,6 +472,18 @@ func TestErrors_ScreenShowsWhenTheNextRetryComes(t *testing.T) {
 	if at := got.delivery(domain.Email).NextRetryAt; at != nil {
 		t.Errorf("nobody waits by email, the screen says %v", at)
 	}
+	isListedAsDone := func() bool {
+		return strings.Contains(v.get("/campaigns", http.StatusOK), `"first_attempts_done":true`)
+	}
+	if !isListedAsDone() {
+		t.Error("the history does not say that the main sending is over")
+	}
+	const waiting = "UPDATE campaign_stats SET count = count + $1 WHERE channel = 'sms' AND status = 'pending' AND reason = ''"
+	testkit.Exec(t, s.db, waiting, 1)
+	if isListedAsDone() {
+		t.Error("the main sending is over while somebody waits for a first message")
+	}
+	testkit.Exec(t, s.db, waiting, -1)
 }
 
 func TestErrors_ScreenShowsWhyAChannelWaits(t *testing.T) {

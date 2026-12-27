@@ -193,11 +193,12 @@ func (s *server) content(state domain.CampaignState, channel domain.Channel) any
 }
 
 type summaryResponse struct {
-	ID        domain.CampaignID       `json:"id"`
-	Prompt    string                  `json:"prompt"`
-	Status    domain.CampaignStatus   `json:"status"`
-	CreatedAt time.Time               `json:"created_at"`
-	Channels  []channelTargetResponse `json:"channels"`
+	ID                domain.CampaignID       `json:"id"`
+	Prompt            string                  `json:"prompt"`
+	Status            domain.CampaignStatus   `json:"status"`
+	CreatedAt         time.Time               `json:"created_at"`
+	Channels          []channelTargetResponse `json:"channels"`
+	FirstAttemptsDone bool                    `json:"first_attempts_done"`
 }
 
 type channelTargetResponse struct {
@@ -210,6 +211,7 @@ func summaries(list []campaign.Summary) []summaryResponse {
 	for _, item := range list {
 		summary := summaryResponse{
 			ID: item.ID, Prompt: item.Prompt, Status: item.Status, CreatedAt: item.CreatedAt,
+			FirstAttemptsDone: item.FirstAttemptsDone,
 		}
 		for _, target := range item.Channels {
 			summary.Channels = append(summary.Channels, channelTargetResponse(target))

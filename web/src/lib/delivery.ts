@@ -80,10 +80,11 @@ export const enabledChannels = ({ channels }: Campaign) => channels.filter((c) =
 export const isCancelled = ({ delivery }: Channel) =>
   delivery?.status === 'cancelling' || delivery?.status === 'cancelled'
 
-/** Everybody got a first message; the rest is a wait of minutes, not a stuck channel. */
-function isOnlyRetrying({ counts }: Delivery): boolean {
-  return counts.retry > 0 && counts.pending + counts.awaiting === 0
-}
+const RETRIES_LEFT = 'Ana gönderim bitti, hata alanlar tekrar denenecek'
+
+/** Everybody was tried once. Only results and retries are left, which can take minutes. */
+export const firstAttemptsDone = (campaign: Campaign) =>
+  enabledChannels(campaign).every(({ delivery }) => delivery?.counts.pending === 0)
 
 export function channelStatus({ delivery }: Channel): string {
   if (!delivery) return 'Hazırlanıyor'
@@ -96,15 +97,18 @@ export function channelStatus({ delivery }: Channel): string {
       return delivery.counts.awaiting > 0 ? 'Sonuç bekleniyor' : 'Tamamlandı'
     case 'sending':
       if (delivery.wait) return delivery.wait.reason === 'auth' ? 'Gönderilemiyor' : 'Bekliyor'
-      if (isOnlyRetrying(delivery)) return 'Tekrar deneme bekleniyor'
-      return remaining(delivery) > 0 ? 'Gönderiliyor' : 'Sonuç bekleniyor'
+      if (delivery.counts.pending > 0) return 'Gönderiliyor'
+      return delivery.counts.retry > 0 ? RETRIES_LEFT : 'Sonuç bekleniyor'
   }
 }
 
 export function trackingTitle(campaign: Campaign): string {
   if (campaign.status === 'queued') return 'Alıcılar hazırlanıyor'
   if (campaign.status === 'completed') return 'Kampanya tamamlandı'
-  return 'Gönderiliyor'
+  if (!firstAttemptsDone(campaign)) return 'Gönderiliyor'
+  return enabledChannels(campaign).some(({ delivery }) => delivery && delivery.counts.retry > 0)
+    ? RETRIES_LEFT
+    : 'Ana gönderim bitti, sonuç bekleniyor'
 }
 
 /** The only moments read aloud (D52). */
