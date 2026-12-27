@@ -45,12 +45,12 @@ type audienceResponse struct {
 }
 
 type channelResponse struct {
-	Channel    domain.Channel        `json:"channel"`
-	Enabled    bool                  `json:"enabled"`
-	Recipients int64                 `json:"recipients"`
-	Blocked    []domain.BlockedCount `json:"blocked"`
-	Content    any                   `json:"content"` // smsResponse, emailResponse or null
-	Delivery   *deliveryResponse     `json:"delivery"`
+	Channel    domain.Channel    `json:"channel"`
+	Enabled    bool              `json:"enabled"`
+	Recipients int64             `json:"recipients"`
+	Blocked    []blockedResponse `json:"blocked"`
+	Content    any               `json:"content"` // smsResponse, emailResponse or null
+	Delivery   *deliveryResponse `json:"delivery"`
 }
 
 type deliveryResponse struct {
@@ -58,7 +58,7 @@ type deliveryResponse struct {
 	Target       int64                `json:"target"`
 	Counts       countsResponse       `json:"counts"`
 	Reasons      []reasonResponse     `json:"reasons"`
-	Wait         *domain.Pause        `json:"wait"`
+	Wait         *waitResponse        `json:"wait"`
 	NextRetryAt  *time.Time           `json:"next_retry_at"`
 	CancelReason *domain.CancelReason `json:"cancel_reason"`
 }
@@ -80,17 +80,36 @@ type reasonResponse struct {
 	Count  int64                 `json:"count"`
 }
 
+type blockedResponse struct {
+	Reason domain.BlockReason `json:"reason"`
+	Count  int64              `json:"count"`
+}
+
+type waitResponse struct {
+	Reason domain.PauseReason `json:"reason"`
+	Until  time.Time          `json:"until"`
+}
+
+type issueResponse struct {
+	Field    string          `json:"field"`
+	Code     string          `json:"code"`
+	Severity domain.Severity `json:"severity"`
+}
+
 type smsResponse struct {
-	domain.SMSContent
-	OptOut string         `json:"opt_out_text"`
-	Issues []domain.Issue `json:"issues"`
+	Text   string          `json:"text"`
+	OptOut string          `json:"opt_out_text"`
+	Issues []issueResponse `json:"issues"`
 }
 
 type emailResponse struct {
-	domain.EmailContent
-	ButtonURL string         `json:"button_url"`
-	OptOut    string         `json:"opt_out_text"`
-	Issues    []domain.Issue `json:"issues"`
+	Subject    string          `json:"subject"`
+	Heading    string          `json:"heading"`
+	Paragraphs []string        `json:"paragraphs"`
+	ButtonText string          `json:"button_text"`
+	ButtonURL  string          `json:"button_url"`
+	OptOut     string          `json:"opt_out_text"`
+	Issues     []issueResponse `json:"issues"`
 }
 
 // view is the state the screen shows. The live stream sends exactly the same.
@@ -127,7 +146,7 @@ func (s *server) view(snapshot campaign.Snapshot) campaignResponse {
 		count := state.Counts.Channels[channel]
 		response.Channels = append(response.Channels, channelResponse{
 			Channel: channel, Enabled: slices.Contains(state.Channels, channel),
-			Recipients: count.Recipients, Blocked: count.Blocked, Content: s.content(state, channel),
+			Recipients: count.Recipients, Blocked: blocked(count.Blocked), Content: s.content(state, channel),
 			Delivery: progress(snapshot.Channels, channel),
 		})
 	}
@@ -168,7 +187,7 @@ func progress(list []campaign.ChannelProgress, channel domain.Channel) *delivery
 		}
 	}
 	if state.Status == domain.ChannelSending && counts.Pending+counts.Retry > 0 {
-		response.Wait = list[i].Pause
+		response.Wait = (*waitResponse)(list[i].Pause)
 	}
 	if state.Status == domain.ChannelSending && counts.Retry > 0 {
 		response.NextRetryAt = list[i].NextRetry
@@ -180,16 +199,33 @@ func (s *server) content(state domain.CampaignState, channel domain.Channel) any
 	switch {
 	case channel == domain.SMS && state.SMS != nil:
 		return smsResponse{
-			SMSContent: *state.SMS, OptOut: domain.SMSOptOut, Issues: state.SMS.Check(state.Brief, s.Policy),
+			Text: state.SMS.Text, OptOut: domain.SMSOptOut, Issues: issues(state.SMS.Check(state.Brief, s.Policy)),
 		}
 	case channel == domain.Email && state.Email != nil:
+		e := *state.Email
 		return emailResponse{
-			EmailContent: *state.Email, ButtonURL: s.ButtonURL, OptOut: domain.EmailOptOut,
-			Issues: state.Email.Check(state.Brief, s.Policy),
+			Subject: e.Subject, Heading: e.Heading, Paragraphs: e.Paragraphs, ButtonText: e.ButtonText,
+			ButtonURL: s.ButtonURL, OptOut: domain.EmailOptOut, Issues: issues(e.Check(state.Brief, s.Policy)),
 		}
 	default:
 		return nil
 	}
+}
+
+func blocked(list []domain.BlockedCount) []blockedResponse {
+	response := make([]blockedResponse, len(list))
+	for i, b := range list {
+		response[i] = blockedResponse(b) // stops compiling when a field is missing here
+	}
+	return response
+}
+
+func issues(list []domain.Issue) []issueResponse {
+	response := make([]issueResponse, len(list))
+	for i, issue := range list {
+		response[i] = issueResponse(issue)
+	}
+	return response
 }
 
 type summaryResponse struct {
