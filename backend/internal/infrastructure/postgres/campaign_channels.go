@@ -20,11 +20,20 @@ func (tx *transaction) LockChannel(
 }
 
 // LockChannels implements delivery.Tx.
-func (tx *transaction) LockChannels(ctx context.Context, batch domain.BatchID) ([]domain.CampaignChannel, error) {
+// They come in the order of their key, which is also the order in which all others lock them.
+func (tx *transaction) LockChannels(
+	ctx context.Context, batch domain.BatchID, people []domain.DeliveryID,
+) ([]domain.CampaignChannel, error) {
 	if err := tx.enter(atChannels); err != nil {
 		return nil, err
 	}
-	return lockChannels(ctx, tx, nil, batch)
+	rows, err := tx.Query(ctx, `SELECT campaign_id, channel, status, target_count, cancel_reason, finished_at FROM campaign_channels
+		WHERE (campaign_id, channel) IN (SELECT campaign_id, channel FROM deliveries WHERE id = ANY($1) OR batch_id = $2)
+		ORDER BY campaign_id, channel FOR NO KEY UPDATE`, people, batch)
+	if err != nil {
+		return nil, fmt.Errorf("locking channels: %w", err)
+	}
+	return pgx.CollectRows(rows, scanChannel)
 }
 
 // NoteTurn implements delivery.Tx.
@@ -109,19 +118,6 @@ func (tx *transaction) SendingCampaigns(ctx context.Context, channel domain.Chan
 		return nil, fmt.Errorf("looking for sending campaigns: %w", err)
 	}
 	return ids, nil
-}
-
-// lockChannels locks the channels of these deliveries, or of a batch, in the order of their key.
-func lockChannels(
-	ctx context.Context, tx *transaction, ids []domain.DeliveryID, batch domain.BatchID,
-) ([]domain.CampaignChannel, error) {
-	rows, err := tx.Query(ctx, `SELECT campaign_id, channel, status, target_count, cancel_reason, finished_at FROM campaign_channels
-		WHERE (campaign_id, channel) IN (SELECT campaign_id, channel FROM deliveries WHERE id = ANY($1) OR batch_id = $2)
-		ORDER BY campaign_id, channel FOR NO KEY UPDATE`, ids, batch)
-	if err != nil {
-		return nil, fmt.Errorf("locking channels: %w", err)
-	}
-	return pgx.CollectRows(rows, scanChannel)
 }
 
 func scanChannel(row pgx.CollectableRow) (domain.CampaignChannel, error) {

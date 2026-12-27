@@ -66,7 +66,7 @@ func run() error {
 		off = append(off, river.ToggleArgs{}.Kind())
 	}
 	messages := provider.NewClient(cfg.ProviderURL, cfg.ProviderKey.Reveal())
-	results := delivery.NewResults(shared.DB, messages, cfg.RetryWaits, shared.Log)
+	results := delivery.NewResults(shared.DB, messages, provider.Codes{}, cfg.RetryWaits, shared.Log)
 	sender := delivery.NewSender(shared.DB, messages, valkey.NewReceipts(shared.Valkey), results, cfg.ButtonURL, shared.Log)
 	defer sender.Wait()
 	client, err := river.NewClient(shared.Pool, shared.Log, river.ClientOptions{

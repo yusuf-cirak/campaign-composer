@@ -85,7 +85,7 @@ func (s *Sender) settleInterrupted(ctx context.Context, batch domain.BatchID) er
 func closeInterrupted(
 	ctx context.Context, tx Tx, batch domain.BatchID, o domain.Outcome, now time.Time,
 ) ([]settled, error) {
-	channels, err := tx.LockChannels(ctx, batch)
+	channels, err := tx.LockChannels(ctx, batch, nil)
 	if err != nil {
 		return nil, err
 	}

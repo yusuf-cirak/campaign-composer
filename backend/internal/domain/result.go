@@ -24,17 +24,12 @@ type Result struct {
 	Code     string // the provider's error code, empty without an error
 }
 
-const codeStop = "21610"
+// Report is a result whose error code got its meaning.
+type Report struct {
+	Result
 
-// failReasons gives the provider's codes a meaning. Everything else is unrecognized.
-var failReasons = map[Channel]map[string]FailReason{
-	SMS: {
-		"30003": Unreachable, "30005": UnknownNumber, "30006": Landline, "30007": ContentRejected,
-		"21211": InvalidFormat, "21614": InvalidFormat,
-	},
-	Email: {
-		"5.1.1": MailboxNotFound, "5.1.3": InvalidFormat, "5.2.2": MailboxFull, "5.7.1": ContentRejected,
-	},
+	Reason FailReason // counts for a failure only
+	IsStop bool       // the person wants no more messages
 }
 
 // ResultEffects is everything a set of results changes in one campaign channel.
@@ -51,13 +46,13 @@ type ResultEffects struct {
 
 // ApplyResults decides what results mean for the rows they belong to. Results come late, twice and in
 // any order, so each one is judged against the state it finds.
-func ApplyResults(ch CampaignChannel, rows []Delivery, results []Result, waits []time.Duration, now time.Time) ResultEffects {
+func ApplyResults(ch CampaignChannel, rows []Delivery, reports []Report, waits []time.Duration, now time.Time) ResultEffects {
 	e := ResultEffects{Rows: slices.Clone(rows)}
 	position := make(map[DeliveryID]int, len(rows))
 	for i, d := range rows {
 		position[d.ID] = i
 	}
-	for _, r := range results {
+	for _, r := range reports {
 		if i, ok := position[r.Delivery]; ok {
 			e.apply(ch, &e.Rows[i], r, waits, now)
 		}
@@ -65,9 +60,9 @@ func ApplyResults(ch CampaignChannel, rows []Delivery, results []Result, waits [
 	return e
 }
 
-func (e *ResultEffects) apply(ch CampaignChannel, d *Delivery, r Result, waits []time.Duration, now time.Time) {
+func (e *ResultEffects) apply(ch CampaignChannel, d *Delivery, r Report, waits []time.Duration, now time.Time) {
 	// Whoever does not want messages is heard whatever became of the message.
-	isStop := r.Code == codeStop && ch.state.Channel == SMS && (r.Status == ResultUndelivered || r.Status == ResultFailed)
+	isStop := r.IsStop && (r.Status == ResultUndelivered || r.Status == ResultFailed)
 	if isStop || r.Status == ResultSpamReport {
 		e.OptOuts = append(e.OptOuts, Consent{CustomerID: d.CustomerID, Channel: ch.state.Channel})
 	}
@@ -98,10 +93,9 @@ func (e *ResultEffects) apply(ch CampaignChannel, d *Delivery, r Result, waits [
 		*d = d.confirmed(now).Skipped(ConsentRevoked)
 		return
 	}
-	reason, isKnown := failReasons[ch.state.Channel][r.Code]
-	if !isKnown {
-		reason = UnrecognizedError
-		e.Unknown = append(e.Unknown, r)
+	reason := r.Reason
+	if reason == UnrecognizedError {
+		e.Unknown = append(e.Unknown, r.Result)
 	}
 	if reason.IsAddressFault() {
 		e.Faults = append(e.Faults, AddressBlock{
@@ -124,10 +118,13 @@ func (e *ResultEffects) apply(ch CampaignChannel, d *Delivery, r Result, waits [
 }
 
 // JudgeBatch reacts to a batch in which everybody failed for the same reason. After the first delivery
-// the text is known to be fine, and only the user may stop the channel.
-func JudgeBatch(counts []StatusCount, reason FailReason) (cancel *CancelReason, pause *Interruption) {
-	isWaiting := false
-	for _, c := range counts {
+// the text is known to be fine, and only the user may stop the channel. It needs the channel's counters.
+func (c CampaignChannel) JudgeBatch(batch []StatusCount) (cancel *CancelReason, pause *Interruption) {
+	if !c.IsCounted() || len(batch) != 1 || batch[0].Status != Failed {
+		return nil, nil
+	}
+	reason, isWaiting := FailReason(batch[0].Reason), false
+	for _, c := range c.current() {
 		if c.Status == Delivered && c.Count > 0 {
 			return nil, nil
 		}
@@ -151,8 +148,18 @@ const (
 	askAgain     = 50 * time.Second // due again in the next minute's run
 )
 
-// Asked is a message of a batch after the provider was asked about it and its answer was applied.
-func (d Delivery) Asked(ch CampaignChannel, isAnswered bool, now time.Time) Delivery {
+// Ask moves on the messages of a batch the provider was asked about, once its answer is applied.
+func (e *ResultEffects) Ask(ch CampaignChannel, batch BatchID, isAnswered bool, now time.Time) {
+	for i, d := range e.Rows {
+		if d.BatchID == nil || *d.BatchID != batch {
+			continue
+		}
+		e.Rows[i] = d.asked(ch, isAnswered, now)
+		e.NeedsRetry = e.NeedsRetry || d.Status == Unknown && e.Rows[i].Status == Pending
+	}
+}
+
+func (d Delivery) asked(ch CampaignChannel, isAnswered bool, now time.Time) Delivery {
 	switch d.Status {
 	case ProviderSent:
 		return d.checked(ch.state.Channel, isAnswered, now)

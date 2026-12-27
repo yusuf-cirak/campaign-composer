@@ -123,14 +123,17 @@ func nextWork(ctx context.Context, tx *transaction, channel domain.Channel) (at 
 // WakeChannel implements delivery.SendStore.
 func (db *DB) WakeChannel(ctx context.Context, channel domain.Channel) (isWoken bool, err error) {
 	err = db.inTx(ctx, func(tx *transaction) error {
-		isWoken, err = tx.wakeChain(ctx, channel)
+		isWoken, err = tx.WakeChain(ctx, channel)
 		return err
 	})
 	return isWoken, err
 }
 
-// wakeChain adds the job of a chain if somebody waits and none is on its way.
-func (tx *transaction) wakeChain(ctx context.Context, channel domain.Channel) (isWoken bool, err error) {
+// WakeChain implements delivery.Tx.
+func (tx *transaction) WakeChain(ctx context.Context, channel domain.Channel) (isWoken bool, err error) {
+	if err := tx.enter(atJobs); err != nil {
+		return false, err
+	}
 	at, isAny, err := nextWork(ctx, tx, channel)
 	if err != nil || !isAny {
 		return false, err

@@ -16,9 +16,12 @@ import (
 type stage int
 
 const (
-	atChannels stage = iota + 1
+	atEvents stage = iota + 1
+	atChannels
 	atDeliveries
 	atCounters
+	atAddresses
+	atConsents
 	atCampaigns
 	atSendChain
 	atJobs

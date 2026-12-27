@@ -23,15 +23,8 @@ type settled struct {
 func settle(
 	ctx context.Context, tx Tx, ch domain.CampaignChannel, before, after []domain.Delivery, now time.Time,
 ) (s settled, err error) {
-	if err := ch.Settle(before, after); err != nil {
+	if err := count(ctx, tx, &ch, before, after); err != nil {
 		return s, err
-	}
-	if ch.IsOpen() { // a closed channel does not end again
-		counts, err := tx.Counters(ctx, ch)
-		if err != nil {
-			return s, err
-		}
-		ch.ReadCounters(counts)
 	}
 	s.isClosed = ch.CloseIfDone(now)
 	s.channel = ch.State()
@@ -43,6 +36,19 @@ func settle(
 	}
 	s.isCampaignCompleted, err = completeCampaign(ctx, tx, s.channel.CampaignID, now)
 	return s, err
+}
+
+// count moves the counters by what changed, and reads the stored ones if the channel can still end.
+func count(ctx context.Context, tx Tx, ch *domain.CampaignChannel, before, after []domain.Delivery) error {
+	if err := ch.Settle(before, after); err != nil || !ch.IsOpen() {
+		return err
+	}
+	counts, err := tx.Counters(ctx, *ch)
+	if err != nil {
+		return err
+	}
+	ch.ReadCounters(counts)
+	return nil
 }
 
 // completeCampaign follows a closed channel. Locking first lets the last two channels see each other.

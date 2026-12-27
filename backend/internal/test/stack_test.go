@@ -168,7 +168,7 @@ func runWorker(ctx context.Context, w workerSetup) error {
 	if w.retryWaits != nil {
 		waits = w.retryWaits
 	}
-	results := delivery.NewResults(store, messages, waits, log)
+	results := delivery.NewResults(store, messages, provider.Codes{}, waits, log)
 	sender := delivery.NewSender(store, messages, valkey.NewReceipts(client), results, testButtonURL, log)
 	defer sender.Wait()
 	runner, err := river.NewClient(pool, log, river.ClientOptions{

@@ -71,6 +71,31 @@ func (db *DB) InterruptedBatches(ctx context.Context, channel domain.Channel) ([
 	return db.batches(ctx, "SELECT DISTINCT batch_id FROM deliveries WHERE status = 'sending' AND channel = $1", channel)
 }
 
+// DueBatches implements delivery.ResultStore.
+func (db *DB) DueBatches(ctx context.Context, channel domain.Channel, limit int) ([]domain.BatchID, error) {
+	return db.batches(ctx, `SELECT batch_id FROM deliveries
+		WHERE next_check_at <= statement_timestamp() AND status = 'provider_sent' AND channel = $1
+		GROUP BY batch_id ORDER BY min(next_check_at) LIMIT $2`, channel, limit)
+}
+
+// UnclearBatches implements delivery.ResultStore.
+func (db *DB) UnclearBatches(ctx context.Context, channel domain.Channel, limit int) ([]domain.BatchID, error) {
+	return db.batches(ctx, `SELECT batch_id FROM deliveries WHERE status = 'unknown' AND channel = $1
+		AND next_check_at <= statement_timestamp() GROUP BY batch_id ORDER BY min(next_check_at) LIMIT $2`, channel, limit)
+}
+
+func (db *DB) batches(ctx context.Context, sql string, args ...any) ([]domain.BatchID, error) {
+	rows, err := db.pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, fmt.Errorf("looking for batches: %w", err)
+	}
+	list, err := pgx.CollectRows(rows, pgx.RowTo[domain.BatchID])
+	if err != nil {
+		return nil, fmt.Errorf("looking for batches: %w", err)
+	}
+	return list, nil
+}
+
 // LockWaiting implements delivery.Tx.
 func (tx *transaction) LockWaiting(ctx context.Context, people []domain.DeliveryID) ([]domain.Delivery, error) {
 	if err := tx.enter(atDeliveries); err != nil {
@@ -87,6 +112,39 @@ func (tx *transaction) LockBatch(
 		return nil, err
 	}
 	return lockDeliveries(ctx, tx, "batch_id = $1 AND status = ANY($2)", batch, states)
+}
+
+// LockReported implements delivery.Tx.
+func (tx *transaction) LockReported(
+	ctx context.Context, ch domain.CampaignChannel, batch domain.BatchID, people []domain.DeliveryID,
+) ([]domain.Delivery, error) {
+	if err := tx.enter(atDeliveries); err != nil {
+		return nil, err
+	}
+	s := ch.State()
+	return lockDeliveries(ctx, tx, "(id = ANY($1) OR batch_id = $2) AND campaign_id = $3 AND channel = $4",
+		people, batch, s.CampaignID, s.Channel)
+}
+
+// CountBatches implements delivery.Tx.
+func (tx *transaction) CountBatches(
+	ctx context.Context, batches []domain.BatchID,
+) (map[domain.BatchID][]domain.StatusCount, error) {
+	rows, err := tx.Query(ctx, `SELECT batch_id, status, reason, count(*) FROM deliveries
+		WHERE batch_id = ANY($1) GROUP BY batch_id, status, reason`, batches)
+	if err != nil {
+		return nil, fmt.Errorf("counting batches: %w", err)
+	}
+	counts := map[domain.BatchID][]domain.StatusCount{}
+	var batch domain.BatchID
+	var c domain.StatusCount
+	if _, err := pgx.ForEachRow(rows, []any{&batch, &c.Status, &c.Reason, &c.Count}, func() error {
+		counts[batch] = append(counts[batch], c)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("counting batches: %w", err)
+	}
+	return counts, nil
 }
 
 // Recipients implements delivery.Tx. It reads consent, address and rule in one query, just before sending.

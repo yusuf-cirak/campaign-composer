@@ -62,3 +62,23 @@ func (db *DB) RevertConsents(ctx context.Context, changes []domain.ConsentChange
 	}
 	return nil
 }
+
+// WithdrawConsents implements delivery.Tx. It also renews the time of a consent that is closed already, so
+// the toggler cannot open it.
+func (tx *transaction) WithdrawConsents(ctx context.Context, consents []domain.Consent) error {
+	if err := tx.enter(atConsents); err != nil {
+		return err
+	}
+	customers, channels := make([]domain.CustomerID, len(consents)), make([]domain.Channel, len(consents))
+	for i, c := range consents {
+		customers[i], channels[i] = c.CustomerID, c.Channel
+	}
+	if _, err := tx.Exec(ctx, `WITH locked AS (SELECT customer_id, channel FROM customer_consents
+			WHERE (customer_id, channel) IN (SELECT * FROM unnest($1::bigint[], $2::text[]))
+			ORDER BY customer_id, channel FOR NO KEY UPDATE)
+		UPDATE customer_consents k SET allowed = false, updated_at = clock_timestamp()
+		FROM locked WHERE k.customer_id = locked.customer_id AND k.channel = locked.channel`, customers, channels); err != nil {
+		return fmt.Errorf("closing consents: %w", err)
+	}
+	return nil
+}

@@ -87,7 +87,7 @@ func acceptedStack(t *testing.T, sizes people) (s *stack, id string) {
 
 func (s *stack) results() *delivery.Results {
 	s.Helper()
-	return delivery.NewResults(s.store(), provider.NewClient(s.provider.URL, testProviderKey), testRetryWaits, s.log)
+	return delivery.NewResults(s.store(), provider.NewClient(s.provider.URL, testProviderKey), provider.Codes{}, testRetryWaits, s.log)
 }
 
 func (s *stack) count(condition string, args ...any) int {
@@ -360,10 +360,6 @@ func TestResults_ChannelsEndWhenNothingCanHappenAnyMore(t *testing.T) {
 	})
 }
 
-func decideNow(ch domain.CampaignChannel, rows []domain.Delivery, results []domain.Result) domain.ResultEffects {
-	return domain.ApplyResults(ch, rows, results, testRetryWaits, time.Now())
-}
-
 // Two transactions bring the last two results at the same time, a hundred times over.
 func TestResults_LastTwoResultsCloseTheCampaign(t *testing.T) {
 	t.Parallel()
@@ -373,7 +369,7 @@ func TestResults_LastTwoResultsCloseTheCampaign(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s, id := acceptedStack(t, sizes)
-			store := s.store()
+			store, results := s.store(), s.results()
 			rows := s.rows("true")
 			for round := range 100 {
 				testkit.Exec(t, s.db, "UPDATE deliveries SET status = 'provider_sent', provider_sent_at = now(), next_check_at = now()")
@@ -401,7 +397,7 @@ func TestResults_LastTwoResultsCloseTheCampaign(t *testing.T) {
 				}
 				for range rows {
 					wg.Go(func() {
-						if n, _, err := store.ProcessEvents(context.Background(), 1, decideNow); n != 1 || err != nil {
+						if n, err := results.ProcessSome(context.Background(), 1); n != 1 || err != nil {
 							t.Errorf("%d events, %v", n, err)
 						}
 					})
