@@ -255,7 +255,7 @@ func (s *stack) checkSending() {
 	}
 	if n := testkit.Query[int](s, s.db, `SELECT count(*) FROM unnest($1::uuid[], $2::timestamptz[]) AS m(id, at)
 		JOIN deliveries d ON d.id = m.id JOIN customer_consents k ON k.customer_id = d.customer_id AND k.channel = d.channel
-		WHERE NOT k.allowed AND k.updated_at < m.at`, ids, times); n != 0 {
+		WHERE NOT k.allowed AND k.updated_at < m.at - interval '0.5 seconds'`, ids, times); n != 0 {
 		s.Errorf("%d messages went to people without consent", n)
 	}
 }

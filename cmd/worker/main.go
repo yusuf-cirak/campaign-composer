@@ -61,6 +61,10 @@ func run() error {
 		return err
 	}
 	defer closeAI()
+	var off []string
+	if !cfg.ConsentToggler {
+		off = append(off, river.ToggleArgs{}.Kind())
+	}
 	client, err := river.NewClient(shared.Pool, shared.Log, river.ClientOptions{
 		Workers: worker.New(worker.Options{
 			Cleanup:   delivery.NewCleanup(shared.DB),
@@ -68,8 +72,9 @@ func run() error {
 			Preparer:  delivery.NewPreparer(shared.DB, shared.Log),
 			Sender: delivery.NewSender(shared.DB, provider.NewClient(cfg.ProviderURL, cfg.ProviderKey.Reveal()),
 				cfg.ButtonURL, shared.Log),
+			Toggler: delivery.NewToggler(shared.DB),
 		}),
-		Periodic: worker.Periodic(),
+		Periodic: worker.Periodic(off...),
 	})
 	if err != nil {
 		return err

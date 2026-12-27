@@ -95,16 +95,9 @@ type CancelArgs struct {
 func (CancelArgs) Kind() string                 { return "channel.cancel" }
 func (CancelArgs) InsertOpts() river.InsertOpts { return one(QueueDefault, manyAttempts) }
 
-// RevertConsentsArgs undoes one round of the consent toggler. UpdatedAt tells whether somebody else,
-// such as a STOP message, changed the consent since.
+// RevertConsentsArgs undoes one round of the consent toggler.
 type RevertConsentsArgs struct {
-	Changes []ConsentChange `json:"changes"`
-}
-
-type ConsentChange struct {
-	CustomerID domain.CustomerID `json:"customer_id"`
-	Channel    domain.Channel    `json:"channel"`
-	UpdatedAt  time.Time         `json:"updated_at"`
+	Changes []domain.ConsentChange `json:"changes"`
 }
 
 func (RevertConsentsArgs) Kind() string { return "consent.revert" }

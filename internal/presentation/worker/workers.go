@@ -20,6 +20,7 @@ type Options struct {
 	Generator *composer.Generator
 	Preparer  *delivery.Preparer
 	Sender    *delivery.Sender
+	Toggler   *delivery.Toggler
 }
 
 // New registers every job.
@@ -33,6 +34,12 @@ func New(o Options) *river.Workers {
 	}))
 	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.WakeArgs]) error {
 		return o.Sender.WakeChannels(ctx)
+	}))
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.ToggleArgs]) error {
+		return o.Toggler.Toggle(ctx)
+	}))
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, job *river.Job[jobs.RevertConsentsArgs]) error {
+		return o.Toggler.Revert(ctx, job.Args.Changes)
 	}))
 	river.AddWorker(workers, &send{sender: o.Sender})
 	river.AddWorker(workers, &generate{generator: o.Generator})
@@ -77,7 +84,7 @@ func (w *generate) Work(ctx context.Context, job *river.Job[jobs.GenerateArgs]) 
 // Periodic lists the jobs that start on a clock. River's leader inserts them once for all workers.
 // The kinds in without stay off.
 func Periodic(without ...string) []*river.PeriodicJob {
-	const wakeEvery = 5 * time.Second
+	const wakeEvery, toggleEvery = 5 * time.Second, 5 * time.Second
 	var list []*river.PeriodicJob
 	add := func(interval time.Duration, args river.JobArgs) {
 		if !slices.Contains(without, args.Kind()) {
@@ -87,6 +94,7 @@ func Periodic(without ...string) []*river.PeriodicJob {
 	add(time.Hour, jobs.CleanupArgs{})
 	add(time.Minute, jobs.WatchArgs{})
 	add(wakeEvery, jobs.WakeArgs{})
+	add(toggleEvery, jobs.ToggleArgs{})
 	return list
 }
 

@@ -109,6 +109,9 @@ type workerSetup struct {
 
 func runWorker(ctx context.Context, w workerSetup) error {
 	log := w.log
+	if !w.isToggling {
+		w.without = append([]string{river.ToggleArgs{}.Kind()}, w.without...)
+	}
 	pool, err := postgres.Open(ctx, w.db)
 	if err != nil {
 		return err
@@ -130,6 +133,7 @@ func runWorker(ctx context.Context, w workerSetup) error {
 			Generator: composer.NewGenerator(store, valkey.NewDrafts(client), w.ai, testBudget, log),
 			Preparer:  delivery.NewPreparer(store, log),
 			Sender:    delivery.NewSender(store, provider.NewClient(w.provider, testProviderKey), testButtonURL, log),
+			Toggler:   delivery.NewToggler(store),
 		}),
 		Periodic:     worker.Periodic(w.without...),
 		PollInterval: 100 * time.Millisecond,
@@ -196,6 +200,7 @@ type stackOptions struct {
 	isLive            bool
 	noWorker          bool
 	cache             string   // the shared Valkey unless set
+	isToggling        bool     // the consent toggler, off because tests count exactly
 	without           []string // periodic jobs that stay off
 	messagesPerPerson int      // accepted by the provider, one unless set
 	// AI requests per minute, unlimited unless set.
