@@ -1,8 +1,8 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { expect, test } from 'vitest'
-import { smsSize } from '@/lib/preparation'
-import { meta } from '@/mocks/fixtures'
+import { audienceBlockers, launchBlockers, smsSize } from '@/lib/preparation'
+import { audience, campaign, email, meta, sms } from '@/mocks/fixtures'
 import type { ScenarioName } from '@/mocks/scenarios'
 import { button, card, changes, play, showApp } from '@/test/app'
 import { server } from '@/test/server'
@@ -174,6 +174,15 @@ test('nobody for SMS: the channel must be turned off first', async () => {
   expect(screen.getByRole('status')).toHaveTextContent(/SMS alacak kimse yok/)
   await clickIn('SMS', "SMS'i kapat")
   await waitFor(() => expect(screen.getByRole('button', { name: 'Kontrole geç' })).toBeEnabled())
+})
+
+test('nobody in the whole audience: the screen says so and the launch stays closed', () => {
+  const empty = campaign('ready', {
+    audience: { ...audience, unique_recipients: 0 },
+    channels: [sms({ recipients: 0, content: null }), email({ recipients: 0, content: null })],
+  })
+  expect(audienceBlockers(empty)).toEqual(['Bu kitlede kimse yok. Kitleyi değiştir.'])
+  expect(launchBlockers(empty, [])).toContain('Bu kitlede kimse yok. Kitleyi değiştir.')
 })
 
 test('a failed instruction keeps the old text and can be retried', async () => {

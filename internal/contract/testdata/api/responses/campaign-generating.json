@@ -1,0 +1,19 @@
+{
+  "id": "01990000-0000-7000-8000-000000000001",
+  "prompt": "Son 30 günde sepetine ürün ekleyip satın almayan İstanbul'daki müşterilere %15 indirim duyur, samimi bir dille yaz.",
+  "status": "generating",
+  "version": 3,
+  "server_time": "2026-03-04T09:30:00Z",
+  "rejection_reason": null,
+  "failure": null,
+  "generation": {
+    "id": "01990000-0000-7000-8000-000000000009",
+    "kind": "rule",
+    "status": "queued",
+    "run": 0,
+    "restarted": false,
+    "error": null
+  },
+  "audience": null,
+  "channels": []
+}

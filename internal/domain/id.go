@@ -60,6 +60,10 @@ func ParseV7[T any](s string) (ID[T], error) {
 	return id, nil
 }
 
+// ParseCampaignID and ParseGenerationID accept only UUIDv7, the version every client creates.
+func ParseCampaignID(s string) (CampaignID, error)     { return ParseV7[campaignTag](s) }
+func ParseGenerationID(s string) (GenerationID, error) { return ParseV7[generationTag](s) }
+
 func (id ID[T]) String() string { return uuid.UUID(id).String() }
 
 func (id ID[T]) IsZero() bool { return id == ID[T]{} }

@@ -64,7 +64,7 @@ Kampanyanın durumu, onu değiştiren transaction'da koşullu olarak yazılır; 
 | `deliveries` | `id`, `campaign_id`, `customer_id`, `channel`, `status`, `reason`, `attempts`, `ambiguous_attempts`, `next_attempt_at`, `batch_id`, `provider_sent_at`, `next_check_at`. Unique: `campaign_id + customer_id + channel` |
 | `webhook_events` | `event_id` (PK), `delivery_id`, `batch_id`, `status`, `error_code`, `occurred_at`, `received_at`, `processed_at`. Telefon, email ve ham gövde saklanmaz |
 | `channel_state` | `channel`, `next_send_at`, `turn_no`, `paused_until`, `pause_reason`, `consecutive_failures` |
-| `ai_calls` | `id`, `campaign_id`, `kind`, `instruction`, `model`, `status` (`queued`, `running`, `succeeded`, `failed`), `runs`, `retry_base`, `raw_response`, `error`, token sayıları, `cost_usd`. Bir satır bir üretimdir; otomatik düzeltme ve retry aynı satıra eklenir |
+| `ai_calls` | `id`, `campaign_id`, `kind`, `instruction`, `model`, `status` (`queued`, `running`, `succeeded`, `failed`), `runs`, `retry_base`, `raw_response`, `corrected`, `error`, token sayıları, `cost_usd`. Bir satır bir üretimdir; otomatik düzeltme ve retry aynı satıra eklenir |
 | `ai_budget` | `day`, `reserved_usd`, `spent_usd` |
 
 - `campaigns.channels` seçili kanalları tutar; kapatılan kanalın metni silinmez. `email_content` konu, başlık, paragraflar ve buton yazısını ayrı alanlar olarak saklar (D30).
@@ -161,6 +161,8 @@ Kural ekranda Türkçe cümle olarak gösterilir. Cümleyi AI değil, backend ku
 | Girdi | Kullanıcı isteği ve katalog | Kural çağrısından gelen `brief` ve kanallar. Ham istek gönderilmez |
 | Çıktı | `is_campaign`, `rejection_reason`, `channels`, `rule`, `everyone`, `brief`, `unsupported_conditions` | `sms_text`; `email.subject`, `heading`, `paragraphs`, `button_text` |
 | Geçersizse | 1 otomatik düzeltme | Hata ekranda gösterilir |
+
+Düzeltme hakkı çağrıdan önce `ai_calls.corrected` ile işaretlenir. Düzeltme sırasında `worker` ölürse ikinci bir düzeltme yapılmaz, üretim `invalid_output` ile biter. Bu çağrı `runs` değerini artırmaz, çünkü `runs` yazımın yarıda kaldığını gösterir. İstekteki koşulların hiçbiri desteklenmiyorsa boş kural oluşur; kampanya nedeniyle birlikte `rejected` olur.
 
 `brief`: teklif, indirim yüzdesi, ton ve amaç. İstekte kanal yoksa iki kanal da seçilir; pazarlamacı ekrandan değiştirebilir.
 

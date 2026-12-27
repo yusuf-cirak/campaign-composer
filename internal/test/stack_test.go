@@ -1,0 +1,396 @@
+package test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"os"
+	"os/exec"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gofiber/fiber/v3"
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/application/campaign"
+	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/llm"
+	"smart-campaign-composer/internal/infrastructure/postgres"
+	"smart-campaign-composer/internal/infrastructure/river"
+	"smart-campaign-composer/internal/infrastructure/valkey"
+	"smart-campaign-composer/internal/presentation/httpapi"
+	"smart-campaign-composer/internal/presentation/worker"
+	"smart-campaign-composer/internal/test/testkit"
+)
+
+// The test program starts itself again as a second process when a test has to kill one.
+const (
+	roleEnv   = "SCC_TEST_ROLE"
+	dbEnv     = "SCC_TEST_DB"
+	valkeyEnv = "SCC_TEST_VALKEY"
+	aiEnv     = "SCC_TEST_AI"
+	addrEnv   = "SCC_TEST_ADDR"
+)
+
+func TestMain(m *testing.M) {
+	switch os.Getenv(roleEnv) {
+	case "":
+		os.Exit(m.Run())
+	case "worker":
+		must(runWorker(context.Background(), os.Getenv(dbEnv), os.Getenv(valkeyEnv), remoteAI{os.Getenv(aiEnv)}, zap.NewNop()))
+	case "api":
+		app, _, err := newAPI(context.Background(), os.Getenv(dbEnv), false, zap.NewNop())
+		must(err)
+		must(httpapi.Listen(app, os.Getenv(addrEnv))(context.Background()))
+	}
+}
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func openStore(ctx context.Context, url string) (*postgres.DB, func(), error) {
+	pool, err := postgres.Open(ctx, url)
+	if err != nil {
+		return nil, nil, err
+	}
+	jobs, err := river.NewJobs(pool)
+	return postgres.New(pool, jobs), pool.Close, err
+}
+
+func newAPI(ctx context.Context, url string, isLive bool, log *zap.Logger) (*fiber.App, func(), error) {
+	store, stop, err := openStore(ctx, url)
+	if err != nil {
+		return nil, nil, err
+	}
+	return httpapi.New(httpapi.Options{
+		Log: log, IsLiveMode: isLive,
+		Composer:  composer.New(store, log, !isLive),
+		Campaigns: campaign.New(store),
+		Policy:    domain.ContentPolicy{AllowedDomains: []string{"magaza.example"}},
+		ButtonURL: "https://magaza.example/sepet",
+	}), stop, nil
+}
+
+func runWorker(ctx context.Context, url, cache string, ai composer.LLM, log *zap.Logger) error {
+	pool, err := postgres.Open(ctx, url)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	jobs, err := river.NewJobs(pool)
+	if err != nil {
+		return err
+	}
+	client, err := valkey.Open(cache, log)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	runner, err := river.NewClient(pool, log, river.ClientOptions{
+		Workers: worker.New(worker.Options{
+			Generator: composer.NewGenerator(postgres.New(pool, jobs), valkey.NewDrafts(client), ai, log),
+		}),
+		PollInterval: 100 * time.Millisecond,
+	})
+	if err != nil {
+		return err
+	}
+	return river.Run(ctx, runner, 10*time.Second)
+}
+
+// scriptedAI answers with a function and remembers the calls.
+type scriptedAI struct {
+	mu     sync.Mutex
+	calls  []composer.Call
+	answer func(ctx context.Context, n int, call composer.Call) (string, error)
+}
+
+func (a *scriptedAI) Write(ctx context.Context, call composer.Call, onText func(string)) (composer.Answer, error) {
+	a.mu.Lock()
+	a.calls = append(a.calls, call)
+	n := len(a.calls)
+	a.mu.Unlock()
+	if a.answer == nil {
+		return llm.Mock{}.Write(ctx, call, onText)
+	}
+	text, err := a.answer(ctx, n, call)
+	if err == nil {
+		onText(text)
+	}
+	return composer.Answer{Text: text, Usage: composer.Usage{Model: "scripted", InputTokens: 10, OutputTokens: 5, CostUSD: 0.001}}, err
+}
+
+func (a *scriptedAI) kinds() []domain.GenerationKind {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var kinds []domain.GenerationKind
+	for _, c := range a.calls {
+		kinds = append(kinds, c.Kind)
+	}
+	return kinds
+}
+
+func answers(texts ...string) func(context.Context, int, composer.Call) (string, error) {
+	return func(_ context.Context, n int, _ composer.Call) (string, error) {
+		return texts[min(n, len(texts))-1], nil
+	}
+}
+
+func toJSON(t testing.TB, v any) string {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+type stackOptions struct {
+	template testkit.Template
+	ai       composer.LLM
+	log      *zap.Logger
+	isLive   bool
+	noWorker bool
+}
+
+// stack is api and worker in this process over real Postgres and Valkey.
+type stack struct {
+	testing.TB
+	db   testkit.DB
+	addr string
+}
+
+func newStack(t testing.TB, o stackOptions) *stack {
+	t.Helper()
+	if o.log == nil {
+		o.log = zap.NewNop()
+	}
+	if o.ai == nil {
+		o.ai = llm.Mock{}
+	}
+	db := testkit.NewDB(t, o.template)
+	app, closeStore, err := newAPI(t.Context(), db.URL, o.isLive, o.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(closeStore)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = app.Listener(listener, fiber.ListenConfig{DisableStartupMessage: true}) }()
+	t.Cleanup(func() { _ = app.ShutdownWithTimeout(time.Second) })
+	if !o.noWorker {
+		cache := testkit.ValkeyAddr(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- runWorker(ctx, db.URL, cache, o.ai, o.log) }()
+		t.Cleanup(func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	return &stack{TB: t, db: db, addr: listener.Addr().String()}
+}
+
+// visitor is one browser: it keeps its cookie.
+type visitor struct {
+	testing.TB
+	base   string
+	client *http.Client
+}
+
+func newVisitor(t testing.TB, addr string) *visitor {
+	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := &visitor{TB: t, base: "http://" + addr + "/api", client: &http.Client{Jar: jar, Timeout: 20 * time.Second}}
+	v.get("/meta", http.StatusOK)
+	return v
+}
+
+func (s *stack) visitor() *visitor { return newVisitor(s.TB, s.addr) }
+
+type reply struct {
+	status int
+	body   string
+	err    error
+}
+
+func (v *visitor) send(method, path, key string, body any) reply {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return reply{err: err}
+	}
+	request, err := http.NewRequest(method, v.base+path, bytes.NewReader(raw))
+	if err != nil {
+		return reply{err: err}
+	}
+	if key != "" {
+		request.Header.Set("Idempotency-Key", key)
+	}
+	response, err := v.client.Do(request)
+	if err != nil {
+		return reply{err: err}
+	}
+	defer func() { _ = response.Body.Close() }()
+	content, err := io.ReadAll(response.Body)
+	return reply{status: response.StatusCode, body: string(content), err: err}
+}
+
+func (v *visitor) expect(r reply, status int) string {
+	v.Helper()
+	if r.err != nil || r.status != status {
+		v.Fatalf("got %d %s %v, want %d", r.status, r.body, r.err, status)
+	}
+	return r.body
+}
+
+func (v *visitor) get(path string, status int) string {
+	v.Helper()
+	return v.expect(v.send(http.MethodGet, path, "", struct{}{}), status)
+}
+
+func (v *visitor) post(path, key string, body any, status int) string {
+	v.Helper()
+	return v.expect(v.send(http.MethodPost, path, key, body), status)
+}
+
+// state is the part of the response that tests look at.
+type state struct {
+	ID         string  `json:"id"`
+	Status     string  `json:"status"`
+	Version    int64   `json:"version"`
+	Reason     *string `json:"rejection_reason"`
+	Failure    *struct{ Stage, Code string }
+	Generation struct {
+		ID, Kind, Status string
+		Run              int
+		Restarted        bool
+		Error            *string
+	}
+	Audience *struct {
+		Description  string
+		Everyone     bool
+		Unique       int64 `json:"unique_recipients"`
+		Unsupported  []string
+		Acknowledged bool `json:"unsupported_acknowledged"`
+	}
+	Channels []struct {
+		Channel    domain.Channel
+		Enabled    bool
+		Recipients int64
+		Content    map[string]any
+	}
+}
+
+func (s state) isIdle() bool {
+	return s.Generation.Status == "succeeded" || s.Generation.Status == "failed"
+}
+
+func (s state) recipients(channel domain.Channel) int64 {
+	i := slices.IndexFunc(s.Channels, func(c struct {
+		Channel    domain.Channel
+		Enabled    bool
+		Recipients int64
+		Content    map[string]any
+	},
+	) bool {
+		return c.Channel == channel
+	})
+	return s.Channels[i].Recipients
+}
+
+func parse(t testing.TB, body string) state {
+	t.Helper()
+	var s state
+	if err := json.Unmarshal([]byte(body), &s, json.MatchCaseInsensitiveNames(true)); err != nil {
+		t.Fatalf("%v: %s", err, body)
+	}
+	return s
+}
+
+func prompt(text string) map[string]string { return map[string]string{"prompt": text} }
+
+func newKey() string { return domain.NewGenerationID().String() }
+
+func (v *visitor) campaign(id string) state {
+	v.Helper()
+	return parse(v, v.get("/campaigns/"+id, http.StatusOK))
+}
+
+// settled waits until no AI generation runs.
+func (v *visitor) settled(id string) state {
+	v.Helper()
+	var s state
+	testkit.Eventually(v, 60*time.Second, "the ai work to finish", func() bool {
+		s = v.campaign(id)
+		return s.isIdle()
+	})
+	return s
+}
+
+func (v *visitor) create(text string) state {
+	v.Helper()
+	id := newKey()
+	v.post("/campaigns", id, prompt(text), http.StatusOK)
+	return v.settled(id)
+}
+
+// remoteAI asks the test that started this process.
+type remoteAI struct{ url string }
+
+func (a remoteAI) Write(ctx context.Context, call composer.Call, onText func(string)) (composer.Answer, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, a.url+"/"+string(call.Kind), nil)
+	if err != nil {
+		return composer.Answer{}, err
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return composer.Answer{}, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != http.StatusOK {
+		return composer.Answer{}, errors.Join(err, errors.New("the test gave no answer"))
+	}
+	return llm.Mock{}.Write(ctx, call, func(string) { onText(string(body)) })
+}
+
+// startSelf runs this test program as another process.
+func startSelf(t testing.TB, role string, env ...string) *exec.Cmd {
+	t.Helper()
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	process := exec.Command(program)
+	process.Env = append(append(os.Environ(), roleEnv+"="+role), env...)
+	process.Stdout, process.Stderr = t.Output(), t.Output()
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { kill(process) })
+	return process
+}
+
+// kill ends a process that startSelf started, without any chance to clean up.
+func kill(process *exec.Cmd) {
+	_ = process.Process.Kill()
+	_ = process.Wait()
+}

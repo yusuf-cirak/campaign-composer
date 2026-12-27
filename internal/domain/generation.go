@@ -59,6 +59,7 @@ type Generation struct {
 	runs        int
 	retryBase   int
 	rawResponse *string
+	isCorrected bool
 	failure     GenerationError
 }
 
@@ -72,6 +73,7 @@ type GenerationState struct {
 	Runs        int
 	RetryBase   int
 	RawResponse *string
+	IsCorrected bool // the single correction call of this try was used
 	Failure     GenerationError
 }
 
@@ -88,14 +90,16 @@ func RestoreGeneration(s GenerationState) (Generation, error) {
 	}
 	return Generation{
 		id: s.ID, campaignID: s.CampaignID, kind: s.Kind, instruction: s.Instruction, status: s.Status,
-		runs: s.Runs, retryBase: s.RetryBase, rawResponse: s.RawResponse, failure: s.Failure,
+		runs: s.Runs, retryBase: s.RetryBase, rawResponse: s.RawResponse,
+		isCorrected: s.IsCorrected, failure: s.Failure,
 	}, nil
 }
 
 func (g Generation) State() GenerationState {
 	return GenerationState{
 		ID: g.id, CampaignID: g.campaignID, Kind: g.kind, Instruction: g.instruction, Status: g.status,
-		Runs: g.runs, RetryBase: g.retryBase, RawResponse: g.rawResponse, Failure: g.failure,
+		Runs: g.runs, RetryBase: g.retryBase, RawResponse: g.rawResponse,
+		IsCorrected: g.isCorrected, Failure: g.failure,
 	}
 }
 
@@ -131,6 +135,19 @@ func (g *Generation) StartRun() error {
 	return nil
 }
 
+// StartCorrection claims the only automatic second question about a broken rule. The claim is stored
+// before the call, so a crash cannot lead to another one.
+func (g *Generation) StartCorrection() bool {
+	if g.isCorrected {
+		return false
+	}
+	g.isCorrected = true
+	return true
+}
+
+// SetAnswer keeps the paid answer before anybody checks it.
+func (g *Generation) SetAnswer(raw string) { g.rawResponse = &raw }
+
 func (g *Generation) Succeed() {
 	g.status, g.failure = GenerationSucceeded, ""
 }
@@ -145,8 +162,8 @@ func (g *Generation) Retry(seenRun int) error {
 	if g.status != GenerationFailed || g.runs != seenRun {
 		return ErrStaleVersion
 	}
-	if g.failure.NeedsNewAnswer() {
-		g.rawResponse = nil
+	if g.failure.NeedsNewAnswer() || g.isCorrected {
+		g.rawResponse, g.isCorrected = nil, false
 	}
 	g.status, g.failure, g.retryBase = GenerationQueued, "", g.runs
 	return nil

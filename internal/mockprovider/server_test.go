@@ -221,7 +221,7 @@ func TestSend_LimitsEachChannelPerSecond(t *testing.T) {
 		t.Fatalf("first 100: %d", got)
 	}
 	first, second := post("sms", 1), post("sms", 1)
-	if first.StatusCode != 429 || second.StatusCode != 429 {
+	if first.StatusCode != http.StatusTooManyRequests || second.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("over the limit: %d, %d", first.StatusCode, second.StatusCode)
 	}
 	if _, err := strconv.Atoi(first.Header.Get("Retry-After")); err != nil {
@@ -290,11 +290,11 @@ func TestQuery_UnknownBatches(t *testing.T) {
 	old := newBatch()
 	time.Sleep(2 * time.Millisecond) // the id holds milliseconds
 	f := start(t, nil)
-	if r, body := f.call("GET", "/v1/sms/messages?batch_id="+old, nil); r.StatusCode != 503 {
+	if r, body := f.call("GET", "/v1/sms/messages?batch_id="+old, nil); r.StatusCode != http.StatusServiceUnavailable {
 		t.Errorf("a batch from before the restart: %d %s, want 503", r.StatusCode, body)
 	}
 	time.Sleep(2 * time.Millisecond)
-	if r, body := f.call("GET", "/v1/sms/messages?batch_id="+newBatch(), nil); r.StatusCode != 200 || !strings.Contains(body, `"messages":[]`) {
+	if r, body := f.call("GET", "/v1/sms/messages?batch_id="+newBatch(), nil); r.StatusCode != http.StatusOK || !strings.Contains(body, `"messages":[]`) {
 		t.Errorf("a new batch nobody sent: %d %s", r.StatusCode, body)
 	}
 }
@@ -316,7 +316,7 @@ func TestScenario_Responses(t *testing.T) {
 
 	silent := newBatch()
 	body, _ := json.Marshal(batchOf(1, silent))
-	request, _ := http.NewRequest("POST", f.url+"/v1/sms/messages", bytes.NewReader(body))
+	request, _ := http.NewRequest(http.MethodPost, f.url+"/v1/sms/messages", bytes.NewReader(body))
 	request.Header.Set("Authorization", "Bearer key")
 	if response, err := (&http.Client{Timeout: 200 * time.Millisecond}).Do(request); err == nil {
 		t.Errorf("a silent acceptance answered %d", response.StatusCode)

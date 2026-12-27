@@ -1,0 +1,37 @@
+[
+  {
+    "id": "01990000-0000-7000-8000-000000000001",
+    "prompt": "Sepet indirimi",
+    "status": "sending",
+    "created_at": "2026-03-04T09:30:00Z",
+    "channels": [
+      {
+        "channel": "sms",
+        "target": 3000
+      }
+    ]
+  },
+  {
+    "id": "01990000-0000-7000-8000-000000000002",
+    "prompt": "Yaz indirimi",
+    "status": "ready",
+    "created_at": "2026-03-04T09:30:00Z",
+    "channels": [
+      {
+        "channel": "sms",
+        "target": null
+      },
+      {
+        "channel": "email",
+        "target": null
+      }
+    ]
+  },
+  {
+    "id": "01990000-0000-7000-8000-000000000003",
+    "prompt": "Hava nasıl?",
+    "status": "rejected",
+    "created_at": "2026-03-04T09:30:00Z",
+    "channels": []
+  }
+]

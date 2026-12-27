@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"os"
 
+	"smart-campaign-composer/internal/application/campaign"
+	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/domain"
 	"smart-campaign-composer/internal/infrastructure/bootstrap"
 	"smart-campaign-composer/internal/infrastructure/config"
 	"smart-campaign-composer/internal/presentation/httpapi"
@@ -35,7 +38,12 @@ func run() error {
 	}
 	defer stopInternal()
 
-	app := httpapi.New(httpapi.Options{Log: shared.Log, IsLiveMode: cfg.LiveMode})
+	app := httpapi.New(httpapi.Options{
+		Log: shared.Log, IsLiveMode: cfg.LiveMode,
+		Composer:  composer.New(shared.DB, shared.Log, !cfg.LiveMode),
+		Campaigns: campaign.New(shared.DB),
+		Policy:    domain.ContentPolicy{AllowedDomains: cfg.AllowedDomains}, ButtonURL: cfg.ButtonURL,
+	})
 	shared.Log.Info("api is ready")
 	return bootstrap.Run(ctx, httpapi.Listen(app, cfg.HTTPAddr))
 }

@@ -202,7 +202,8 @@ func checkComparison(p Property, op Operator, v Value) error {
 			return errors.New("value must be a number")
 		}
 		const limit = 1e12
-		if math.IsNaN(*v.Number) || math.Abs(*v.Number) > limit {
+		// No catalog number can be negative, and "count >= -1" would quietly select everybody.
+		if math.IsNaN(*v.Number) || *v.Number < 0 || *v.Number > limit {
 			return errors.New("value is out of range")
 		}
 		if op == OpIn || !slices.Contains(Operators, op) {

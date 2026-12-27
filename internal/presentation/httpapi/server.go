@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 
+	"smart-campaign-composer/internal/application/campaign"
 	"smart-campaign-composer/internal/application/composer"
 	"smart-campaign-composer/internal/domain"
 	"smart-campaign-composer/internal/obs"
@@ -32,6 +33,10 @@ const (
 type Options struct {
 	Log        *zap.Logger
 	IsLiveMode bool
+	Composer   *composer.Service
+	Campaigns  *campaign.Service
+	Policy     domain.ContentPolicy
+	ButtonURL  string
 }
 
 type server struct {
@@ -59,6 +64,7 @@ func New(o Options) *fiber.App {
 
 	api := app.Group("/api", limitBody, checkOrigin)
 	api.Get("/meta", s.meta)
+	s.routeCampaigns(api)
 	return app
 }
 

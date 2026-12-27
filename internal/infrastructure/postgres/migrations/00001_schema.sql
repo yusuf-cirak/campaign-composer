@@ -75,6 +75,7 @@ CREATE TABLE ai_calls (
     runs          integer     NOT NULL DEFAULT 0,
     retry_base    integer     NOT NULL DEFAULT 0,
     raw_response  text,
+    corrected     boolean     NOT NULL DEFAULT false, -- set before the single correction call
     error         text,
     input_tokens  bigint      NOT NULL DEFAULT 0,
     output_tokens bigint      NOT NULL DEFAULT 0,

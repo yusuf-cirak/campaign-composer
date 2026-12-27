@@ -7,15 +7,21 @@ import (
 	"os"
 	"time"
 
+	"smart-campaign-composer/internal/application/composer"
 	"smart-campaign-composer/internal/application/delivery"
 	"smart-campaign-composer/internal/infrastructure/bootstrap"
 	"smart-campaign-composer/internal/infrastructure/config"
+	"smart-campaign-composer/internal/infrastructure/llm"
 	"smart-campaign-composer/internal/infrastructure/river"
+	"smart-campaign-composer/internal/infrastructure/valkey"
 	"smart-campaign-composer/internal/presentation/worker"
 )
 
 // drain is longer than the longest job, an AI generation of two minutes.
 const drain = 130 * time.Second
+
+// mockPace makes the texts of test mode appear at about the speed of a real AI.
+const mockPace = 40 * time.Millisecond
 
 func main() {
 	if err := run(); err != nil {
@@ -43,7 +49,10 @@ func run() error {
 	defer stopInternal()
 
 	client, err := river.NewClient(shared.Pool, shared.Log, river.ClientOptions{
-		Workers:  worker.New(worker.Options{Cleanup: delivery.NewCleanup(shared.DB)}),
+		Workers: worker.New(worker.Options{
+			Cleanup:   delivery.NewCleanup(shared.DB),
+			Generator: composer.NewGenerator(shared.DB, valkey.NewDrafts(shared.Valkey), llm.Mock{Pace: mockPace}, shared.Log),
+		}),
 		Periodic: worker.Periodic(),
 	})
 	if err != nil {

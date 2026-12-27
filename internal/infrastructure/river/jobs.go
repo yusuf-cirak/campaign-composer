@@ -56,8 +56,13 @@ type GenerateArgs struct {
 	GenerationID domain.GenerationID `json:"generation_id"`
 }
 
-func (GenerateArgs) Kind() string                 { return "ai.generate" }
-func (GenerateArgs) InsertOpts() river.InsertOpts { return one(QueueAI, 5) }
+func (GenerateArgs) Kind() string { return "ai.generate" }
+
+// InsertOpts asks for no uniqueness: a retry may arrive while the failed job is still closing, and a
+// skipped insert would lose it. The row's state lets only one job work.
+func (GenerateArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: QueueAI, MaxAttempts: 5}
+}
 
 // PrepareArgs writes the recipients of a launched campaign.
 type PrepareArgs struct {
