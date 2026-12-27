@@ -461,7 +461,8 @@ type progress struct {
 		Reason string
 		Until  time.Time
 	}
-	CancelReason *string `json:"cancel_reason"`
+	NextRetryAt  *time.Time `json:"next_retry_at"`
+	CancelReason *string    `json:"cancel_reason"`
 }
 
 func (s state) isIdle() bool {

@@ -418,7 +418,7 @@ D21'deki tabloya ek olarak:
         "status": "cancelling", "target": 3000,
         "counts": {"delivered": 612, "awaiting": 88, "pending": 2063, "retry": 9, "skipped": 14, "failed": 214, "unconfirmed": 0},
         "reasons": [{"status": "failed", "reason": "content_rejected", "count": 200}],
-        "wait": null,
+        "wait": null, "next_retry_at": "…",
         "cancel_reason": "content_rejected"
       }
     }
@@ -427,8 +427,8 @@ D21'deki tabloya ek olarak:
 ```
 
 - `generation` süren üretimdir; süren yoksa sonuncusudur. `kind`: `rule`, `content`, `audience_revision`, `sms_revision`, `email_revision`. `status` değerleri `ai_calls` ile aynıdır. `run`, `runs` değeridir; ilk çalıştırmadan önce 0'dır. `restarted`, son denemenin ilk çalıştırması yarıda kaldıysa `true`'dur.
-- `failure`: `{"stage": "rule" | "expansion", "code": "…"}`. `wait`: `{"reason": "rate_limited" | "unavailable" | "auth", "until": "…"}`.
-- `delivery` başlatmadan önce, `content` metin yokken `null`'dır. `failure`, `wait` ve `cancel_reason` yalnızca geçerliyken doludur. `delivery.status`: `sending`, `cancelling`, `cancelled`, `completed`.
+- `failure`: `{"stage": "rule" | "expansion", "code": "…"}`. `wait`: `{"reason": "rate_limited" | "unavailable" | "auth", "until": "…"}`. `next_retry_at`: tekrar bekleyenlerden ilkinin deneneceği an; ekran geri sayım gösterir.
+- `delivery` başlatmadan önce, `content` metin yokken `null`'dır. `failure`, `wait`, `next_retry_at` ve `cancel_reason` yalnızca geçerliyken doludur. `delivery.status`: `sending`, `cancelling`, `cancelled`, `completed`.
 - Email'in `content` alanları: `subject`, `heading`, `paragraphs`, `button_text`, `button_url`, `opt_out_text`, `issues`. `issues[].severity`: `error` başlatmayı engeller, `warning` engellemez.
 - `issues[].code`: `too_long`, `empty`, `unknown_variable`, `link_not_allowed` hatadır; `discount_changed` uyarıdır. `blocked[].reason`: `landline`, `invalid_format`, `unknown_number`, `mailbox_not_found`. Ekran bilmediği kodda genel bir açıklama gösterir.
 - `delivery.reasons[].reason`, duruma göre:

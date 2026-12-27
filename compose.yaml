@@ -52,7 +52,7 @@ services:
       SCC_CONSENT_TOGGLER: ${SCC_CONSENT_TOGGLER:-}
     # An AI generation may take two minutes, and the worker finishes it before leaving.
     stop_grace_period: 150s
-    deploy: { replicas: 2 }
+    deploy: { replicas: 3 }
     depends_on: *stores
 
   mock-provider:

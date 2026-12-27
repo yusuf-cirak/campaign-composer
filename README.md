@@ -52,7 +52,7 @@ flowchart LR
   web[web: React + nginx] -->|HTTP, SSE| api
   api --> pg[(Postgres)]
   api --> vk[(Valkey)]
-  pg -->|River işleri| worker[worker x2]
+  pg -->|River işleri| worker[worker x3]
   worker --> pg
   worker --> vk
   worker --> llm[LLM]

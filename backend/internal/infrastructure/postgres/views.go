@@ -37,11 +37,13 @@ func (db *DB) Snapshot(ctx context.Context, id domain.CampaignID) (campaign.Snap
 	return s, err
 }
 
-// channelProgress reads the counters, never the deliveries. A pause belongs to the whole channel and
+// channelProgress reads the counters and never adds up deliveries. A pause belongs to the whole channel and
 // matters only to a campaign that still has somebody waiting.
 func channelProgress(ctx context.Context, tx pgx.Tx, id domain.CampaignID) ([]campaign.ChannelProgress, error) {
 	rows, err := tx.Query(ctx, `SELECT c.channel, c.status, c.target_count, c.cancel_reason, c.finished_at,
-		p.pause_reason, p.paused_until, coalesce(s.status, ''), coalesce(s.reason, ''), coalesce(s.count, 0)
+		p.pause_reason, p.paused_until, (SELECT min(d.next_attempt_at) FROM deliveries d
+			WHERE d.channel = c.channel AND d.campaign_id = c.campaign_id AND d.status = 'pending'),
+		coalesce(s.status, ''), coalesce(s.reason, ''), coalesce(s.count, 0)
 		FROM campaign_channels c
 		LEFT JOIN channel_state p ON p.channel = c.channel AND p.paused_until > statement_timestamp()
 		LEFT JOIN campaign_stats s ON s.campaign_id = c.campaign_id AND s.channel = c.channel AND s.count > 0
@@ -52,18 +54,18 @@ func channelProgress(ctx context.Context, tx pgx.Tx, id domain.CampaignID) ([]ca
 	var list []campaign.ChannelProgress
 	state := domain.CampaignChannelState{CampaignID: id}
 	var pause *domain.PauseReason
-	var until *time.Time
+	var until, nextRetry *time.Time
 	var count domain.StatusCount
 	_, err = pgx.ForEachRow(rows, []any{
 		&state.Channel, &state.Status, &state.Target, &state.CancelReason, &state.FinishedAt,
-		&pause, &until, &count.Status, &count.Reason, &count.Count,
+		&pause, &until, &nextRetry, &count.Status, &count.Reason, &count.Count,
 	}, func() error {
 		if len(list) == 0 || list[len(list)-1].Channel.State().Channel != state.Channel {
 			channel, err := domain.RestoreCampaignChannel(state)
 			if err != nil {
 				return err
 			}
-			list = append(list, campaign.ChannelProgress{Channel: channel})
+			list = append(list, campaign.ChannelProgress{Channel: channel, NextRetry: nextRetry})
 			if pause != nil && until != nil {
 				list[len(list)-1].Pause = &domain.Pause{Reason: *pause, Until: *until}
 			}

@@ -59,6 +59,7 @@ type deliveryResponse struct {
 	Counts       countsResponse       `json:"counts"`
 	Reasons      []reasonResponse     `json:"reasons"`
 	Wait         *domain.Pause        `json:"wait"`
+	NextRetryAt  *time.Time           `json:"next_retry_at"`
 	CancelReason *domain.CancelReason `json:"cancel_reason"`
 }
 
@@ -168,6 +169,9 @@ func progress(list []campaign.ChannelProgress, channel domain.Channel) *delivery
 	}
 	if state.Status == domain.ChannelSending && counts.Pending+counts.Retry > 0 {
 		response.Wait = list[i].Pause
+	}
+	if state.Status == domain.ChannelSending && counts.Retry > 0 {
+		response.NextRetryAt = list[i].NextRetry
 	}
 	return response
 }

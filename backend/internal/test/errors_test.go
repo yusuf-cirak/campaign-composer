@@ -452,6 +452,26 @@ func TestErrors_PeopleExpireADayAfterTheLaunch(t *testing.T) {
 	}
 }
 
+func TestErrors_ScreenShowsWhenTheNextRetryComes(t *testing.T) {
+	t.Parallel()
+	s, v, draft := draftStack(t)
+	s.provider.scenario(domain.SMS, fields{"outcomes": []fields{{"error_code": "30003"}}})
+	s.work()
+	v.mustLaunch(draft)
+	testkit.Eventually(t, testWait, "only retries to be left", func() bool {
+		return s.count("channel = 'sms' AND status IN ('sending', 'provider_sent')") == 0 &&
+			s.count("channel = 'sms' AND status = 'pending' AND reason = 'retry'") > 0
+	})
+	first := testkit.Query[time.Time](t, s.db, "SELECT min(next_attempt_at) FROM deliveries WHERE channel = 'sms'")
+	got := v.campaign(draft.ID)
+	if at := got.delivery(domain.SMS).NextRetryAt; at == nil || !at.Equal(first) {
+		t.Errorf("the screen says %v, the first retry is at %v", at, first)
+	}
+	if at := got.delivery(domain.Email).NextRetryAt; at != nil {
+		t.Errorf("nobody waits by email, the screen says %v", at)
+	}
+}
+
 func TestErrors_ScreenShowsWhyAChannelWaits(t *testing.T) {
 	t.Parallel()
 	s, v, draft := draftStack(t)

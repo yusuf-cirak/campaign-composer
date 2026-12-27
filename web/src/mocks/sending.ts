@@ -108,6 +108,7 @@ export function launched(campaign: Campaign, at: number): Step[] {
             },
             reasons: [],
             wait: null,
+            next_retry_at: null,
             cancel_reason: null,
           }
         : null,

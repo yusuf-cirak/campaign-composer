@@ -122,6 +122,9 @@ function StatusList({ delivery }: { delivery: Delivery }) {
             {help ? (
               <p className="col-span-2 col-start-3 text-sm text-muted-foreground">{help}</p>
             ) : null}
+            {status === 'retry' && count > 0 && delivery.next_retry_at ? (
+              <NextRetry at={delivery.next_retry_at} />
+            ) : null}
             {reasons.length > 0 ? (
               <ul className="col-span-2 col-start-3 text-sm text-muted-foreground">
                 {reasons.map((reason) => (
@@ -136,6 +139,16 @@ function StatusList({ delivery }: { delivery: Delivery }) {
         )
       })}
     </ul>
+  )
+}
+
+function NextRetry({ at }: { at: string }) {
+  const left = useTimeLeft(at)
+  return (
+    <p className="col-span-2 col-start-3 text-sm text-muted-foreground">
+      Mesaj ulaşamadı, aralıklarla yeniden denenir. Sıradaki deneme{' '}
+      {left > 0 ? `${formatDuration(left)} sonra` : 'birazdan'}.
+    </p>
   )
 }
 

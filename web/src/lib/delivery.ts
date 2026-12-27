@@ -80,6 +80,11 @@ export const enabledChannels = ({ channels }: Campaign) => channels.filter((c) =
 export const isCancelled = ({ delivery }: Channel) =>
   delivery?.status === 'cancelling' || delivery?.status === 'cancelled'
 
+/** Everybody got a first message; the rest is a wait of minutes, not a stuck channel. */
+function isOnlyRetrying({ counts }: Delivery): boolean {
+  return counts.retry > 0 && counts.pending + counts.awaiting === 0
+}
+
 export function channelStatus({ delivery }: Channel): string {
   if (!delivery) return 'Hazırlanıyor'
   switch (delivery.status) {
@@ -91,6 +96,7 @@ export function channelStatus({ delivery }: Channel): string {
       return delivery.counts.awaiting > 0 ? 'Sonuç bekleniyor' : 'Tamamlandı'
     case 'sending':
       if (delivery.wait) return delivery.wait.reason === 'auth' ? 'Gönderilemiyor' : 'Bekliyor'
+      if (isOnlyRetrying(delivery)) return 'Tekrar deneme bekleniyor'
       return remaining(delivery) > 0 ? 'Gönderiliyor' : 'Sonuç bekleniyor'
   }
 }

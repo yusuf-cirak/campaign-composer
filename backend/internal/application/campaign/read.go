@@ -21,9 +21,10 @@ type Snapshot struct {
 
 // ChannelProgress is the sending of one channel.
 type ChannelProgress struct {
-	Channel domain.CampaignChannel
-	Counts  []domain.StatusCount // without zeros
-	Pause   *domain.Pause
+	Channel   domain.CampaignChannel
+	Counts    []domain.StatusCount // without zeros
+	Pause     *domain.Pause
+	NextRetry *time.Time // when the first person waiting for another try is due
 }
 
 // Summary is one line of the history.

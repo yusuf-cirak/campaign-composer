@@ -219,6 +219,8 @@ func snapshots(t *testing.T) map[string]campaign.Snapshot {
 			domain.StatusCount{Status: domain.Pending, Count: 3400}),
 	}
 	sending.Channels[0].Pause = &domain.Pause{Reason: domain.PausedRateLimited, Until: testTime.Add(time.Minute)}
+	nextRetry := testTime.Add(5 * time.Minute)
+	sending.Channels[0].NextRetry = &nextRetry
 	completed.Channels = []campaign.ChannelProgress{
 		channel(domain.CampaignChannelState{Channel: domain.SMS, Status: domain.ChannelCompleted, FinishedAt: &testTime}),
 		channel(domain.CampaignChannelState{Channel: domain.Email, Status: domain.ChannelCompleted, Target: 3500, FinishedAt: &testTime},

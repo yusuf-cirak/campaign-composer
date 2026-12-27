@@ -49,6 +49,7 @@ const Delivery = z.object({
   wait: z
     .object({ reason: z.enum(['rate_limited', 'unavailable', 'auth']), until: instant })
     .nullable(),
+  next_retry_at: instant.nullable(),
   /** user, content_rejected or request_rejected. */
   cancel_reason: z.string().nullable(),
 })

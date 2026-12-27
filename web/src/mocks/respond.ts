@@ -116,6 +116,7 @@ export function respond(now: Campaign, change: Change, at: number): Step[] {
         ...delivery,
         status: 'cancelling',
         wait: null,
+        next_retry_at: null,
         cancel_reason: 'user',
       }))
       return [state(changed), ...send(changed, at)]

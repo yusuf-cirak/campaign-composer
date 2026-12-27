@@ -6,7 +6,7 @@ import type { Campaign } from '@/api/schema'
 import { ApiError } from '@/api/client'
 import { deliveryStatuses, formatDuration, reasonLines } from '@/lib/delivery'
 import { generationError, requestError } from '@/lib/messages'
-import { campaign, delivery, email, sms } from '@/mocks/fixtures'
+import { campaign, delivery, email, fromNow, sms } from '@/mocks/fixtures'
 import { type ScenarioName, scenarios } from '@/mocks/scenarios'
 import { button, card, changes, play, showApp, sleep } from '@/test/app'
 import { server } from '@/test/server'
@@ -202,6 +202,26 @@ test('the dialog follows the count, and closes when the channel finishes', async
   await dialogGone()
   expect(await (await card('SMS')).findByRole('alert')).toHaveTextContent(/bu arada değişti/)
   expect(changes()).toEqual([])
+})
+
+test('a channel with only retries left says when the next one comes', async () => {
+  const state = (counts: object, over: object = {}) =>
+    campaign('sending', {
+      channels: [
+        sms({ delivery: delivery(397, counts, over) }),
+        email({ delivery: delivery(596, { delivered: 596 }, { status: 'completed' }) }),
+      ],
+    })
+  const { push } = openWith(
+    state({ delivered: 396, retry: 1 }, { next_retry_at: fromNow(4 * 60_000 + 30_000) }),
+  )
+  showApp()
+  const text = await card('SMS')
+  expect(text.getByText('Tekrar deneme bekleniyor')).toBeVisible()
+  expect(text.getByText(/Sıradaki deneme 4 dk (29|3[01]) sn sonra/)).toBeVisible()
+  push(inTime(state({ delivered: 396, awaiting: 1 }), 1_000))
+  await text.findByText('Sonuç bekleniyor', { selector: 'p' })
+  expect(text.queryByText(/Sıradaki deneme/)).toBeNull()
 })
 
 test('a lost answer is reported and not repeated', async () => {

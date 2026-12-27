@@ -131,7 +131,7 @@ func killWorkers(t *testing.T) {
 	}
 	defer func() { _ = response.Body.Close() }()
 	var workers []struct{ ID string }
-	if err := json.NewDecoder(response.Body).Decode(&workers); err != nil || len(workers) != 2 {
+	if err := json.NewDecoder(response.Body).Decode(&workers); err != nil || len(workers) != 3 {
 		t.Fatalf("%d workers, %v", len(workers), err)
 	}
 	for _, action := range []string{"kill", "start"} {

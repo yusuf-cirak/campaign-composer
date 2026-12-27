@@ -113,6 +113,7 @@ export function delivery(
     },
     reasons: [],
     wait: null,
+    next_retry_at: counts.retry ? fromNow(4 * MINUTE) : null,
     cancel_reason: null,
     ...over,
   }
