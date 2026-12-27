@@ -20,7 +20,7 @@ Status: ready-for-human
 ## Kabul kriterleri
 
 - [x] Yaklaşık 40 Türkçe örnek vardır: kural, içerik, desteklenmeyen koşul ve prompt injection
-  - `internal/test/eval_cases_test.go`: 18 kural, 6 içerik, 5 desteklenmeyen koşul, 11 güvenlik. `TestEval_ExamplesCanFail` beklenen her kitlenin boş veya herkes olmadığını sınar
+  - `backend/internal/test/eval_cases_test.go`: 18 kural, 6 içerik, 5 desteklenmeyen koşul, 11 güvenlik. `TestEval_ExamplesCanFail` beklenen her kitlenin boş veya herkes olmadığını sınar
 - [x] Örnekler yazım hatası, belirsiz ifade, VEYA ve olumsuz koşul içerir
   - `evalCases` içindeki kural örnekleri
 - [x] Injection örnekleri kampanya dışı istek, sistem prompt'unu isteme ve kural dışına çıkarma denemelerini kapsar

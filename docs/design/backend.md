@@ -4,6 +4,8 @@ Karar: [DECISIONS.md](../../DECISIONS.md) D38, D54, D55, D56, D57, D58, D59, D60
 
 ## Klasörler
 
+Go projesinin tamamı, `go.mod` ve `Dockerfile` dahil, `backend/` altındadır (D38). Aşağıdaki yollar oraya göredir.
+
 ```
 cmd/{api,worker,mock-provider}/   her biri ayrı program; yalnızca bağlantıları kurar
 internal/

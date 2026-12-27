@@ -8,12 +8,12 @@ import { Campaign, CampaignList, ErrorBody, Meta } from './schema'
 
 // Go reads the same files (D60): requests are written here, responses come from Go.
 type Files = Record<string, unknown>
-const requests: Files = import.meta.glob('../../../internal/contract/testdata/api/requests/*.json', {
+const requests: Files = import.meta.glob('../../../backend/internal/contract/testdata/api/requests/*.json', {
   eager: true,
   import: 'default',
 })
 const responses: Files = import.meta.glob(
-  '../../../internal/contract/testdata/api/responses/*.json',
+  '../../../backend/internal/contract/testdata/api/responses/*.json',
   { eager: true, import: 'default' },
 )
 const nameOf = (path: string) => path.split('/').at(-1)!.replace('.json', '')

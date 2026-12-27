@@ -44,7 +44,7 @@ Prototip onaylandıktan sonra değişen kararlar ekrana ve sahte API'ye işlenir
 ## Comments
 
 - **Sonuç:** Docker `test` hedefinde 9 dosya, 142 test geçti (27 Aralık 2026).
-- **Sözleşme testi (D60):** `web/src/api/contract.test.tsx`, ekranı kullanarak 12 isteği yollar ve gövdeleri `internal/contract/testdata/api/requests/` ile karşılaştırır. İptal ve retry gövdesi bilerek bozulunca ilgili iki test düştü.
+- **Sözleşme testi (D60):** `web/src/api/contract.test.tsx`, ekranı kullanarak 12 isteği yollar ve gövdeleri `backend/internal/contract/testdata/api/requests/` ile karşılaştırır. İptal ve retry gövdesi bilerek bozulunca ilgili iki test düştü.
 - **Örnek yanıtlar:** `responses/` klasörü boş veya yokken test geçer, çıktıda `todo` olarak görünür. Go dosyaları yazınca her biri şemayla denetlenir; şemada olmayan alan da testi düşürür.
 - **`cancel_reason` açık metindir:** Bilinmeyen neden kampanyayı gizlemez, ekran genel iptal yazısını gösterir. Diğer neden kodları da böyledir.
 - **Uzun metin:** Kutu fazla metni kesmez, kaç karakter kısaltılacağını yazar ve göndermeyi kapatır.

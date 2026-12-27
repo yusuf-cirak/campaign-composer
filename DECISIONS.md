@@ -585,6 +585,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 - Interface'i kullanan use case paketi tanımlar; tablo başına repository yazılmaz.
 - Use case transaction görmez. Değişikliğin tamamını tek metotla kaydeder; transaction `infrastructure/postgres` içinde pgx ile yazılır, ORM kullanılmaz.
 - Bağımlılık yönünü `make test` içindeki bir Go testi denetler.
+- Go projesi `go.mod` ile birlikte `backend/`, arayüz `web/` altındadır. `make` ve `docker compose` kökten çalışır.
 - Modular monolith yapılmaz. Design pattern yalnızca somut bir sorunu çözüyorsa kullanılır.
 
 **Neden:** Webhook işleme tek transaction'da gönderime, sayaca, izne, kapalı adrese ve kampanyaya yazar; alanlara bölünmüş bir düzen bunu böler. Kayıt tek metotta olunca, bir yazmanın yanlışlıkla transaction dışında kalıp zinciri koparması önlenir.

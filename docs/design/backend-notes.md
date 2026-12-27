@@ -28,7 +28,7 @@ Spec §8'e yazıldı, backend bu adları üretmelidir.
 - [x] **nginx, `/events` yolunda tamponlama yapmaz** (`proxy_buffering off`) ve okuma zaman aşımı 15 saniyelik `ping`'den uzundur. Yoksa canlı ekran susar ve her 35 saniyede yeniden bağlanır. Ticket [02](../issues/02-proje-iskeleti.md).
 - [x] **nginx, bilinmeyen yolda `index.html` döner.** `/campaigns/:id` adresi yenilenince 404 olmamalıdır. Ticket [02](../issues/02-proje-iskeleti.md).
 - [x] **Go testi örnek yanıtlar üretir**, bunlar `web/src/api/schema.ts` ile denetlenir (D53). Web tarafı hazır (`contract.test.tsx`), dosyaları Go testi yazacak. Ticket [04](../issues/04-istekten-kitleye.md).
-- [x] **`web/` testi yolladığı istek gövdelerini `internal/contract/testdata/api/` altındaki örneklerle karşılaştırır**, Go testi aynı dosyaları okur (D60). Backend bilinmeyen alanı reddettiği için bir yazım farkı düğmeyi tamamen bozar. Web tarafı hazır (`contract.test.tsx`), Go tarafı bekliyor. Ticket [04](../issues/04-istekten-kitleye.md).
+- [x] **`web/` testi yolladığı istek gövdelerini `backend/internal/contract/testdata/api/` altındaki örneklerle karşılaştırır**, Go testi aynı dosyaları okur (D60). Backend bilinmeyen alanı reddettiği için bir yazım farkı düğmeyi tamamen bozar. Web tarafı hazır (`contract.test.tsx`), Go tarafı bekliyor. Ticket [04](../issues/04-istekten-kitleye.md).
 
 ## Ekranda değişecekler
 

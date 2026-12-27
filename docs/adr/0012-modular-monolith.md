@@ -20,6 +20,17 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D38.
   - [sorm](https://github.com/dvislobokov/sorm): tek geliştiricisi vardır, kullanımı görünmüyor.
 - `depguard` linter kuralı: `make test` yalnızca Docker ister; linter çalıştırılmazsa kural sessizce devre dışı kalır.
 
+## Repo kökü
+
+Go kodu ilk başta köktedi ve `web/`, `docs/`, `deploy/` ile yan yana duruyordu. 27 Aralık 2026'da `backend/` altına taşındı. İçerideki `cmd/` ve `internal/` düzeni [Go'nun sunucu projeleri için önerisidir](https://go.dev/doc/modules/layout). Modül adı değişmediği için import'lar aynı kaldı.
+
+Elenenler:
+
+- `go.mod`'u kökte bırakmak: Go'nun [en basit dediği yoldur](https://go.dev/doc/modules/managing-source), ama gerekçesi modül yayımlamaktır. Biz modül yayımlamıyoruz, kök ise iki uygulamanın dosyalarını karıştırıyordu.
+- `apps/backend` ve `apps/web`: `packages/` klasörümüz olmadığı için yalnızca yolları uzatır.
+- `apps/api`, `apps/worker`, `apps/mock-provider`: üç program aynı `internal/` kodunu kullanır, klasörlerde yalnızca birer `main.go` kalırdı.
+- API örneklerini kökte ortak bir `contract/` klasörüne almak: Go'nun test önbelleği modül dışındaki dosyayı izlemez. Denendi: dışarıdaki dosya bozulunca test `ok (cached)` dedi, modül içindeki dosya bozulunca kaldı.
+
 ## Bedeli
 
 `domain` içindeki alanların birbirine bağlanmasını derleyici engellemez; katmanların yönünü test denetler. Bir parçayı sonradan ayrı servise çıkarmak daha çok iş ister.

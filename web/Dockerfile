@@ -1,4 +1,4 @@
-# Built from the repository root, because the tests read the API examples in internal/contract:
+# Built from the repository root, because the tests read the API examples in backend/internal/contract:
 #   docker build -f web/Dockerfile [--target test] .
 FROM node:24-slim AS deps
 WORKDIR /app/web
@@ -9,7 +9,7 @@ FROM deps AS source
 COPY web/ ./
 
 FROM source AS test
-COPY internal/contract/testdata /app/internal/contract/testdata
+COPY backend/internal/contract/testdata /app/backend/internal/contract/testdata
 CMD ["npm", "test"]
 
 FROM source AS build

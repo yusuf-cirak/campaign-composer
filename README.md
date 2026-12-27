@@ -19,6 +19,8 @@ docker compose up
 
 Postgres, Valkey, worker ve sahte servis dışarıya açılmaz. Port doluysa `.env` içinde `WEB_PORT` ve `GRAFANA_PORT` değiştirilir. Her şeyi verisiyle silmek için: `docker compose down -v`.
 
+Windows'ta derleme `additional privileges requested` hatası verirse kabuk klasöre küçük harfle (`c:\`) girmiştir; `cd C:\...` ile büyük harfle gir.
+
 ### Test modu ve canlı mod
 
 Anahtar yoksa uygulama **test modunda** açılır: yalnızca hazır örnekler çalışır, yanıtlar önceden yazılmıştır, para harcanmaz. Kitle sayıları ve gönderim yine gerçektir.
@@ -64,7 +66,7 @@ flowchart LR
 - **Belirsiz sonuç körlemesine tekrarlanmaz.** Yanıt gelmezse önce Valkey'e ve provider'a "bu gitti mi" diye sorulur. Öğrenilemezse kişi "Doğrulanamadı" olur.
 - **Kabul teslim değildir.** Kesin sonuç imzalı webhook'la, gelmezse kontrol işiyle öğrenilir.
 
-Kod clean architecture izler: `internal/domain` (kurallar), `internal/application` (use case'ler), `internal/infrastructure` (Postgres, River, Valkey, LLM, provider), `internal/presentation` (HTTP, işler). `cmd/` yalnızca bağlantıları kurar.
+`backend/` Go kodunu, `web/` arayüzü, `deploy/` Grafana dashboard'larını tutar. Backend clean architecture izler: `internal/domain` (kurallar), `internal/application` (use case'ler), `internal/infrastructure` (Postgres, River, Valkey, LLM, provider), `internal/presentation` (HTTP, işler). `cmd/` yalnızca bağlantıları kurar.
 
 - [DECISIONS.md](DECISIONS.md): kararlar ve nedenleri
 - [docs/adr/](docs/adr/): elenen seçenekler ve ölçümler

@@ -1,7 +1,7 @@
 name: smart-campaign-composer
 
 x-app: &app
-  build: .
+  build: ./backend
   image: smart-campaign-composer
   restart: unless-stopped
 

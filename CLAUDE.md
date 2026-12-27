@@ -47,6 +47,8 @@ Bu komutlar case'in şartıdır; adları ve davranışları korunur.
 
 ## Mimari
 
+Repo kökünde `backend/` (Go) ve `web/` (React) durur; `make` ve `docker compose` kökten çalışır. Aşağıdaki Go yolları `backend/` altındadır.
+
 Tek Go projesi, clean architecture (D38): `presentation` ve `infrastructure` → `application` → `domain`. Modular monolith kullanılmaz. Backend kodu yazmadan önce [docs/design/backend.md](docs/design/backend.md) dosyasını oku.
 
 - `api`, `worker` ve mock provider ayrı süreçlerdir. `cmd/` altı yalnızca bağlantıları kurar, iş kuralı içermez.

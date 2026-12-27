@@ -28,5 +28,5 @@ Yok, hemen başlanabilir.
 
 ## Comments
 
-- Bifrost `core` v1.21.0 yerel sahte sunucuyla denendi (`internal/infrastructure/llm/live_test.go`). 500, 429, 529 ve timeout'un her birinde tek istek gider, bitiş nedenleri ayırt edilir, token sayıları okunur.
+- Bifrost `core` v1.21.0 yerel sahte sunucuyla denendi (`backend/internal/infrastructure/llm/live_test.go`). 500, 429, 529 ve timeout'un her birinde tek istek gider, bitiş nedenleri ayırt edilir, token sayıları okunur.
 - Kalan: gerçek Opus 5.6'nın yanıtı ve segment kuralı şemasını kabul etmesi. Bunlar `AI_API_KEY` ister; bu yüzden kriterler işaretlenmedi.
