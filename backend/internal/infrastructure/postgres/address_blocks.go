@@ -2,8 +2,8 @@ package postgres
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -28,21 +28,32 @@ func (tx *transaction) OpenAddresses(ctx context.Context, channel domain.Channel
 	return nil
 }
 
-// NoteAddressFault implements delivery.Tx.
+// NoteAddressFaults implements delivery.Tx. The order of the customers is the same for everybody.
 // shortcut: two campaigns that fail with 30005 at the very same moment do not see each other, the next
 // failure closes the address then.
-func (tx *transaction) NoteAddressFault(ctx context.Context, f domain.AddressBlock) (domain.AddressBlock, error) {
-	if err := tx.enter(atAddresses); err != nil {
-		return f, err
+func (tx *transaction) NoteAddressFaults(ctx context.Context, faults []domain.AddressBlock) ([]domain.AddressBlock, error) {
+	if err := tx.enter(atAddresses); err != nil || len(faults) == 0 {
+		return nil, err
 	}
-	err := tx.QueryRow(ctx, `INSERT INTO address_blocks (customer_id, channel, address_hash, reason, provider_code, campaign_id, blocked_at)
-		SELECT c.id, $2, `+currentAddress+`, $3, $4, $5, CASE WHEN NOT $6 OR EXISTS (SELECT 1 FROM address_blocks a
-			WHERE a.customer_id = c.id AND a.channel = $2 AND a.campaign_id <> $5 AND a.reason = $3
+	rows, err := tx.Query(ctx, `INSERT INTO address_blocks (customer_id, channel, address_hash, reason, provider_code, campaign_id, blocked_at)
+		SELECT c.id, $2, `+currentAddress+`, f.reason, f.code, $3, CASE WHEN NOT f.needs_second OR EXISTS (SELECT 1 FROM address_blocks a
+			WHERE a.customer_id = c.id AND a.channel = $2 AND a.campaign_id <> $3 AND a.reason = f.reason
 				AND a.address_hash = `+currentAddress+` AND a.lifted_at IS NULL) THEN now() END
-		FROM customers c WHERE c.id = $1 ON CONFLICT DO NOTHING RETURNING blocked_at`,
-		f.CustomerID, f.Channel, f.Reason, f.ProviderCode, f.CampaignID, f.NeedsSecondCampaign()).Scan(&f.BlockedAt)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return f, fmt.Errorf("closing address: %w", err)
+		FROM unnest($1::bigint[], $4::text[], $5::text[], $6::boolean[]) AS f(customer_id, reason, code, needs_second)
+		JOIN customers c ON c.id = f.customer_id
+		ORDER BY c.id ON CONFLICT DO NOTHING
+		RETURNING customer_id, channel, reason, provider_code, campaign_id, blocked_at, lifted_at`,
+		column(faults, func(f domain.AddressBlock) domain.CustomerID { return f.CustomerID }),
+		faults[0].Channel, faults[0].CampaignID,
+		column(faults, func(f domain.AddressBlock) string { return string(f.Reason) }),
+		column(faults, func(f domain.AddressBlock) string { return f.ProviderCode }),
+		column(faults, domain.AddressBlock.NeedsSecondCampaign))
+	if err != nil {
+		return nil, fmt.Errorf("closing addresses: %w", err)
 	}
-	return f, nil
+	noted, err := pgx.CollectRows(rows, pgx.RowToStructByPos[domain.AddressBlock])
+	if err != nil {
+		return nil, fmt.Errorf("closing addresses: %w", err)
+	}
+	return slices.DeleteFunc(noted, func(b domain.AddressBlock) bool { return !b.IsClosed() }), nil
 }

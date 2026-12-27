@@ -38,6 +38,22 @@ func TestCampaignChannel_CountersFollowThePeople(t *testing.T) {
 		t.Errorf("not closed: %+v", ch.State())
 	}
 
+	cancelled, err := RestoreCampaignChannel(CampaignChannelState{
+		CampaignID: id, Channel: SMS, Status: ChannelCancelling, Target: 7, CancelReason: new(CancelledByUser),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting := []StatusCount{{Status: Pending, Count: 5}, {Status: Pending, Reason: ReasonRetry, Count: 2}}
+	cancelled.ReadCounters(waiting)
+	cancelled.SettleAll(waiting, AllSkipped(ChannelStopped))
+	if want := []StatusCount{
+		{Status: Pending, Count: -5}, {Status: Pending, Reason: ReasonRetry, Count: -2},
+		{Status: Skipped, Reason: string(ChannelStopped), Count: 7},
+	}; !slices.Equal(cancelled.Moves(), want) || cancelled.Settled() != 7 || !cancelled.CloseIfDone(now) {
+		t.Errorf("everybody ended: moves %+v, %+v", cancelled.Moves(), cancelled.State())
+	}
+
 	foreign := person(Sending, "")
 	foreign.Channel = Email
 	stranger := person(Sending, "")

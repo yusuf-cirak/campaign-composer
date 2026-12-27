@@ -13,9 +13,7 @@ import (
 func (c *Canceller) SkipWaiting(ctx context.Context, id domain.CampaignID, channel domain.Channel) (err error) {
 	ctx, span := obs.Start(ctx, "channel.cancel", obs.Campaign(id), obs.Channel(channel))
 	defer func() { obs.End(span, err) }()
-	n, err := endWaiting(ctx, c.store, c.log, id, channel, func(d domain.Delivery) domain.Delivery {
-		return d.Skipped(domain.ChannelStopped)
-	})
+	n, err := endWaiting(ctx, c.store, c.log, id, channel, domain.AllSkipped(domain.ChannelStopped))
 	if err != nil {
 		return err
 	}

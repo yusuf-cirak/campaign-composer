@@ -17,19 +17,24 @@ type settled struct {
 	isCampaignCompleted bool
 }
 
-// settle saves the new state of locked people together with their channel, and ends the channel and the
-// campaign when nothing is left to do.
+// settle saves the new state of locked people together with their channel.
 func settle(
 	ctx context.Context, tx Tx, ch domain.CampaignChannel, before, after []domain.Delivery, now time.Time,
 ) (s settled, err error) {
 	if err := count(ctx, tx, &ch, before, after); err != nil {
 		return s, err
 	}
-	s.isClosed = ch.CloseIfDone(now)
-	s.channel = ch.State()
 	if err := tx.SaveDeliveries(ctx, after); err != nil {
 		return s, err
 	}
+	return saveChannel(ctx, tx, ch, now)
+}
+
+// saveChannel has to follow the people and the counters. It ends the channel and the campaign when
+// nothing is left to do.
+func saveChannel(ctx context.Context, tx Tx, ch domain.CampaignChannel, now time.Time) (s settled, err error) {
+	s.isClosed = ch.CloseIfDone(now)
+	s.channel = ch.State()
 	if err := tx.SaveChannel(ctx, ch); err != nil || !s.isClosed {
 		return s, err
 	}
@@ -39,8 +44,15 @@ func settle(
 
 // count moves the counters by what changed, and reads the stored ones if the channel can still end.
 func count(ctx context.Context, tx Tx, ch *domain.CampaignChannel, before, after []domain.Delivery) error {
-	if err := ch.Settle(before, after); err != nil || !ch.IsOpen() {
+	if err := ch.Settle(before, after); err != nil {
 		return err
+	}
+	return readCounters(ctx, tx, ch)
+}
+
+func readCounters(ctx context.Context, tx Tx, ch *domain.CampaignChannel) error {
+	if !ch.IsOpen() {
+		return nil
 	}
 	counts, err := tx.Counters(ctx, *ch)
 	if err != nil {
@@ -53,7 +65,7 @@ func count(ctx context.Context, tx Tx, ch *domain.CampaignChannel, before, after
 // endWaiting ends everybody still waiting in a channel, in steps short enough to let others in between.
 func endWaiting(
 	ctx context.Context, store Transactor, log *zap.Logger,
-	id domain.CampaignID, channel domain.Channel, end func(domain.Delivery) domain.Delivery,
+	id domain.CampaignID, channel domain.Channel, end domain.Ending,
 ) (total int, err error) {
 	const step = 5000
 	for {
@@ -74,22 +86,22 @@ func endWaiting(
 }
 
 func endSome(
-	ctx context.Context, tx Tx, id domain.CampaignID, channel domain.Channel, limit int, end func(domain.Delivery) domain.Delivery,
+	ctx context.Context, tx Tx, id domain.CampaignID, channel domain.Channel, limit int, end domain.Ending,
 ) (n int, saved settled, err error) {
 	ch, err := tx.LockChannel(ctx, id, channel)
 	if err != nil {
 		return 0, saved, err
 	}
-	people, err := tx.LockNextWaiting(ctx, id, channel, limit)
+	before, err := tx.EndWaiting(ctx, ch, end, limit)
 	if err != nil {
 		return 0, saved, err
 	}
-	after := make([]domain.Delivery, len(people))
-	for i, d := range people {
-		after[i] = end(d)
+	ch.SettleAll(before, end)
+	if err := readCounters(ctx, tx, &ch); err != nil {
+		return 0, saved, err
 	}
-	saved, err = settle(ctx, tx, ch, people, after, time.Now())
-	return len(people), saved, err
+	saved, err = saveChannel(ctx, tx, ch, time.Now())
+	return ch.Settled(), saved, err
 }
 
 // completeCampaign follows a closed channel. Locking first lets the last two channels see each other.

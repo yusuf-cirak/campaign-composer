@@ -35,8 +35,9 @@ type Tx interface {
 
 	// LockWaiting returns those of the people who still wait.
 	LockWaiting(ctx context.Context, people []domain.DeliveryID) ([]domain.Delivery, error)
-	// LockNextWaiting returns at most limit people who wait in the channel, for a first or another attempt.
-	LockNextWaiting(ctx context.Context, id domain.CampaignID, channel domain.Channel, limit int) ([]domain.Delivery, error)
+	// EndWaiting ends at most limit people who wait in the channel, for a first or another attempt, without
+	// moving them through Go. It returns how they were counted. SaveChannel has to follow.
+	EndWaiting(ctx context.Context, ch domain.CampaignChannel, end domain.Ending, limit int) ([]domain.StatusCount, error)
 	// LockBatch returns the people of the batch who are in one of the states.
 	LockBatch(ctx context.Context, batch domain.BatchID, states ...domain.DeliveryStatus) ([]domain.Delivery, error)
 	// LockReported returns those of the batch and of the people who belong to the channel.
@@ -56,8 +57,9 @@ type Tx interface {
 
 	// OpenAddresses lifts the blocks of people who got a message.
 	OpenAddresses(ctx context.Context, channel domain.Channel, customers []domain.CustomerID) error
-	// NoteAddressFault keeps a permanent error. The returned block tells whether it closed the address now.
-	NoteAddressFault(ctx context.Context, fault domain.AddressBlock) (domain.AddressBlock, error)
+	// NoteAddressFaults keeps the permanent errors of one campaign channel and returns those that closed an
+	// address now. Two campaigns need two calls: the second has to see what the first one noted.
+	NoteAddressFaults(ctx context.Context, faults []domain.AddressBlock) (closed []domain.AddressBlock, err error)
 	WithdrawConsents(ctx context.Context, consents []domain.Consent) error
 
 	// LockCampaign has to follow when a channel was closed. Read the channels after it.

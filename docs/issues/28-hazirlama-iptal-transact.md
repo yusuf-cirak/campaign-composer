@@ -15,7 +15,7 @@ Son akışlar da `Transact` kullanır. Kampanyanın bitişine `Campaign` karar v
 ## Dikkat
 
 - HTTP API, tablolar ve gönderim davranışı değişmez.
-- Hazırlama ve iptalde satırlar Go'ya yüklenmez, toplu SQL kalır. **Sonuç:** Hazırlama böyledir. İptal ve süresi dolanlar bu ticket'tan önce de 5.000'erlik gruplarla yükleniyordu ve öyle kaldı; D54'e uymaz, karar bekliyor.
+- Hazırlama ve iptalde satırlar Go'ya yüklenmez, toplu SQL kalır.
 
 ## Kabul kriterleri
 
@@ -49,3 +49,17 @@ Süre, dönüşümlü üç koşu, her birinde 25 tekrar:
 | Hazırlama, p90 | 409-415 ms | 407-428 ms |
 | 5.000 kişiyi atlama, p50 | 62-63 ms | 62-65 ms |
 | 5.000 kişiyi atlama, p90 | 65-66 ms | 65-70 ms |
+
+## Sonradan düzeltilen
+
+Bu ticket kapanırken iptalde kalanlar ve süresi dolanlar hâlâ 5.000'erlik gruplarla Go'ya yükleniyordu. Bu D54'e uymuyordu, kullanıcı SQL'de kalmasına karar verdi. `EndWaiting` artık tek `UPDATE` çalıştırır (`TestCancel_HugeChannelSurvivesACrashAndBlocksNobody`, `TestErrors_PeopleExpireADayAfterTheLaunch`). Aynı işte kalıcı adres hataları da kişi başına bir sorgu yerine kampanya kanalı başına tek sorguyla yazılmaya başladı (`NoteAddressFaults`).
+
+Dönüşümlü üç koşu, p50:
+
+| | Önce | Sonra |
+|---|---|---|
+| Bekleyen 5.000 kişiyi atlama | 71-103 ms | 56-70 ms |
+| 900 sabit hat hatasını işleme | 287-303 ms | 57-59 ms |
+| 100 sabit hat hatasının sorgu sayısı | 109 | 10 |
+
+Denenip geri alınanlar: sayaçları tek sorguda yazmak sorguyu azalttı ama süreyi değiştirmedi. Webhook olaylarını tek sorguyla almak sıradan webhook'u 1-2 ms yavaşlattı.

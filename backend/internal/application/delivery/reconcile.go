@@ -31,9 +31,7 @@ func (r *Results) expire(ctx context.Context) (total int, err error) {
 		return 0, err
 	}
 	for _, c := range channels {
-		n, err := endWaiting(ctx, r.store, r.log, c.Campaign, c.Channel, func(d domain.Delivery) domain.Delivery {
-			return d.Failed(domain.Expired)
-		})
+		n, err := endWaiting(ctx, r.store, r.log, c.Campaign, c.Channel, domain.AllFailed(domain.Expired))
 		if total += n; err != nil {
 			return total, err
 		}

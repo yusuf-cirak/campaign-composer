@@ -450,6 +450,12 @@ func TestErrors_PeopleExpireADayAfterTheLaunch(t *testing.T) {
 	s.pause(domain.Channels[:]...)
 	old, recent := s.addCampaign(people{domain.SMS: 5200, domain.Email: 5}), s.addCampaign(people{domain.SMS: 5})
 	testkit.Exec(t, s.db, "UPDATE campaigns SET launched_at = now() - CASE WHEN id = $1 THEN interval '24 hours 1 minute' ELSE interval '23 hours' END", old)
+	// Whoever waits for a retry is counted apart, and expires all the same.
+	testkit.Exec(t, s.db, `UPDATE deliveries SET reason = 'retry', next_attempt_at = now() + interval '10 minutes', attempts = 1
+		WHERE id IN (SELECT id FROM deliveries WHERE campaign_id = $1 AND channel = 'sms' LIMIT 200)`, old)
+	testkit.Exec(t, s.db, "UPDATE campaign_stats SET count = count - 200 WHERE campaign_id = $1 AND channel = 'sms'", old)
+	testkit.Exec(t, s.db, `INSERT INTO campaign_stats (campaign_id, channel, status, reason, count)
+		VALUES ($1, 'sms', 'pending', 'retry', 200)`, old)
 	if err := s.results().Reconcile(t.Context()); err != nil {
 		t.Fatal(err)
 	}

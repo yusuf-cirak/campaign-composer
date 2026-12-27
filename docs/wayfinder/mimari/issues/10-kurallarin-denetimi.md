@@ -14,7 +14,7 @@ Yeni yapının hangi kurallarını otomatik test korur?
 
 ## Answer
 
-**Kullanıcının onayını bekliyor.** Kullanıcı 27 Aralık 2026'da bilgisayar başından ayrılırken "planlanmış olan işleri bitir, durmadan devam et" dedi. Aşağıdakiler ajanın önerileridir; soru soru onaylanmadı.
+Kullanıcı 27 Aralık 2026'da onayladı.
 
 | Kural | Koruma | Neden |
 |---|---|---|

@@ -152,15 +152,30 @@ func (tx *transaction) LockWaiting(ctx context.Context, people []domain.Delivery
 	return lockDeliveries(ctx, tx, "id = ANY($1) AND status = 'pending'", people)
 }
 
-// LockNextWaiting implements delivery.Tx.
-func (tx *transaction) LockNextWaiting(
-	ctx context.Context, id domain.CampaignID, channel domain.Channel, limit int,
-) ([]domain.Delivery, error) {
+// EndWaiting implements delivery.Tx. The lock of the channel keeps everybody else away from the people.
+func (tx *transaction) EndWaiting(
+	ctx context.Context, ch domain.CampaignChannel, end domain.Ending, limit int,
+) ([]domain.StatusCount, error) {
 	if err := tx.enter(atDeliveries); err != nil {
 		return nil, err
 	}
-	return lockDeliveries(ctx, tx, `id IN (SELECT id FROM deliveries
-		WHERE channel = $1 AND campaign_id = $2 AND status = 'pending' LIMIT $3)`, channel, id, limit)
+	s := ch.State()
+	rows, err := tx.Query(ctx, `WITH ended AS (
+			UPDATE deliveries SET status = $4, reason = $5, next_attempt_at = NULL, next_check_at = NULL
+			WHERE id IN (SELECT id FROM deliveries WHERE channel = $1 AND campaign_id = $2 AND status = 'pending' LIMIT $3)
+			RETURNING old.status, old.reason)
+		SELECT status, reason, count(*) FROM ended GROUP BY status, reason`, s.Channel, s.CampaignID, limit, end.Status, end.Reason)
+	if err != nil {
+		return nil, fmt.Errorf("ending everybody who waits: %w", err)
+	}
+	before, err := pgx.CollectRows(rows, pgx.RowToStructByPos[domain.StatusCount])
+	if err != nil {
+		return nil, fmt.Errorf("ending everybody who waits: %w", err)
+	}
+	for _, n := range before {
+		tx.unsettled[channelKey{s.CampaignID, s.Channel}] += int(n.Count)
+	}
+	return before, nil
 }
 
 // LockBatch implements delivery.Tx.
@@ -306,7 +321,7 @@ func writeDeliveries(ctx context.Context, tx *transaction, rows []domain.Deliver
 	return nil
 }
 
-func column[T any](rows []domain.Delivery, value func(domain.Delivery) T) []T {
+func column[R, T any](rows []R, value func(R) T) []T {
 	values := make([]T, len(rows))
 	for i, row := range rows {
 		values[i] = value(row)

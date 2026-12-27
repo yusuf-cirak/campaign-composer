@@ -17,7 +17,7 @@ Başlangıç noktası `prototype/transaction-provider` branch'idir; kod oradan b
 
 ## Answer
 
-**Kullanıcının onayını bekliyor.** Kullanıcı 27 Aralık 2026'da bilgisayar başından ayrılırken "planlanmış olan işleri bitir, durmadan devam et" dedi. Aşağıdakiler ajanın önerileridir; soru soru onaylanmadı.
+Kullanıcı 27 Aralık 2026'da onayladı.
 
 **Sıra.** Her adım ayrı bir ticket'tır ve bütün testler geçerken biter:
 

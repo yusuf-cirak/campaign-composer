@@ -83,6 +83,16 @@ func (d Delivery) become(status DeliveryStatus, reason string) Delivery {
 func (d Delivery) Skipped(reason SkipReason) Delivery { return d.become(Skipped, string(reason)) }
 func (d Delivery) Failed(reason FailReason) Delivery  { return d.become(Failed, string(reason)) }
 
+// Ending is one final state for everybody who still waits. SQL writes it, so it does not take the people
+// through Go. Like Skipped and Failed, it leaves no next attempt and no next check.
+type Ending struct {
+	Status DeliveryStatus
+	Reason string
+}
+
+func AllSkipped(reason SkipReason) Ending { return Ending{Skipped, string(reason)} }
+func AllFailed(reason FailReason) Ending  { return Ending{Failed, string(reason)} }
+
 func (d Delivery) claimed(batch BatchID) Delivery {
 	d = d.become(Sending, "")
 	d.BatchID, d.NotFoundAnswers = &batch, 0

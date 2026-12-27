@@ -128,6 +128,15 @@ func (c *CampaignChannel) Settle(before, after []Delivery) error {
 	return nil
 }
 
+// SettleAll moves the counters of people who all got the same end. It takes how they were counted before.
+func (c *CampaignChannel) SettleAll(before []StatusCount, end Ending) {
+	for _, n := range before {
+		c.count(n.Status, n.Reason, -n.Count)
+		c.count(end.Status, end.Reason, n.Count)
+		c.people += int(n.Count)
+	}
+}
+
 // Settled is the number of people whose changes the counters contain.
 func (c CampaignChannel) Settled() int { return c.people }
 

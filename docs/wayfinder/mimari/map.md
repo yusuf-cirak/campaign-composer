@@ -39,8 +39,8 @@ Yollar `backend/internal/` altındadır, satırlar `2ae1e4e` commit'ine göredir
 - [Klasör ve paket düzeni](issues/06-klasor-duzeni.md): `domain` ve `postgres` tek paket kalır, dosyalar kavrama ve tabloya göre ayrılır; yeni paket açılmaz, import kuralları aynıdır.
 - [Yeni yapının bir akışta denenmesi](issues/07-ornek-akis.md): transaction provider kesinleşti; gövde düz fonksiyondur, transaction kilit sırasını ve kapanışı kendisi denetler, sorgu ve süre bugünkü gibidir.
 - [Veritabanı ve API'nin ortak JSON biçimi](issues/09-ortak-json.md): API kendi tiplerini kullanır; veritabanı biçimi `domain` etiketlerinde kalır ve tek testle sabitlenir.
-- [Kuralların denetimi](issues/10-kurallarin-denetimi.md) (onay bekliyor): tablo-model eşleşmesini ve transaction dışına yazmayı test korur; dosya düzeni incelemeyle korunur.
-- [Taşıma sırası ve testlerin yeri](issues/11-tasima-sirasi.md) (onay bekliyor): JSON, modeller, gönderim turu, webhook, hazırlama ve iptal, en son adlar; her adımda sorgu sayısı ölçülür.
+- [Kuralların denetimi](issues/10-kurallarin-denetimi.md): tablo-model eşleşmesini ve transaction dışına yazmayı test korur; dosya düzeni incelemeyle korunur.
+- [Taşıma sırası ve testlerin yeri](issues/11-tasima-sirasi.md): JSON, modeller, gönderim turu, webhook, hazırlama ve iptal, en son adlar; her adımda sorgu sayısı ölçülür.
 - [Kararların belgelere ve ticket'lara yazılması](issues/08-belgeler-ve-ticketlar.md): belgeler güncel; kod işi `docs/issues/` 24-29 arasındadır.
 
 ## Not yet specified

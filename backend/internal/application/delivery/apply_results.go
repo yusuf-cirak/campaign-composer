@@ -170,16 +170,12 @@ func noteAddresses(ctx context.Context, tx Tx, changes []change) (closed []domai
 				return nil, err
 			}
 		}
-		for _, fault := range slices.SortedFunc(slices.Values(c.effects.Faults), func(a, b domain.AddressBlock) int {
-			return int(a.CustomerID - b.CustomerID)
-		}) {
-			block, err := tx.NoteAddressFault(ctx, fault)
+		if len(c.effects.Faults) > 0 {
+			blocks, err := tx.NoteAddressFaults(ctx, c.effects.Faults)
 			if err != nil {
 				return nil, err
 			}
-			if block.IsClosed() {
-				closed = append(closed, block)
-			}
+			closed = append(closed, blocks...)
 		}
 		optOuts = append(optOuts, c.effects.OptOuts...)
 	}

@@ -24,6 +24,7 @@ func TestTransact_RefusesStepsThatBreakItsRules(t *testing.T) {
 	batch := domain.NewBatchID()
 	testkit.Exec(t, s.db, "UPDATE deliveries SET status = 'sending', batch_id = $1", batch)
 	testkit.Exec(t, s.db, "UPDATE campaign_stats SET status = 'sending'")
+	waiting := campaignID(t, s.addCampaign(people{domain.Email: 1}))
 
 	// accept does the first half of a turn correctly, up to the change of the counters.
 	accept := func(ctx context.Context, tx delivery.Tx) (ch domain.CampaignChannel, before, after []domain.Delivery, err error) {
@@ -73,6 +74,14 @@ func TestTransact_RefusesStepsThatBreakItsRules(t *testing.T) {
 			_, _, _, err := accept(ctx, tx)
 			return err
 		}, "without their channel"},
+		"people ended by SQL without their channel": {func(ctx context.Context, tx delivery.Tx) error {
+			ch, err := tx.LockChannel(ctx, waiting, domain.Email)
+			if err != nil {
+				return err
+			}
+			_, err = tx.EndWaiting(ctx, ch, domain.AllSkipped(domain.ChannelStopped), 10)
+			return err
+		}, "without their channel"},
 		"a channel without the change of its counters": {func(ctx context.Context, tx delivery.Tx) error {
 			ch, _, _, err := accept(ctx, tx)
 			if err != nil {
@@ -116,8 +125,8 @@ func TestTransact_RefusesStepsThatBreakItsRules(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: %v", name, err)
 		}
-		if got := testkit.Query[string](t, s.db, "SELECT status FROM deliveries"); got != "sending" {
-			t.Errorf("%s: the delivery became %s", name, got)
+		if got := testkit.Query[string](t, s.db, "SELECT string_agg(status, ', ' ORDER BY status) FROM deliveries"); got != "pending, sending" {
+			t.Errorf("%s: the deliveries became %s", name, got)
 		}
 	}
 	// Only the invented state of this test is left. End it, so the common checks at the end hold.
