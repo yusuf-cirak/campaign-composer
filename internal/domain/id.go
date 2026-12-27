@@ -102,6 +102,7 @@ const (
 	NotFound
 	Conflict
 	Unprocessable
+	TooMany
 )
 
 func (e *Error) Error() string { return "domain: " + e.Code }
@@ -119,6 +120,7 @@ var (
 	ErrChannelStateChanged  = &Error{Kind: Conflict, Code: "channel_state_changed"}
 	ErrInvalidKey           = &Error{Kind: Conflict, Code: "invalid_key"}
 	ErrNotLaunchable        = &Error{Kind: Unprocessable, Code: "not_launchable"}
+	ErrTooManyStreams       = &Error{Kind: TooMany, Code: "rate_limited"}
 	ErrTestModeExampleOnly  = &Error{Kind: Unprocessable, Code: "test_mode_example_only"}
 )
 

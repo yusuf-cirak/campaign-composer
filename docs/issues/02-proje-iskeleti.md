@@ -1,6 +1,6 @@
 # 02: Proje iskeleti tek komutla açılır
 
-Status: ready-for-agent
+Status: done
 
 **Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §2, §8, §12; D15, D31, D32, D34, D37, D38, D41, D56, D57, D58, D60, D61, D62
 
@@ -44,7 +44,8 @@ Status: ready-for-agent
   - `TestOrigin_OnlyOwnPagesMayWrite`
 - [x] `obs.Start` ile açılan span'in ortak alanları alt span'lerde ve logda birer kez görünür; log `trace_id` ve `span_id` taşır (D61)
   - `telemetry_test.go`: `Start_FieldsReachChildSpansAndLogsOnce`
-- [ ] nginx `/events` yolunda tamponlama yapmaz ve 15 saniyelik `ping` arasında bağlantıyı kapatmaz; `/campaigns/:id` yenilenince sayfa açılır, 404 dönmez
+- [x] nginx `/events` yolunda tamponlama yapmaz ve 15 saniyelik `ping` arasında bağlantıyı kapatmaz; `/campaigns/:id` yenilenince sayfa açılır, 404 dönmez
+  - `TestWeb_LiveStreamPassesThroughNginx`
 - [x] İstemci IP'si span'lere yazılmaz
   - `TestErrors_AlwaysHaveACodeAndNeverDetails`
 - [x] SIGTERM alan servis süresi içinde kapanır, süren River işi biter

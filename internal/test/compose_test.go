@@ -340,13 +340,18 @@ type heldAI struct {
 	calls   atomic.Int64
 	started chan struct{}
 	answer  chan struct{}
+	partial func(call int64, kind string) string // what it writes before it waits
 }
 
 func newHeldAI(t *testing.T) *heldAI {
 	ai := &heldAI{started: make(chan struct{}, 10), answer: make(chan struct{}, 10)}
-	ai.Server = httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+	ai.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
-		ai.calls.Add(1)
+		n := ai.calls.Add(1)
+		if ai.partial != nil {
+			_, _ = io.WriteString(w, ai.partial(n, strings.TrimPrefix(r.URL.Path, "/")))
+			_ = http.NewResponseController(w).Flush()
+		}
 		ai.started <- struct{}{}
 		select {
 		case <-ai.answer:
@@ -376,6 +381,14 @@ func (s *stack) passTime() {
 	testkit.Exec(s, s.db, "UPDATE river.river_job SET attempted_at = attempted_at - interval '10 minutes' WHERE state = 'running'")
 }
 
+// waitForBlocked waits until a session of this database stops at a lock.
+func (s *stack) waitForBlocked() {
+	s.Helper()
+	testkit.Eventually(s, 30*time.Second, "a session to stop at the lock", func() bool {
+		return testkit.Query[int](s, s.db, "SELECT count(*) FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0 AND datname = current_database()") == 1
+	})
+}
+
 func freeAddr(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -391,7 +404,7 @@ func TestCrash_KilledAPIDoesNotStopTheGeneration(t *testing.T) {
 	ai := newHeldAI(t)
 	s := newStack(t, stackOptions{template: testkit.Empty, noWorker: true})
 	addr := freeAddr(t)
-	api := startSelf(t, "api", dbEnv+"="+s.db.URL, addrEnv+"="+addr)
+	api := startSelf(t, "api", dbEnv+"="+s.db.URL, valkeyEnv+"="+testkit.ValkeyAddr(t), addrEnv+"="+addr)
 	testkit.Eventually(t, 30*time.Second, "the api to listen", func() bool {
 		response, err := http.Get("http://" + addr + "/api/meta")
 		if err == nil {
@@ -431,9 +444,7 @@ func TestCrash_StoredAnswerIsUsedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	ai.answer <- struct{}{}
-	testkit.Eventually(t, 30*time.Second, "the worker to stop at the lock", func() bool {
-		return testkit.Query[int](t, s.db, "SELECT count(*) FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0 AND datname = current_database()") == 1
-	})
+	s.waitForBlocked()
 	stop()
 	if !testkit.Query[bool](t, s.db, "SELECT raw_response IS NOT NULL FROM ai_calls") {
 		t.Fatal("the answer was not stored before the result")

@@ -15,8 +15,8 @@ import (
 
 // DraftPart is a piece of one text field, in the order it was written.
 type DraftPart struct {
-	Field string `json:"field"`
-	Delta string `json:"delta"`
+	Field string
+	Delta string
 }
 
 const (

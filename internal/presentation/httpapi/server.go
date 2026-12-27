@@ -35,6 +35,8 @@ type Options struct {
 	IsLiveMode bool
 	Composer   *composer.Service
 	Campaigns  *campaign.Service
+	Live       *campaign.Live
+	Feed       *composer.Feed
 	Policy     domain.ContentPolicy
 	ButtonURL  string
 }
@@ -114,6 +116,7 @@ var statusOf = map[domain.Kind]int{
 	domain.NotFound:      fiber.StatusNotFound,
 	domain.Conflict:      fiber.StatusConflict,
 	domain.Unprocessable: fiber.StatusUnprocessableEntity,
+	domain.TooMany:       fiber.StatusTooManyRequests,
 }
 
 // codeOf names the errors that Fiber raises on its own.

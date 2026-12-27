@@ -483,7 +483,7 @@ Gövde: `{"code": "…"}`; 500'de ayrıca `trace_id` bulunur. Fiber'ın kendi ha
 - Yeni bağlantının ilk `state` olayı, bir saniyeden yeni ortak okuma varsa odur, yoksa taze okumadır.
 - Kampanya 10 saniye boyunca Postgres'ten okunamazsa `api` onun akışlarını kapatır; tek bir hatalı okuma akışı kapatmaz.
 - Her yazmanın süresi 10 saniyedir; okumayan istemcinin akışı kapanır. Kimlik başına en fazla 20 akış açılır, fazlası 429 alır.
-- Fiber'ın yorum satırı olan kendi sinyali kapatılır. İstek timeout'u bu yola uygulanmaz.
+- Sunucu kopan tarayıcıyı ancak yazınca fark eder. Bu yüzden 2 saniyede bir yorum satırı da yollar; yoksa kapanan sekme 20 akışlık hakkı bir sonraki `ping`'e kadar tutardı. Ekran bu satırları görmez. İstek timeout'u bu yola uygulanmaz.
 - Ekranın yeniden bağlanma, sekme ve cache kuralları D52'dedir.
 
 ## 9. Mock provider

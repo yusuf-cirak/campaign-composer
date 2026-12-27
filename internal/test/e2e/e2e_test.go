@@ -2,11 +2,17 @@
 package e2e
 
 import (
+	"bufio"
+	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"os"
 	"strings"
 	"testing"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
 )
 
 func baseURL(t *testing.T) string {
@@ -45,4 +51,62 @@ func TestWeb_ReachesAPIAndServesPages(t *testing.T) {
 			t.Errorf("%s is reachable from outside: %d", path, status)
 		}
 	}
+}
+
+// The stream has to pass nginx at once and stay open between two pings.
+func TestWeb_LiveStreamPassesThroughNginx(t *testing.T) {
+	url := baseURL(t)
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := http.Client{Jar: jar, Timeout: time.Minute}
+	id := domain.NewGenerationID().String()
+	request, err := http.NewRequest(http.MethodPost, url+"/api/campaigns", strings.NewReader(`{"prompt":`+firstExample(t, url)+`}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Idempotency-Key", id)
+	created, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = created.Body.Close()
+	if created.StatusCode != http.StatusOK {
+		t.Fatalf("creating answers %d", created.StatusCode)
+	}
+	begin := time.Now()
+	stream, err := client.Get(url + "/api/campaigns/" + id + "/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stream.Body.Close() }()
+	seen := map[string]int{}
+	lines := bufio.NewScanner(stream.Body)
+	lines.Buffer(nil, 1<<20)
+	for seen["ping"] < 2 && lines.Scan() {
+		if name, isEvent := strings.CutPrefix(lines.Text(), "event: "); isEvent {
+			if seen[name]++; name == "state" && seen[name] == 1 && time.Since(begin) > 5*time.Second {
+				t.Errorf("the first state took %v", time.Since(begin))
+			}
+		}
+	}
+	if seen["ping"] < 2 || seen["state"] < 2 || seen["draft"] < 2 {
+		t.Errorf("events after %v: %v, %v", time.Since(begin), seen, lines.Err())
+	}
+}
+
+// firstExample returns the JSON text of a prompt that test mode accepts.
+func firstExample(t *testing.T, url string) string {
+	t.Helper()
+	_, body := get(t, url+"/api/meta")
+	var meta struct {
+		Prompts []struct {
+			Text json.RawMessage `json:"text"`
+		} `json:"example_prompts"`
+	}
+	if err := json.Unmarshal([]byte(body), &meta); err != nil || len(meta.Prompts) == 0 {
+		t.Fatalf("%v: %s", err, body)
+	}
+	return string(meta.Prompts[0].Text)
 }

@@ -21,7 +21,7 @@ import (
 const drain = 130 * time.Second
 
 // mockPace makes the texts of test mode appear at about the speed of a real AI.
-const mockPace = 40 * time.Millisecond
+const mockPace = 80 * time.Millisecond
 
 func main() {
 	if err := run(); err != nil {

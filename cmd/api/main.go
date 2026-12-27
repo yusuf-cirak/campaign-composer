@@ -10,6 +10,7 @@ import (
 	"smart-campaign-composer/internal/domain"
 	"smart-campaign-composer/internal/infrastructure/bootstrap"
 	"smart-campaign-composer/internal/infrastructure/config"
+	"smart-campaign-composer/internal/infrastructure/valkey"
 	"smart-campaign-composer/internal/presentation/httpapi"
 )
 
@@ -42,6 +43,8 @@ func run() error {
 		Log: shared.Log, IsLiveMode: cfg.LiveMode,
 		Composer:  composer.New(shared.DB, shared.Log, !cfg.LiveMode),
 		Campaigns: campaign.New(shared.DB),
+		Live:      campaign.NewLive(shared.DB, shared.Log, campaign.DefaultLiveTimings),
+		Feed:      composer.NewFeed(valkey.NewDrafts(shared.Valkey), shared.Log),
 		Policy:    domain.ContentPolicy{AllowedDomains: cfg.AllowedDomains}, ButtonURL: cfg.ButtonURL,
 	})
 	shared.Log.Info("api is ready")

@@ -32,6 +32,7 @@ func (s *server) routeCampaigns(api fiber.Router) {
 	api.Post("/campaigns", s.create)
 	api.Get("/campaigns", s.list)
 	api.Get("/campaigns/:id", s.get)
+	api.Get("/campaigns/:id/events", s.events)
 	api.Post("/campaigns/:id/acknowledge-unsupported", s.acknowledge)
 	api.Post("/campaigns/:id/audience/revise", s.reviseAudience)
 	api.Post("/campaigns/:id/content/generate", s.generateTexts)

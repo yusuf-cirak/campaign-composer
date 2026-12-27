@@ -47,7 +47,7 @@ func TestMain(m *testing.M) {
 	case "worker":
 		must(runWorker(context.Background(), os.Getenv(dbEnv), os.Getenv(valkeyEnv), remoteAI{os.Getenv(aiEnv)}, zap.NewNop()))
 	case "api":
-		app, _, err := newAPI(context.Background(), os.Getenv(dbEnv), false, zap.NewNop())
+		app, _, err := newAPI(context.Background(), os.Getenv(dbEnv), os.Getenv(valkeyEnv), false, zap.NewNop())
 		must(err)
 		must(httpapi.Listen(app, os.Getenv(addrEnv))(context.Background()))
 	}
@@ -68,15 +68,22 @@ func openStore(ctx context.Context, url string) (*postgres.DB, func(), error) {
 	return postgres.New(pool, jobs), pool.Close, err
 }
 
-func newAPI(ctx context.Context, url string, isLive bool, log *zap.Logger) (*fiber.App, func(), error) {
-	store, stop, err := openStore(ctx, url)
+func newAPI(ctx context.Context, url, cache string, isLive bool, log *zap.Logger) (*fiber.App, func(), error) {
+	store, closeStore, err := openStore(ctx, url)
 	if err != nil {
 		return nil, nil, err
 	}
+	client, err := valkey.Open(cache, log)
+	if err != nil {
+		return nil, nil, err
+	}
+	stop := func() { client.Close(); closeStore() }
 	return httpapi.New(httpapi.Options{
 		Log: log, IsLiveMode: isLive,
 		Composer:  composer.New(store, log, !isLive),
 		Campaigns: campaign.New(store),
+		Live:      campaign.NewLive(store, log, campaign.LiveTimings{Every: 100 * time.Millisecond, GiveUp: 2 * time.Second}),
+		Feed:      composer.NewFeed(valkey.NewDrafts(client), log),
 		Policy:    domain.ContentPolicy{AllowedDomains: []string{"magaza.example"}},
 		ButtonURL: "https://magaza.example/sepet",
 	}), stop, nil
@@ -162,6 +169,7 @@ type stackOptions struct {
 	log      *zap.Logger
 	isLive   bool
 	noWorker bool
+	cache    string // the shared Valkey unless set
 }
 
 // stack is api and worker in this process over real Postgres and Valkey.
@@ -179,8 +187,11 @@ func newStack(t testing.TB, o stackOptions) *stack {
 	if o.ai == nil {
 		o.ai = llm.Mock{}
 	}
+	if o.cache == "" {
+		o.cache = testkit.ValkeyAddr(t)
+	}
 	db := testkit.NewDB(t, o.template)
-	app, closeStore, err := newAPI(t.Context(), db.URL, o.isLive, o.log)
+	app, closeStore, err := newAPI(t.Context(), db.URL, o.cache, o.isLive, o.log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,10 +203,9 @@ func newStack(t testing.TB, o stackOptions) *stack {
 	go func() { _ = app.Listener(listener, fiber.ListenConfig{DisableStartupMessage: true}) }()
 	t.Cleanup(func() { _ = app.ShutdownWithTimeout(time.Second) })
 	if !o.noWorker {
-		cache := testkit.ValkeyAddr(t)
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
-		go func() { done <- runWorker(ctx, db.URL, cache, o.ai, o.log) }()
+		go func() { done <- runWorker(ctx, db.URL, o.cache, o.ai, o.log) }()
 		t.Cleanup(func() {
 			cancel()
 			if err := <-done; err != nil {
@@ -365,11 +375,23 @@ func (a remoteAI) Write(ctx context.Context, call composer.Call, onText func(str
 		return composer.Answer{}, err
 	}
 	defer func() { _ = response.Body.Close() }()
-	body, err := io.ReadAll(response.Body)
-	if err != nil || response.StatusCode != http.StatusOK {
-		return composer.Answer{}, errors.Join(err, errors.New("the test gave no answer"))
+	piece := make([]byte, 1024)
+	for {
+		n, err := response.Body.Read(piece)
+		if n > 0 {
+			onText(string(piece[:n]))
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return composer.Answer{}, err
+		}
 	}
-	return llm.Mock{}.Write(ctx, call, func(string) { onText(string(body)) })
+	if response.StatusCode != http.StatusOK {
+		return composer.Answer{}, errors.New("the test gave no answer")
+	}
+	return llm.Mock{}.Write(ctx, call, func(string) {})
 }
 
 // startSelf runs this test program as another process.
