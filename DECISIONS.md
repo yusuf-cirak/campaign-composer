@@ -585,12 +585,16 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 **Karar:** Dört katman vardır: `domain`, `application`, `infrastructure`, `presentation`. Bağımlılık içe doğrudur; somut servisleri interface'lere yalnızca `cmd` bağlar. Use case'ler `composer`, `campaign` ve `delivery` paketlerindedir, `domain` tek pakettir. `api`, `worker` ve `mock-provider` ayrı programlardır.
 
 - Interface'i kullanan use case paketi tanımlar; tablo başına repository yazılmaz.
-- Use case transaction görmez. Değişikliğin tamamını tek metotla kaydeder; transaction `infrastructure/postgres` içinde pgx ile yazılır, ORM kullanılmaz.
+- **Tek adımda kaydedilen değişiklik** tek metotla kaydedilir; use case transaction görmez.
+- **Birçok nesneyi değiştiren `delivery` akışları** `store.Transact(ctx, func(tx Tx) error)` kullanır. Adımların sırası use case'tedir. Gövde, dıştaki store'u ve provider'ı göremeyen bir paket fonksiyonudur. Transaction, kilit sırasını (D55) bozan adımı ve eksik kapanış kontrolünü çalışırken reddeder.
+- Transaction'ı `infrastructure/postgres` pgx ile yazar, ORM kullanılmaz.
+- Use case "fiil + nesne" adlı bir metottur ve kendi dosyasındadır. SQL dosyaları tabloya göre adlandırılır.
+- API yanıtları kendi tiplerini kullanır. JSONB kolonlarının biçimi `domain` tiplerinin etiketlerindedir ve bir testle sabitlenir.
 - Bağımlılık yönünü `make test` içindeki bir Go testi denetler.
 - Go projesi `go.mod` ile birlikte `backend/`, arayüz `web/` altındadır. `make` ve `docker compose` kökten çalışır.
 - Modular monolith yapılmaz. Design pattern yalnızca somut bir sorunu çözüyorsa kullanılır.
 
-**Neden:** Webhook işleme tek transaction'da gönderime, sayaca, izne, kapalı adrese ve kampanyaya yazar; alanlara bölünmüş bir düzen bunu böler. Kayıt tek metotta olunca, bir yazmanın yanlışlıkla transaction dışında kalıp zinciri koparması önlenir.
+**Neden:** Webhook işleme tek transaction'da gönderime, sayaca, izne, kapalı adrese ve kampanyaya yazar; alanlara bölünmüş bir düzen bunu böler. Bu akışların kararları `postgres` içinde kalınca okuyan, uygulamanın ne yaptığını use case'te göremiyordu; adımlar bu yüzden `application`'a taşındı.
 
 **Kod düzeni:** [docs/design/backend.md](docs/design/backend.md)
 
@@ -616,8 +620,10 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Elenen seçenekler:** [ADR 0035](docs/adr/0035-test-yaklasimi.md)
 
-### D54. Durumu olan dört nesne vardır, geçiş kuralı yalnızca Go kodundadır
-**Karar:** Kampanya, üretim, kampanya kanalı ve gönderim. Müşteri nesne değildir; yalnızca seçilir ve okunur.
+### D54. Yazılan her tablonun `domain`'de bir modeli vardır, geçiş kuralı yalnızca Go kodundadır
+**Karar:** Uygulamanın satır eklediği veya değiştirdiği 12 tablonun her biri bir `domain` modeline karşılık gelir ([liste](docs/design/backend.md)). Bir test, modeli olmayan tabloyu reddeder.
+
+- **SQL'de kalan kurallar:** Go'ya taşınması ek sorgu isteyen veya limiti tek cümleyle koruyan kurallar (tekrar önceliği, gönderim aralığı, adresin kapanması, AI bütçesi). Sayıları `domain`'den alırlar.
 
 - **Kopya yoktur:** Başlatılmış kampanya değişmediği için kuralı ve metni ikinci bir tabloya kopyalanmaz.
 - **Durum olayı yoktur:** Kampanyanın durumu, onu değiştiren transaction'da yazılır.
@@ -627,7 +633,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 - **Kurala uymayan metin** saklanır ve gösterilir, ama kampanya başlatılamaz. Sorunlar saklanmaz, her okumada hesaplanır. İstenenden farklı indirim yalnızca uyarıdır.
 - **Başarısız kampanya** hangi aşamada kaldığını saklar. Alıcı hazırlama kendiliğinden 5 kez denenir; sonra kampanya kesin olarak `failed` olur ve **Tekrar dene** çalışmaz.
 
-**Neden:** Kural tek yerde olunca kod ile SQL ayrışamaz. Durum olayla değişseydi mesajlar giderken ekranda "Alıcılar hazırlanıyor" yazabilirdi. Aşama bilinmeseydi, eski bir başarısız üretimi yeniden denemek başlatılmış kampanyayı canlandırıp AI'a para harcatabilirdi.
+**Neden:** Modeli olmayan tablonun kuralı SQL'de gizli kalıyordu. Kural tek yerde olunca kod ile SQL ayrışamaz. Durum olayla değişseydi mesajlar giderken ekranda "Alıcılar hazırlanıyor" yazabilirdi. Aşama bilinmeseydi, eski bir başarısız üretimi yeniden denemek başlatılmış kampanyayı canlandırıp AI'a para harcatabilirdi.
 
 **Elenen seçenekler:** [ADR 0027](docs/adr/0027-domain-modeli.md)
 

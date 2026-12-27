@@ -9,13 +9,13 @@ Go projesinin tamamı, `go.mod` ve `Dockerfile` dahil, `backend/` altındadır (
 ```
 cmd/{api,worker,mock-provider}/   her biri ayrı program; yalnızca bağlantıları kurar
 internal/
-  domain/            tek paket, konuya göre dosyalar: kurallar, durumlar, içerik kontrolü
+  domain/            tek paket, her kavram kendi dosyasında
   application/       use case'ler ve ihtiyaç duydukları interface'ler
     composer/        kampanya oluşturma, talimatla düzeltme, eksik metin, tekrar dene, AI işi
     campaign/        elle düzenleme, kanallar, başlatma, okuma
     delivery/        hazırlama, gönderim, webhook, kontrol, iptal, kapanış
   infrastructure/    application'daki interface'leri uygular
-    postgres/        bütün SQL, migration'lar ve transaction'lar
+    postgres/        bütün SQL, tabloya göre dosyalar; migration'lar ve transaction
     river/           iş tipleri, ekleme ve client
     valkey/  llm/  provider/  telemetry/  config/
     bootstrap/       ortak açılış (`Open`) ve süreç yaşam döngüsü (`Run`)
@@ -51,8 +51,17 @@ internal/
 |---|---|---|
 | `Campaign` | `campaigns` | Düzenleme, başlatma koşulları, üretim kilidi, `version` |
 | `Generation` | `ai_calls` | En fazla 2 çalıştırma, tekrar dene |
-| `CampaignChannel` | `campaign_channels` | İptal ve kapanış |
+| `CampaignChannel` | `campaign_channels`, `campaign_stats` | İptal, kapanış ve gönderimlerle birlikte değişen sayaçlar |
 | `Delivery` | `deliveries` | Bir mesajın durumu ve tekrar hakkı |
+| `SendChain` | `channel_state` | Yeni bekleme eskisini kısaltmaz; sıradaki işin anı |
+| `AddressBlock` | `address_blocks` | Not edildi, kapandı, açıldı |
+| `Consent` | `customer_consents` | Kayıt yoksa izin yoktur |
+| `AIBudget` | `ai_budget` | Ayrılan ve harcanan toplam günlük limiti aşmaz |
+| `WebhookEvent` | `webhook_events` | Olay bir kez işlenir |
+| `Customer`, `Behavior` | `customers`, `customer_behaviors` | Yalnızca seed yazar |
+
+- Bir test, uygulamanın yazdığı her tablonun bu listede olduğunu denetler.
+- `SendChain`, `AddressBlock` ve `AIBudget`'ta son kararı SQL'in verdiği kurallar vardır (D54); model durumu, adları ve sayıları taşır.
 
 - Kural, metin, `brief` ve sayılar `Campaign` içindeki değerlerdir.
 - Kampanya, üretim, müşteri, gönderim ve batch ID'leri ayrı Go tipleridir: `type ID[T any] uuid.UUID`, `type CampaignID = ID[campaignTag]`. `String`, `MarshalText` ve `UnmarshalText` bir kez yazılır; bunlar olmazsa JSON'a base64 yazılır.
@@ -67,7 +76,9 @@ internal/
 ## Interface'ler
 
 - Onu kullanan `application` paketi tanımlar. Küçüktür ve use case'in ihtiyacına göredir; tablo başına repository yazılmaz.
-- Metot adı bir iş adımıdır: `ClaimBatch`, `SaveTurn`.
+- Metot adı bir iş adımıdır.
+- **`Tx`:** Çok nesneli `delivery` akışlarının adımlarını sunar (D38). Zincirin sonu tek adımdır, `ContinueChain`: işi bitirir, bekleyene bakar, sonrakini ekler. Log ve metriği, `Transact` başarıyla dönünce use case yazar.
+- `Transact` gövdesinde metodun alıcısı (`s`, `r`) kullanılamaz; bir test bunu denetler.
 - "Bu olay bu durumu neye çevirir?" kararını `domain` verir. SQL yalnızca seçer, kilitler ve koşullu yazar.
 - LLM'in gerçek ve mock hali aynı interface'i uygular; `AI_API_KEY` varsa `cmd` gerçeğini bağlar (D37). Mesaj provider'ının tek uygulaması HTTP istemcisidir; her iki modda da `mock-provider` programına gider. Sözleşme örnekleri `internal/contract/testdata/provider/` altındaki elle yazılmış JSON dosyaları ve sabit bir imza örneğidir; istemci, webhook girişi ve mock bunlara karşı test edilir. Ekranla ortak örnekler `internal/contract/testdata/api/` altındadır: yanıtları Go testi, istekleri `web/` testi üretir, öteki taraf okur (D60).
 

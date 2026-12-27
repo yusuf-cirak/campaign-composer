@@ -53,7 +53,8 @@ Tek Go projesi, clean architecture (D38): `presentation` ve `infrastructure` →
 
 - `api`, `worker` ve mock provider ayrı süreçlerdir. `cmd/` altı yalnızca bağlantıları kurar, iş kuralı içermez.
 - Durum değişikliği ve onu izleyen River işi aynı transaction'da yazılır.
-- Use case transaction görmez; değişikliğin tamamını tek metotla kaydeder. Transaction'ı `infrastructure/postgres` pgx ile yazar, ORM kullanılmaz.
+- Tek adımda kaydedilen değişiklik tek metotla kaydedilir. Birçok nesneyi değiştiren `delivery` akışları `Transact` kullanır; gövdesi dıştaki store'u göremeyen düz bir fonksiyondur (D38). Transaction'ı `infrastructure/postgres` pgx ile yazar, ORM kullanılmaz.
+- Uygulamanın yazdığı her tablonun `domain`'de bir modeli vardır (D54).
 - Interface'i kullanan use case paketi tanımlar. Tablo başına repository yazılmaz.
 - Design pattern yalnızca somut bir sorunu çözüyorsa kullanılır.
 

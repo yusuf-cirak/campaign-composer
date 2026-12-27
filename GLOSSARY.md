@@ -12,6 +12,9 @@ _Kullanma_: kullanıcı, abone
 Müşterinin tarihli bir eylemi. Örneğin sepete ekleme veya satın alma.
 _Kullanma_: event, aktivite
 
+**Davranış türü** (`behavior type`):
+Katalogdaki bir davranış çeşidi ve onun taşıdığı özellikler.
+
 **Katalog** (`catalog`):
 Kuralda kullanılabilen alanların, davranışların ve operatörlerin tam listesi.
 
@@ -30,7 +33,7 @@ _Kullanma_: toplam kişi
 **İzin** (`consent`):
 Müşterinin bir kanaldan mesaj almayı kabul etmesi. Her kanal için ayrıdır.
 
-**Kapalı adres** (`blocked address`):
+**Kapalı adres** (`address block`):
 Kalıcı hata verdiği için bir kanalda artık mesaj yollanmayan telefon veya email. İzinden farklıdır: kişi reddetmemiştir, adres çalışmıyordur.
 
 **Desteklenmeyen koşul** (`unsupported condition`):
@@ -73,6 +76,9 @@ Pazarlamacının kampanyayı onaylayıp gönderime vermesi. Geri alınamaz, ama 
 **Üretim** (`generation`):
 Bir niyet için AI'ın kural veya metin yazması. Bir kampanyada aynı anda tek üretim çalışır.
 
+**AI bütçesi** (`ai budget`):
+Bir günde AI çağrılarına ayrılabilecek en yüksek tutar ve o gün ayrılan ve harcanan para.
+
 **Taslak akışı** (`draft stream`):
 AI yazarken ekrana gelen, henüz doğrulanmamış metin parçaları. Kaybolması sonucu etkilemez.
 
@@ -93,6 +99,10 @@ Provider'a tek istekte giden, aynı kampanyanın aynı kanalına ait en fazla 10
 
 **Gönderim zinciri** (`send chain`):
 Bir kanalda art arda çalışan ve her biri bir batch gönderen işler. Her kanalda tek zincir vardır.
+
+**Kanal beklemesi** (`pause`):
+Provider hatası nedeniyle bir kanalda bütün kampanyaların gönderiminin geçici olarak durması. Süresi dolunca kendiliğinden biter.
+_Kullanma_: iptal, durdurma
 
 **Tur** (`turn`):
 Gönderim zincirinin bir kampanya seçip bir batch göndermesi.

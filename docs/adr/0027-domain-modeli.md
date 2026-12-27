@@ -1,11 +1,14 @@
-# Durumu olan dört nesne vardır, kopya tablo ve durum olayı yoktur
+# Yazılan her tablonun modeli vardır, kopya tablo ve durum olayı yoktur
 
-Modular monolith'ten vazgeçilince (D38) ondan kalan iki parça gereksizleşti: başlatmada kampanyayı kopyalayan `jobs` tablosu ve modüller arası durum olayları. Nesneler, ekranların takip ettiği şeylere göre belirlendi.
+Modular monolith'ten vazgeçilince (D38) ondan kalan iki parça gereksizleşti: başlatmada kampanyayı kopyalayan `jobs` tablosu ve modüller arası durum olayları. Nesneler önce ekranların takip ettiği dört şeye göre belirlendi: kampanya, üretim, kampanya kanalı, gönderim. Kapalı adres, izin, kanal beklemesi ve AI bütçesinin kuralları bu yüzden SQL'de gizli kaldı. 27 Aralık 2026'da yazılan her tablo bir model aldı.
 
 Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D54.
 
 ## Elenen seçenekler
 
+- **Modeli yalnızca kuralı olan tabloya vermek:** Hangi tablonun modeli olduğu her seferinde tartışılır, test yazılamaz.
+- **Bütün kuralları Go'ya taşımak:** Adres kapatma ve kampanya sırası ek sorgu ister; AI bütçesinde iki çağrı limiti birlikte aşabilir.
+- **JSONB kolonları için ayrı tipler:** Dört tipin kopyasını ve çeviri kodunu ister. Biçimi sabitleyen tek test aynı korumayı verir.
 - **`jobs` tablosunda kopya:** Kampanya `queued` olduktan sonra değişmediği için kopya hep aynı kalır. Koruduğu tek şey, `status = 'ready'` koşulu unutulan bir düzenlemedir; onu tek kayıt metodu ve test karşılar.
 - **Durum olayları (`campaign.launched`, `delivery.expanded`, `delivery.completed`, `delivery.failed`):** Ayrı iş gecikirse mesajlar giderken ekranda "Alıcılar hazırlanıyor" yazar.
 - **Geçiş kuralını SQL'de de yazmak:** Biri değişip öbürü unutulursa kural sessizce ayrışır.
