@@ -34,6 +34,13 @@ type ChannelTarget struct {
 type Store interface {
 	Snapshot(ctx context.Context, id domain.CampaignID) (Snapshot, error)
 	Summaries(ctx context.Context, owner domain.OwnerID, limit int) ([]Summary, error)
+
+	Campaign(ctx context.Context, id domain.CampaignID) (domain.Campaign, error)
+	// SaveCampaign reports false when the row is no longer in the state it was read in.
+	SaveCampaign(ctx context.Context, c domain.Campaign) (bool, error)
+	CountAudience(
+		ctx context.Context, rule domain.Rule, selected []domain.Channel, includeBlocked bool,
+	) (domain.RecipientCounts, error)
 }
 
 // Service reads and edits campaigns.

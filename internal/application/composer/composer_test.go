@@ -90,7 +90,7 @@ func TestReadTexts_NeedsEveryAskedChannel(t *testing.T) {
 	}
 	for name, raw := range map[string]string{
 		"missing email": `{"sms_text":"Merhaba"}`,
-		"endless text":  `{"sms_text":"` + strings.Repeat("x", maxFieldLength+1) + `","email":{"subject":"a","heading":"b","paragraphs":["c"],"button_text":"d"}}`,
+		"endless text":  `{"sms_text":"` + strings.Repeat("x", 5001) + `","email":{"subject":"a","heading":"b","paragraphs":["c"],"button_text":"d"}}`,
 	} {
 		if _, err := readTexts(raw, domain.Channels[:]); err == nil {
 			t.Errorf("%s was accepted", name)

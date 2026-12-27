@@ -24,6 +24,9 @@ func New(o Options) *river.Workers {
 	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.CleanupArgs]) error {
 		return o.Cleanup.Run(ctx)
 	}))
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.WatchArgs]) error {
+		return o.Generator.ReleaseOrphans(ctx)
+	}))
 	river.AddWorker(workers, &generate{generator: o.Generator})
 	return workers
 }
@@ -43,6 +46,7 @@ func (w *generate) Work(ctx context.Context, job *river.Job[jobs.GenerateArgs]) 
 func Periodic() []*river.PeriodicJob {
 	return []*river.PeriodicJob{
 		every(time.Hour, jobs.CleanupArgs{}),
+		every(time.Minute, jobs.WatchArgs{}),
 	}
 }
 

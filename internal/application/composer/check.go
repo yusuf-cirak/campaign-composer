@@ -13,10 +13,8 @@ import (
 )
 
 const (
-	maxNoteLength  = 300 // reasons, conditions and brief fields are one or two sentences
-	maxNotes       = 20
-	maxFieldLength = 5000
-	maxParagraphs  = 10
+	maxNoteLength = 300 // reasons, conditions and brief fields are one or two sentences
+	maxNotes      = 20
 )
 
 // decode never returns the library's error: it repeats the input, which may hold a phone or an email.
@@ -126,22 +124,19 @@ func readTexts(raw string, channels []domain.Channel) (ContentAnswer, error) {
 	if err := decode(raw, &answer); err != nil {
 		return ContentAnswer{}, err
 	}
-	var texts []string
 	for _, channel := range channels {
+		var sizeErr error
 		switch {
 		case channel == domain.SMS && answer.SMSText != nil:
-			texts = append(texts, *answer.SMSText)
-		case channel == domain.Email && answer.Email != nil && len(answer.Email.Paragraphs) <= maxParagraphs:
-			texts = append(texts, answer.Email.Subject, answer.Email.Heading, answer.Email.ButtonText)
-			texts = append(texts, answer.Email.Paragraphs...)
+			sizeErr = domain.SMSContent{Text: *answer.SMSText}.CheckSize()
+		case channel == domain.Email && answer.Email != nil:
+			sizeErr = answer.Email.CheckSize()
 		default:
 			return ContentAnswer{}, fmt.Errorf("the text for %s is missing", channel)
 		}
-	}
-	if slices.ContainsFunc(texts, func(s string) bool {
-		return utf8.RuneCountInString(s) > maxFieldLength || strings.ContainsRune(s, 0)
-	}) {
-		return ContentAnswer{}, errors.New("a text is far too long")
+		if sizeErr != nil {
+			return ContentAnswer{}, fmt.Errorf("the text for %s is far too long", channel)
+		}
 	}
 	return answer, nil
 }

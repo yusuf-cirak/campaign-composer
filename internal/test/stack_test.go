@@ -18,9 +18,11 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 
 	"smart-campaign-composer/internal/application/campaign"
 	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/application/delivery"
 	"smart-campaign-composer/internal/domain"
 	"smart-campaign-composer/internal/infrastructure/llm"
 	"smart-campaign-composer/internal/infrastructure/postgres"
@@ -104,10 +106,13 @@ func runWorker(ctx context.Context, url, cache string, ai composer.LLM, log *zap
 		return err
 	}
 	defer client.Close()
+	store := postgres.New(pool, jobs)
 	runner, err := river.NewClient(pool, log, river.ClientOptions{
 		Workers: worker.New(worker.Options{
-			Generator: composer.NewGenerator(postgres.New(pool, jobs), valkey.NewDrafts(client), ai, log),
+			Cleanup:   delivery.NewCleanup(store),
+			Generator: composer.NewGenerator(store, valkey.NewDrafts(client), ai, log),
 		}),
+		Periodic:     worker.Periodic(),
 		PollInterval: 100 * time.Millisecond,
 	})
 	if err != nil {
@@ -156,7 +161,7 @@ func answers(texts ...string) func(context.Context, int, composer.Call) (string,
 
 func toJSON(t testing.TB, v any) string {
 	t.Helper()
-	raw, err := json.Marshal(v)
+	raw, err := json.Marshal(v, json.Deterministic(true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,14 +180,19 @@ type stackOptions struct {
 // stack is api and worker in this process over real Postgres and Valkey.
 type stack struct {
 	testing.TB
-	db   testkit.DB
-	addr string
+	db     testkit.DB
+	addr   string
+	log    *zap.Logger
+	logged *lockedBuffer // what api and worker of this process log, unless the test brings its own logger
 }
+
+const testWait = 60 * time.Second
 
 func newStack(t testing.TB, o stackOptions) *stack {
 	t.Helper()
+	logged := &lockedBuffer{}
 	if o.log == nil {
-		o.log = zap.NewNop()
+		o.log = zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewDevelopmentEncoderConfig()), logged, zapcore.InfoLevel))
 	}
 	if o.ai == nil {
 		o.ai = llm.Mock{}
@@ -213,7 +223,7 @@ func newStack(t testing.TB, o stackOptions) *stack {
 			}
 		})
 	}
-	return &stack{TB: t, db: db, addr: listener.Addr().String()}
+	return &stack{TB: t, db: db, addr: listener.Addr().String(), log: o.log, logged: logged}
 }
 
 // visitor is one browser: it keeps its cookie.

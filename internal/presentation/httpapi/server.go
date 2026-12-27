@@ -67,6 +67,7 @@ func New(o Options) *fiber.App {
 	api := app.Group("/api", limitBody, checkOrigin)
 	api.Get("/meta", s.meta)
 	s.routeCampaigns(api)
+	s.routeEdits(api)
 	return app
 }
 

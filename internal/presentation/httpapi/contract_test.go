@@ -34,6 +34,10 @@ func TestContract_RequestExamples(t *testing.T) {
 		"audience-revise":         reads[instructionRequest],
 		"content-revise":          reads[instructionRequest],
 		"retry":                   reads[retryRequest],
+		"audience":                reads[audienceRequest],
+		"channels":                reads[channelsRequest],
+		"content-email":           reads[emailRequest],
+		"content-sms":             reads[smsRequest],
 	}
 	files, err := filepath.Glob(examples + "/requests/*.json")
 	if err != nil || len(files) == 0 {

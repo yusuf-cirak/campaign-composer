@@ -31,6 +31,9 @@ type Store interface {
 	// FinishGeneration stores the result. next, when present, is queued and keeps the campaign locked.
 	FinishGeneration(ctx context.Context, c domain.Campaign, g domain.Generation, next *domain.Generation) (bool, error)
 
+	// OrphanGenerations lists the generations that hold a campaign while no job works for them.
+	OrphanGenerations(ctx context.Context) ([]domain.GenerationID, error)
+
 	CountAudience(
 		ctx context.Context, rule domain.Rule, selected []domain.Channel, includeBlocked bool,
 	) (domain.RecipientCounts, error)

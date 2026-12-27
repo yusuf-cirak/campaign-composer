@@ -104,7 +104,7 @@ type Worker struct {
 func LoadWorker(environ []string) (Worker, error) {
 	c := Worker{
 		Base:           baseDefaults(),
-		AIModel:        "claude-sonnet-5-6",
+		AIModel:        "claude-opus-5-6",
 		AIDailyBudget:  5,
 		ProviderURL:    "http://mock-provider:8090",
 		RetryWaits:     []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute},

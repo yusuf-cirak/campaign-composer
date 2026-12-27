@@ -136,3 +136,19 @@ func (db *DB) FinishGeneration(
 	}
 	return db.changed(ctx, steps...)
 }
+
+// OrphanGenerations finds locked campaigns without an unfinished job. Generation and job are written
+// together, so one statement never sees only one of them.
+func (db *DB) OrphanGenerations(ctx context.Context) ([]domain.GenerationID, error) {
+	rows, err := db.pool.Query(ctx, `SELECT c.generation_id FROM campaigns c WHERE c.generation_id IS NOT NULL
+		AND NOT EXISTS (SELECT 1 FROM river.river_job j WHERE j.kind = $1 AND j.finalized_at IS NULL
+			AND j.args ->> 'generation_id' = c.generation_id::text)`, river.GenerateArgs{}.Kind())
+	if err != nil {
+		return nil, fmt.Errorf("finding orphan generations: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[domain.GenerationID])
+	if err != nil {
+		return nil, fmt.Errorf("finding orphan generations: %w", err)
+	}
+	return ids, nil
+}

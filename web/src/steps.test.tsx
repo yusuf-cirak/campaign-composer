@@ -63,6 +63,19 @@ test('an instruction survives closing the box, moving between steps and a 422', 
   expect(await box()).toHaveValue('Emoji ekle')
 })
 
+test('an open edit closes the launch and the instruction of its card', async () => {
+  const { clickIn } = await open('kapali-adresler', 2)
+  const sms = await card('SMS')
+  expect(await button('Kontrole geç')).toBeEnabled()
+  expect(sms.getByRole('button', { name: 'Düzenleme iste' })).toBeVisible()
+  await clickIn('SMS', 'Elle düzelt')
+  expect(await button('Kontrole geç')).toBeDisabled()
+  expect(screen.getByText('SMS değişikliğini kaydet veya vazgeç.')).toBeVisible()
+  expect(sms.queryByRole('button', { name: 'Düzenleme iste' })).not.toBeInTheDocument()
+  await clickIn('SMS', 'Vazgeç')
+  expect(await button('Kontrole geç')).toBeEnabled()
+})
+
 test('an instruction longer than 500 letters cannot be sent', async () => {
   const { user, clickIn } = await open('kapali-adresler', 2)
   await clickIn('SMS', 'Düzenleme iste')

@@ -41,6 +41,31 @@ type EmailContent struct {
 	ButtonText string   `json:"button_text"`
 }
 
+// Limits against absurd input. The content rules are stricter where it matters, but breaking those only
+// marks a text, while breaking these refuses it.
+const (
+	maxFieldLength = 5000
+	maxParagraphs  = 10
+)
+
+func checkSize(texts ...string) error {
+	for _, text := range texts {
+		if utf8.RuneCountInString(text) > maxFieldLength || strings.ContainsRune(text, 0) || !utf8.ValidString(text) {
+			return ErrInvalidRequest
+		}
+	}
+	return nil
+}
+
+func (s SMSContent) CheckSize() error { return checkSize(s.Text) }
+
+func (e EmailContent) CheckSize() error {
+	if len(e.Paragraphs) > maxParagraphs {
+		return ErrInvalidRequest
+	}
+	return checkSize(append([]string{e.Subject, e.Heading, e.ButtonText}, e.Paragraphs...)...)
+}
+
 type Severity string
 
 const (

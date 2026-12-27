@@ -191,15 +191,22 @@ func (c *Campaign) SetAudience(a Audience, counts RecipientCounts) {
 	c.state.Unsupported, c.state.UnsupportedAckAt = a.Unsupported, nil
 }
 
-// SetChannels selects the channels. Texts of a closed channel stay.
+// SetCounts replaces the audience size after a switch changed it.
+func (c *Campaign) SetCounts(counts RecipientCounts) { c.state.Counts = &counts }
+
+// SetIncludeBlocked decides whether closed addresses are tried as well.
+func (c *Campaign) SetIncludeBlocked(include bool) { c.state.IncludeBlocked = include }
+
+// SetChannels selects the channels. Texts of a closed channel stay. No channel at all is allowed while
+// preparing; only the launch needs one.
 func (c *Campaign) SetChannels(channels []Channel) error {
-	var selected []Channel
+	selected := make([]Channel, 0, len(Channels))
 	for _, channel := range Channels {
 		if slices.Contains(channels, channel) {
 			selected = append(selected, channel)
 		}
 	}
-	if len(selected) == 0 || len(selected) != len(channels) {
+	if len(selected) != len(channels) {
 		return ErrInvalidRequest
 	}
 	c.state.Channels = selected
