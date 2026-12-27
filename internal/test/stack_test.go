@@ -109,7 +109,7 @@ func newAPI(ctx context.Context, url, cache string, o stackOptions) (*fiber.App,
 	}), stop, nil
 }
 
-// testRetryWaits are as long as the real ones: a test that needs a retry moves its time.
+// testRetryWaits are as long as the real ones. Most tests that need a retry move its time.
 var testRetryWaits = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute}
 
 type workerSetup struct {
@@ -137,14 +137,20 @@ func runWorker(ctx context.Context, w workerSetup) error {
 	}
 	defer client.Close()
 	store := postgres.New(pool, jobs)
-	messages := provider.NewClient(w.provider, testProviderKey)
+	messages, waits := provider.NewClient(w.provider, testProviderKey), testRetryWaits
+	if w.retryWaits != nil {
+		waits = w.retryWaits
+	}
+	results := delivery.NewResults(store, messages, waits, log)
+	sender := delivery.NewSender(store, messages, valkey.NewReceipts(client), results, testButtonURL, log)
+	defer sender.Wait()
 	runner, err := river.NewClient(pool, log, river.ClientOptions{
 		Workers: worker.New(worker.Options{
 			Cleanup:   delivery.NewCleanup(store),
 			Generator: composer.NewGenerator(store, valkey.NewDrafts(client), w.ai, testBudget, log),
 			Preparer:  delivery.NewPreparer(store, log),
-			Sender:    delivery.NewSender(store, messages, testButtonURL, log),
-			Results:   delivery.NewResults(store, messages, testRetryWaits, log),
+			Sender:    sender,
+			Results:   results,
 			Canceller: delivery.NewCanceller(store, log),
 			Toggler:   delivery.NewToggler(store),
 		}),
@@ -212,10 +218,11 @@ type stackOptions struct {
 	log               *zap.Logger
 	isLive            bool
 	noWorker          bool
-	cache             string   // the shared Valkey unless set
-	isToggling        bool     // the consent toggler, off because tests count exactly
-	without           []string // periodic jobs that stay off
-	messagesPerPerson int      // accepted by the provider, one unless set
+	cache             string          // the shared Valkey unless set
+	isToggling        bool            // the consent toggler, off because tests count exactly
+	without           []string        // periodic jobs that stay off
+	messagesPerPerson int             // accepted by the provider, one unless set
+	retryWaits        []time.Duration // as long as the real ones unless set
 	// AI requests per minute, unlimited unless set.
 	ownerLimit, ipLimit int
 }
@@ -281,11 +288,13 @@ func newStack(t testing.TB, o stackOptions) *stack {
 }
 
 // work runs a worker in this process until stop or the end of the test.
-func (s *stack) work() (stop func()) {
+func (s *stack) work() (stop func()) { return s.workOn(s.db.URL) }
+
+func (s *stack) workOn(db string) (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- runWorker(ctx, workerSetup{db: s.db.URL, provider: s.provider.URL, stackOptions: s.options})
+		done <- runWorker(ctx, workerSetup{db: db, provider: s.provider.URL, stackOptions: s.options})
 	}()
 	stop = sync.OnceFunc(func() {
 		cancel()

@@ -13,6 +13,7 @@ type Proxy struct {
 	Addr   string
 	target string
 	mu     sync.Mutex
+	stall  sync.RWMutex // held for writing while nothing may pass
 	listen net.Listener
 	conns  []net.Conn
 }
@@ -53,16 +54,33 @@ func (p *Proxy) Open(t testing.TB) {
 			p.mu.Lock()
 			p.conns = append(p.conns, client, server)
 			p.mu.Unlock()
-			go pipe(client, server)
-			go pipe(server, client)
+			go p.pipe(client, server)
+			go p.pipe(server, client)
 		}
 	}()
 }
 
-func pipe(to, from net.Conn) {
-	_, _ = io.Copy(to, from)
+func (p *Proxy) pipe(to, from net.Conn) {
+	_, _ = io.Copy(stallingWriter{p, to}, from)
 	_ = to.Close()
 	_ = from.Close()
+}
+
+type stallingWriter struct {
+	proxy *Proxy
+	to    io.Writer
+}
+
+func (w stallingWriter) Write(b []byte) (int, error) {
+	w.proxy.stall.RLock()
+	defer w.proxy.stall.RUnlock()
+	return w.to.Write(b)
+}
+
+// Stall lets connections open but nothing through, like a server that hangs, until resume.
+func (p *Proxy) Stall() (resume func()) {
+	p.stall.Lock()
+	return p.stall.Unlock
 }
 
 // Close refuses new connections and cuts the open ones, like a stopped server.

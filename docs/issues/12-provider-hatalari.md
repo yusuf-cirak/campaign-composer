@@ -1,6 +1,6 @@
 # 12: Provider hataları ve tekrar deneme
 
-Status: ready-for-agent
+Status: done
 
 **Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Gönderim zinciri, Hata sınıfları); D19, D21, D44, D58
 
@@ -21,25 +21,47 @@ Provider hata verdiğinde yalnızca işe yarayacak tekrarlar yapılır. Hatalı 
 
 ## Kabul kriterleri
 
-- [ ] `Retry-After` iki formatta da uygulanır; süre dolmadan o kanala hiçbir kampanyadan istek gitmez
-- [ ] Eksik, bozuk veya geçmiş tarihli `Retry-After` varsayılan beklemeye düşer
-- [ ] 429, 503 ve bağlantı hatası kimsenin deneme hakkını azaltmaz
-- [ ] 503 sürerken kanalın bekleme süresi 60 saniyeye kadar uzar; düzelince gönderim sürer
-- [ ] Telefona ulaşılamayan kişi 1, 5 ve 15 dakika sonra denenir, sonra `failed` olur
-- [ ] Geciken email için ikinci istek gitmez
-- [ ] 50 kişi sürekli hata alırken, ilk gönderim bekleyen her turda en az 90 ilk gönderim gider
-- [ ] Kanal hep doluyken de zamanı gelen tekrarlar yapılır
-- [ ] Yalnızca tekrarı kalan kampanyalar, ilk gönderim bekleyen varken 10 turdan en fazla birini alır
-- [ ] Kalıcı adres hatası tekrar denenmez ve `failed` olur
-- [ ] STOP `skipped` olur, spam şikâyetinde gönderim `delivered` kalır; ikisi de yalnızca o kanalın iznini kapatır
-- [ ] İzin değiştiricinin geçici kapattığı izne STOP veya spam şikâyeti gelirse izin 2 dakika sonra geri açılmaz
-- [ ] Üç kişiyi gösteren 400'de yalnızca o üçü `failed` olur, diğer 97 kişiye mesaj gider
-- [ ] İstekte olmayan bir kişiyi gösteren 400 kanalı iptal etmez, durdurur
-- [ ] 503'teki `Retry-After` kendi beklememizden uzunsa uygulanır
-- [ ] Provider'ın hata biçiminde olup kişiyi göstermeyen 400'de yalnızca o kampanyanın o kanalı iptal edilir
-- [ ] HTML gövdeli 400, 3xx ve listede olmayan 4xx kanalı durdurur; kanal iptal edilmez, kimsenin hakkı yanmaz, düzelince gönderim sürer
-- [ ] Kanalda hiç teslim yokken batch'in tamamı tanınmayan hata alırsa kanal bir dakika durur; bir teslim varsa durmaz
-- [ ] 408 ve tanınmayan sonuç belirsiz sayılır; gövdesi okunamayan 202 kabul sayılır ve ikinci istek gitmez
-- [ ] 400 gövdesindeki telefon ve email loglarda, span'lerde ve River'ın hata kaydında bulunmaz
-- [ ] Başlatmadan 24 saat sonra bekleyen kişi `failed` olur
-- [ ] 401 kanalı bekletir, kimseyi `failed` yapmaz; düzelince gönderim sürer
+- [x] `Retry-After` iki formatta da uygulanır; süre dolmadan o kanala hiçbir kampanyadan istek gitmez
+  - `TestErrors_RetryAfterStopsEveryCampaignOfTheChannel`, `TestSend_AnswersBecomeOutcomes`
+- [x] Eksik, bozuk veya geçmiş tarihli `Retry-After` varsayılan beklemeye düşer
+  - `TestSend_AnswersBecomeOutcomes`
+- [x] 429, 503 ve bağlantı hatası kimsenin deneme hakkını azaltmaz
+  - `TestCloseTurn_EveryOutcomeKeepsTheRightToAnAttempt`, `TestErrors_OutageCostsNobodyAnAttempt`
+- [x] 503 sürerken kanalın bekleme süresi 60 saniyeye kadar uzar; düzelince gönderim sürer
+  - `TestInterruption_BackoffGrowsToAMinute`, `TestErrors_OutageCostsNobodyAnAttempt`
+- [x] Telefona ulaşılamayan kişi 1, 5 ve 15 dakika sonra denenir, sonra `failed` olur
+  - `TestErrors_UnreachablePhoneIsTriedThreeTimesMore`, `TestApplyResults_RetriesWaitLongerEachTime`
+- [x] Geciken email için ikinci istek gitmez
+  - `TestErrors_FinalResultsAreNotTriedAgain`
+- [x] 50 kişi sürekli hata alırken, ilk gönderim bekleyen her turda en az 90 ilk gönderim gider
+  - `TestErrors_FailingPeopleDoNotSlowDownTheOthers`, `TestShareTurn_FillsPlacesTheOtherSideLeaves`
+- [x] Kanal hep doluyken de zamanı gelen tekrarlar yapılır
+  - `TestErrors_FailingPeopleDoNotSlowDownTheOthers`
+- [x] Yalnızca tekrarı kalan kampanyalar, ilk gönderim bekleyen varken 10 turdan en fazla birini alır
+  - `TestErrors_CampaignWithOnlyRetriesGetsEveryTenthTurn`
+- [x] Kalıcı adres hatası tekrar denenmez ve `failed` olur
+  - `TestErrors_FinalResultsAreNotTriedAgain`
+- [x] STOP `skipped` olur, spam şikâyetinde gönderim `delivered` kalır; ikisi de yalnızca o kanalın iznini kapatır
+  - `TestErrors_FinalResultsAreNotTriedAgain`
+- [x] İzin değiştiricinin geçici kapattığı izne STOP veya spam şikâyeti gelirse izin 2 dakika sonra geri açılmaz
+  - `TestErrors_StopOutlivesTheConsentToggler`
+- [x] Üç kişiyi gösteren 400'de yalnızca o üçü `failed` olur, diğer 97 kişiye mesaj gider
+  - `TestErrors_ThreeRefusedPeopleDoNotStopTheOthers`
+- [x] İstekte olmayan bir kişiyi gösteren 400 kanalı iptal etmez, durdurur
+  - `TestErrors_UnclearRefusalStopsTheChannelOnly`
+- [x] 503'teki `Retry-After` kendi beklememizden uzunsa uygulanır
+  - `TestSend_AnswersBecomeOutcomes`, `TestCloseTurn_EveryOutcomeKeepsTheRightToAnAttempt`
+- [x] Provider'ın hata biçiminde olup kişiyi göstermeyen 400'de yalnızca o kampanyanın o kanalı iptal edilir
+  - `TestErrors_RefusedRequestCancelsOneChannelOfOneCampaign`
+- [x] HTML gövdeli 400, 3xx ve listede olmayan 4xx kanalı durdurur; kanal iptal edilmez, kimsenin hakkı yanmaz, düzelince gönderim sürer
+  - `TestErrors_UnclearRefusalStopsTheChannelOnly`, `TestSend_AnswersBecomeOutcomes`
+- [x] Kanalda hiç teslim yokken batch'in tamamı tanınmayan hata alırsa kanal bir dakika durur; bir teslim varsa durmaz
+  - `TestErrors_BatchOfUnknownErrorsStopsTheChannelBeforeTheFirstDelivery`, `TestJudgeBatch_OnlyBeforeTheFirstDelivery`
+- [x] 408 ve tanınmayan sonuç belirsiz sayılır; gövdesi okunamayan 202 kabul sayılır ve ikinci istek gitmez
+  - `TestErrors_UnclearAnswerIsNotSentAgain`, `TestSend_AnswersBecomeOutcomes`
+- [x] 400 gövdesindeki telefon ve email loglarda, span'lerde ve River'ın hata kaydında bulunmaz
+  - `TestSend_SpansCarryNoAddressOfARefusal`, `TestErrors_ThreeRefusedPeopleDoNotStopTheOthers`
+- [x] Başlatmadan 24 saat sonra bekleyen kişi `failed` olur
+  - `TestErrors_PeopleExpireADayAfterTheLaunch`
+- [x] 401 kanalı bekletir, kimseyi `failed` yapmaz; düzelince gönderim sürer
+  - `TestErrors_UnclearRefusalStopsTheChannelOnly`, `TestErrors_ScreenShowsWhyAChannelWaits`

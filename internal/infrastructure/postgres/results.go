@@ -92,17 +92,27 @@ func (db *DB) ProcessEvents(
 
 // DueBatches implements delivery.ResultStore.
 func (db *DB) DueBatches(ctx context.Context, channel domain.Channel, limit int) ([]domain.BatchID, error) {
-	rows, err := db.pool.Query(ctx, `SELECT batch_id FROM deliveries
+	return db.batches(ctx, `SELECT batch_id FROM deliveries
 		WHERE next_check_at <= statement_timestamp() AND status = 'provider_sent' AND channel = $1
 		GROUP BY batch_id ORDER BY min(next_check_at) LIMIT $2`, channel, limit)
+}
+
+// UnclearBatches implements delivery.ResultStore.
+func (db *DB) UnclearBatches(ctx context.Context, channel domain.Channel, limit int) ([]domain.BatchID, error) {
+	return db.batches(ctx, `SELECT batch_id FROM deliveries WHERE status = 'unknown' AND channel = $1
+		AND next_check_at <= statement_timestamp() GROUP BY batch_id ORDER BY min(next_check_at) LIMIT $2`, channel, limit)
+}
+
+func (db *DB) batches(ctx context.Context, sql string, args ...any) ([]domain.BatchID, error) {
+	rows, err := db.pool.Query(ctx, sql, args...)
 	if err != nil {
-		return nil, fmt.Errorf("looking for late results: %w", err)
+		return nil, fmt.Errorf("looking for batches: %w", err)
 	}
-	batches, err := pgx.CollectRows(rows, pgx.RowTo[domain.BatchID])
+	list, err := pgx.CollectRows(rows, pgx.RowTo[domain.BatchID])
 	if err != nil {
-		return nil, fmt.Errorf("looking for late results: %w", err)
+		return nil, fmt.Errorf("looking for batches: %w", err)
 	}
-	return batches, nil
+	return list, nil
 }
 
 // SaveAnswer implements delivery.ResultStore.

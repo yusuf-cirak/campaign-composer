@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -28,6 +29,10 @@ type SendStore interface {
 	NextTurn(ctx context.Context, channel domain.Channel) (*Turn, error)
 	// TakeSlot reserves the channel's next free second for one request and returns the time until then.
 	TakeSlot(ctx context.Context, channel domain.Channel) (time.Duration, error)
+	// InterruptedBatches lists batches with people still on the way, SettleInterrupted ends that state.
+	InterruptedBatches(ctx context.Context, channel domain.Channel) ([]domain.BatchID, error)
+	SettleInterrupted(ctx context.Context, batch domain.BatchID,
+		decide func(domain.CampaignChannel, []domain.Delivery) []domain.Delivery) error
 	// ClaimBatch reads the people as they are now, lets check decide and saves the decision. On a
 	// channel that no longer sends it does nothing.
 	ClaimBatch(ctx context.Context, turn Turn, check func([]domain.Recipient) []domain.Delivery) error
@@ -50,12 +55,17 @@ type Provider interface {
 type Sender struct {
 	store     SendStore
 	provider  Provider
+	receipts  Receipts
+	results   *Results
 	buttonURL string
 	log       *zap.Logger
+	notes     sync.WaitGroup // receipts being written
 }
 
-func NewSender(store SendStore, provider Provider, buttonURL string, log *zap.Logger) *Sender {
-	return &Sender{store: store, provider: provider, buttonURL: buttonURL, log: log}
+func NewSender(
+	store SendStore, provider Provider, receipts Receipts, results *Results, buttonURL string, log *zap.Logger,
+) *Sender {
+	return &Sender{store: store, provider: provider, receipts: receipts, results: results, buttonURL: buttonURL, log: log}
 }
 
 // slotTolerance is how late a request may leave. Later it could share a second with the next one.
@@ -63,6 +73,9 @@ const slotTolerance = 50 * time.Millisecond
 
 // SendTurn sends one request of the channel at most.
 func (s *Sender) SendTurn(ctx context.Context, job Job, channel domain.Channel) (err error) {
+	if err := s.recover(ctx, channel); err != nil {
+		return err
+	}
 	turn, err := s.store.NextTurn(ctx, channel)
 	if err != nil {
 		return err
@@ -90,6 +103,9 @@ func (s *Sender) SendTurn(ctx context.Context, job Job, channel domain.Channel) 
 	outcome, began := domain.Outcome{Kind: domain.NotSent}, time.Now()
 	if began.Before(latest) {
 		outcome = s.provider.Send(ctx, message)
+		if outcome.Kind == domain.Accepted {
+			s.note(ctx, batch, outcome.OperationID)
+		}
 	}
 	s.log.Info("batch finished", obs.Ctx(ctx), zap.String("outcome", string(outcome.Kind)),
 		zap.Int("sent", len(message.To)), zap.Int("skipped", checked-len(message.To)), zap.Int("refused", len(outcome.Refused)),

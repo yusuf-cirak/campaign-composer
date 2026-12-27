@@ -61,7 +61,7 @@ Kampanyanın durumu, onu değiştiren transaction'da koşullu olarak yazılır; 
 | `address_blocks` | `id`, `customer_id`, `channel`, `address_hash`, `reason`, `provider_code`, `campaign_id`, `created_at`, `blocked_at`, `lifted_at`. Unique: `campaign_id + customer_id + channel` |
 | `campaign_channels` | `campaign_id`, `channel`, `status`, `target_count`, `last_served_at`, `cancel_reason` (`user`, `content_rejected`, `request_rejected`), `finished_at` |
 | `campaign_stats` | `campaign_id`, `channel`, `status`, `reason`, `count`. PK: ilk dört kolon |
-| `deliveries` | `id`, `campaign_id`, `customer_id`, `channel`, `status`, `reason`, `attempts`, `ambiguous_attempts`, `next_attempt_at`, `batch_id`, `provider_sent_at`, `next_check_at`. Unique: `campaign_id + customer_id + channel` |
+| `deliveries` | `id`, `campaign_id`, `customer_id`, `channel`, `status`, `reason`, `attempts`, `ambiguous_attempts`, `not_found_answers`, `next_attempt_at`, `batch_id`, `provider_sent_at`, `next_check_at`. Unique: `campaign_id + customer_id + channel` |
 | `webhook_events` | `event_id` (PK), `delivery_id`, `batch_id`, `status`, `error_code`, `occurred_at`, `received_at`, `processed_at`. Telefon, email ve ham gövde saklanmaz |
 | `channel_state` | `channel`, `next_send_at`, `turn_no`, `paused_until`, `pause_reason`, `consecutive_failures` |
 | `ai_calls` | `id`, `campaign_id`, `kind`, `instruction`, `model`, `status` (`queued`, `running`, `succeeded`, `failed`), `runs`, `retry_base`, `raw_response`, `corrected`, `error`, token sayıları, `cost_usd`. Bir satır bir üretimdir; otomatik düzeltme ve retry aynı satıra eklenir |
@@ -257,25 +257,25 @@ Sonuç yalnızca `generation_id` ve `runs` hâlâ bu çalıştırmaya aitse yaz�
 
 Her kanalın kendi River kuyruğu ve aynı anda en fazla bir gönderim işi vardır. Bunu River'ın kanal bazlı unique işi sağlar. Bir iş, yani bir tur, şu adımları izler:
 
-1. **Durum:** Kanal beklemedeyse sonraki işi `paused_until` anına açar ve biter.
-2. **Yarım kalanlar:** Kanalda `sending` kalmış satır varsa önceki iş yarıda kesilmiştir. `batch_id` ile Valkey'deki kabul kaydına bakılır; kayıt varsa satırlar `provider_sent` olur, yoksa `unknown` olur. Zamanı gelen `unknown` satırlar provider'a sorulur.
+1. **Yarım kalanlar:** Kanalda `sending` kalmış satır varsa önceki iş yarıda kesilmiştir. `batch_id` ile Valkey'deki kabul kaydına bakılır; kayıt varsa satırlar `provider_sent` olur, yoksa `unknown` olur. Zamanı gelen `unknown` satırlar provider'a sorulur. Bu adım bekleme kontrolünden öncedir, çünkü kanal beklerken de provider'a sorulabilir; bir işin sorgulara ayırdığı süre 10 saniyedir.
+2. **Durum:** Kanal beklemedeyse sonraki işi `paused_until` anına açar ve biter.
 3. **Kampanya seçimi:** `campaign_channels.status = 'sending'` olan ve zamanı gelmiş bekleyeni bulunan kampanyalardan `last_served_at` değeri en eski olan seçilir. Yalnızca tekrarı kalan kampanyalar, ilk gönderim bekleyen kampanya varken `turn_no` değerinin 10'a bölündüğü turlarda seçilebilir.
 4. **Kişi seçimi:** O kampanyadan 90 ilk gönderim ve zamanı gelmiş 10 tekrar alınır. Dolmayan yeri diğer taraf kullanır, toplam 100'ü geçmez.
 5. **Sıra:** `channel_state.next_send_at` tek `UPDATE` ile 1,05 saniye ileri alınır. Kalan bekleme DB saatine göre döner, worker yerel monotonik saatle bekler.
 6. **Son kontrol:** Kampanya kanalı kilitlenir. Hâlâ `sending` ise izin, adres ve kural tek sorguda kontrol edilir; uygun olanların adresi ve adı alınır. Uymayanlar `skipped`, kalanlar yeni bir `batch_id` ile `sending` olur. Bu, göndermeden önce toplu olarak kaydedilir.
 7. **Çağrı:** Worker sırasına 50 ms'den fazla geç kaldıysa göndermez, satırları `pending` yapar ve yeni sıra alır (kanal iptal edildiyse Kilitler, 3. kural). İstek tek içerik, kişi başına değişkenler ve iki etiket taşır: `delivery_id` ve `batch_id`. Zaman aşımı 10 saniyedir. `Idempotency-Key` başlığı yollanmaz ve yönlendirme izlenmez, çünkü ikisi de HTTP istemcisine POST'u kendiliğinden tekrarlatabilir.
-8. **Yazma:** 202 gelirse tek transaction'da satırlar `provider_sent` olur; sayaçlar, bu işin tamamlandığı ve sonraki gönderim işi yazılır. Satır yalnızca hâlâ `sending` ve `batch_id` aynıysa değişir; webhook daha önce geldiyse onun yazdığı sonuç korunur. DB hatasında 5 kez artan beklemeyle denenir.
+8. **Yazma:** 202 gelirse tek transaction'da satırlar `provider_sent` olur; sayaçlar, bu işin tamamlandığı ve sonraki gönderim işi yazılır. Satır yalnızca hâlâ `sending` veya `unknown` ve `batch_id` aynıysa değişir (donup uyanan işin yanıtı, yerine başlayan iş satırı `unknown` yapmış olsa da geçerlidir); webhook daha önce geldiyse onun yazdığı sonuç korunur. DB hatasında 5 kez artan beklemeyle denenir.
 
    **Kabul kaydı:** Yanıt gelir gelmez ayrı bir goroutine `operationId` değerini tek komutla `send:{batch_id}` anahtarına yazar. Süre sınırı 100 ms, saklama süresi 24 saattir. Hata loglanır ve sayılır, gönderim beklemez. Düzgün kapanmada goroutine'in bitmesi beklenir.
 
 **Zincirin sonraki işi:**
-1. Sıra her zaman şudur: iş `JobCompleteTx` ile bitirilir, **sonra** ayrı bir sorguyla en yakın `next_attempt_at` ve `unknown` satırların en yakın `next_check_at` anı okunur, sonra sonraki iş `InsertTx` ile eklenir. Bekleyen varsa iş hemen veya o ana açılır, hiç yoksa zincir biter. Zamanı gelmiş iş saat verilmeden eklenir; saat farkı onu River'ın 5 saniyede bir çalışan zamanlayıcısına düşürürdü. Bakış bitirmeden önce yapılırsa o sırada eklenen kişi işsiz kalabilir.
+1. Sıra her zaman şudur: iş `JobCompleteTx` ile bitirilir, **sonra** ayrı bir sorguyla en yakın `next_attempt_at` ve `unknown` satırların en yakın `next_check_at` anı okunur (bekleme yalnızca gönderimi erteler, sorguyu ertelemez; `sending` kalmış satır varsa an şimdidir), sonra sonraki iş `InsertTx` ile eklenir. Bekleyen varsa iş hemen veya o ana açılır, hiç yoksa zincir biter. Zamanı gelmiş iş saat verilmeden eklenir; saat farkı onu River'ın 5 saniyede bir çalışan zamanlayıcısına düşürürdü. Bakış bitirmeden önce yapılırsa o sırada eklenen kişi işsiz kalabilir.
 2. Zincir içinde ekleme "zaten var" diye atlanırsa hata sayılır ve rollback yapılır. Transaction hatası her zaman worker'dan döner.
 3. İş bitirilmeden önce River satırındaki `attempt` değerinin bu çalıştırmaya ait olduğu kontrol edilir. Değilse worker donmuş ve yerine başkası başlamıştır: mesaj sonuçları yazılır, zincire dokunulmaz. Donup uyanan iş, yerine başlayan iş bitene kadar dönmez; River onun bitişini de aynı iş satırına yazar.
 4. **Zinciri uyandır:** Hazırlama, yeni tekrar açan webhook ve 5 saniyelik periyodik iş aynı fonksiyonu kullanır. İş eklenir; atlandıysa ve bekleyen iş `scheduled` ise `JobRetryTx` onu öne çeker. `retryable` işe dokunulmaz.
 5. Periyodik iş yalnızca yedektir; bekleyeni olan ama işi olmayan kanalın zincirini yeniden başlatır.
 
-Gönderim işinin zaman aşımı 30 saniye, kurtarma süresi 60 saniyedir; çöken iş yaklaşık 60-95 saniyede yeniden başlar. Hata alan iş 2, 4, 8… saniye, en fazla 30 saniye sonra yeniden denenir (`NextRetry`); gönderim zincirindeki 2. adım çift gönderimi önler.
+Gönderim işinin zaman aşımı 30 saniye, kurtarma süresi 60 saniyedir; çöken iş yaklaşık 60-95 saniyede yeniden başlar. Hata alan iş 2, 4, 8… saniye, en fazla 30 saniye sonra yeniden denenir (`NextRetry`); gönderim zincirindeki 1. adım çift gönderimi önler.
 
 **Kilitler (D55):**
 1. **Sıra:** `webhook_events` → `campaign_channels` → `deliveries` → `campaign_stats` → `address_blocks` → `customer_consents` → `campaigns` → `ai_calls` → `channel_state` → River işleri. Her transaction yalnızca gerekenleri, bu sırayla kilitler. Aynı tablonun satırları primary key sırasıyla kilitlenir. Tek istisna alıcı hazırlamadır: `campaigns` satırını başta kilitler, çünkü kanal satırları henüz yoktur.
@@ -336,7 +336,7 @@ D21'deki tabloya ek olarak:
 
 1. Yanıtsız kalan veya `sending` durumunda kalıp Valkey'de kabul kaydı bulunmayan satır `unknown` olur. Valkey kapalıysa kayıt yok sayılır.
 2. En az 10 saniye sonra provider'a `batch_id` ile sorulur, bulunamazsa 10 saniye sonra bir kez daha.
-3. Bulunan kişiler `provider_sent` veya bildirilen sonuç olur. Sorgunun kendisi hata alırsa (404 dahil) veya bütün sayfalar okunamazsa "bulunamadı" sayılmaz, beklenip yeniden sorulur. `batch_id` içindeki zamandan 1 saat sonra hâlâ yanıt yoksa satır `unconfirmed` olur ve yeniden gönderilmez.
+3. Bulunan kişiler `provider_sent` veya bildirilen sonuç olur. Sorgunun kendisi hata alırsa (404 dahil) veya bütün sayfalar okunamazsa "bulunamadı" sayılmaz, beklenip yeniden sorulur; bekleme en az 10 saniyedir ve geçen süre kadar uzar. `batch_id` içindeki zamandan 1 saat sonra hâlâ yanıt yoksa satır `unconfirmed` olur ve yeniden gönderilmez.
 4. Bulunamayan satır hemen denenecek tekrar olur (`pending`, `retry`) ve izin kontrolü dahil zincire yeniden girer. İki tekrardan sonra hâlâ belirsizse `failed`, neden `unknown_outcome`.
 
 ### İptal ve bitiş

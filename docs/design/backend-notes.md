@@ -19,7 +19,7 @@ Spec §8'e yazıldı, backend bu adları üretmelidir.
 - [ ] **Durum ve sayılar aynı anlık görüntüden okunur** (tek sorgu veya `REPEATABLE READ`). İki ayrı sorguda araya giren gönderim, yedi sayının toplamını hedeften farklı yapar. Ticket [14](../issues/14-canli-takip.md).
 - [ ] **`GET /api/campaigns/:id` her zaman Postgres'ten okur**, saniyelik SSE okumasının sonucunu paylaşmaz. Ekran her değişiklikten sonra bu yanıtı ister ve kendi değişikliğini görmelidir. Ticket [14](../issues/14-canli-takip.md).
 - [ ] **Durum değiştiren her istek, işlem commit olduktan sonra kampanyanın tam halini döner.** Farklı gövde, işlem başarılı olsa da ekranda hata gösterir. Ticket [04](../issues/04-istekten-kitleye.md), [06](../issues/06-duzenleme.md), [20](../issues/20-iptal.md).
-- [ ] **`wait` yalnızca bekleyeni olan `sending` kanalda doludur.** 401 ve 403'te `until` sonraki deneme anıdır ve her denemede ilerler. Ticket [12](../issues/12-provider-hatalari.md).
+- [x] **`wait` yalnızca bekleyeni olan `sending` kanalda doludur.** 401 ve 403'te `until` sonraki deneme anıdır ve her denemede ilerler. Ticket [12](../issues/12-provider-hatalari.md).
 - [ ] **Tamamlanan kampanyada SSE açık kalır**, `awaiting` 0 olana kadar değişiklik yollar. Bağlantıyı ekran kapatır. Ticket [14](../issues/14-canli-takip.md).
 - [x] **Her hata yanıtı `{"code": "…"}` gövdesi taşır**, istek sınırı (429) dahil. Ticket [02](../issues/02-proje-iskeleti.md).
 

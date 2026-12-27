@@ -125,8 +125,10 @@ func TestWeb_InventedAddressDoesNotPassTheLimit(t *testing.T) {
 	t.Errorf("%d requests from one address passed", more)
 }
 
-// firstExample returns the JSON text of a prompt that test mode accepts.
-func firstExample(t *testing.T, url string) string {
+func firstExample(t *testing.T, url string) string { t.Helper(); return example(t, url, 0) }
+
+// example returns the JSON text of a prompt that test mode accepts.
+func example(t *testing.T, url string, n int) string {
 	t.Helper()
 	_, body := get(t, url+"/api/meta")
 	var meta struct {
@@ -134,8 +136,8 @@ func firstExample(t *testing.T, url string) string {
 			Text json.RawMessage `json:"text"`
 		} `json:"example_prompts"`
 	}
-	if err := json.Unmarshal([]byte(body), &meta); err != nil || len(meta.Prompts) == 0 {
+	if err := json.Unmarshal([]byte(body), &meta); err != nil || len(meta.Prompts) <= n {
 		t.Fatalf("%v: %s", err, body)
 	}
-	return string(meta.Prompts[0].Text)
+	return string(meta.Prompts[n].Text)
 }

@@ -22,6 +22,8 @@ type ResultStore interface {
 	ProcessEvents(ctx context.Context, limit int, decide DecideResults) (taken int, missing []domain.DeliveryID, err error)
 	// DueBatches lists batches with a message that waits for its result too long.
 	DueBatches(ctx context.Context, channel domain.Channel, limit int) ([]domain.BatchID, error)
+	// UnclearBatches lists batches whose messages were maybe sent and whose next question is due.
+	UnclearBatches(ctx context.Context, channel domain.Channel, limit int) ([]domain.BatchID, error)
 	// SaveAnswer applies what the provider said about a batch. decide gets all rows of the batch.
 	SaveAnswer(ctx context.Context, batch domain.BatchID, results []domain.Result, decide DecideResults) error
 	// Expire fails the people still waiting in campaigns launched before the time.
@@ -104,6 +106,22 @@ func (r *Results) checkChannel(ctx context.Context, channel domain.Channel) erro
 	return nil
 }
 
+// AskUnclear asks about messages that were maybe sent. It takes a part of a send job's time only; the
+// next job of the chain goes on with the rest.
+func (r *Results) AskUnclear(ctx context.Context, channel domain.Channel) error {
+	const most, longest = 100, 10 * time.Second
+	batches, err := r.store.UnclearBatches(ctx, channel, most)
+	if err != nil {
+		return err
+	}
+	for end := time.Now().Add(longest); len(batches) > 0 && time.Now().Before(end); batches = batches[1:] {
+		if err := r.checkBatch(ctx, channel, batches[0]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *Results) checkBatch(ctx context.Context, channel domain.Channel, batch domain.BatchID) (err error) {
 	ctx, span := obs.StartRoot(ctx, "delivery.check", [16]byte{}, obs.Channel(channel), obs.Batch(batch))
 	defer func() { obs.End(span, err) }()
@@ -117,9 +135,10 @@ func (r *Results) checkBatch(ctx context.Context, channel domain.Channel, batch 
 			before := len(changes)
 			e := apply(ch, rows, results)
 			for i, d := range e.Rows {
-				if d.Status == domain.ProviderSent && d.BatchID != nil && *d.BatchID == batch {
-					e.Rows[i] = d.Checked(channel, askErr == nil, now)
+				if d.BatchID != nil && *d.BatchID == batch {
+					e.Rows[i] = d.Asked(ch, askErr == nil, now)
 				}
+				e.NeedsRetry = e.NeedsRetry || d.Status == domain.Unknown && e.Rows[i].Status == domain.Pending
 			}
 			changes[before].effects = e
 			return e
@@ -170,6 +189,9 @@ func (r *Results) report(ctx context.Context, source string, changes []change) {
 		perBatch := map[domain.BatchID]map[domain.DeliveryStatus]int{}
 		for i, old := range c.before {
 			now := c.effects.Rows[i]
+			if now.Status == domain.Pending && now.AmbiguousAttempts > old.AmbiguousAttempts {
+				obs.Count(ctx, obs.PossibleDuplicates, 1, "channel", channel)
+			}
 			if now.Status == old.Status || old.BatchID == nil {
 				continue
 			}

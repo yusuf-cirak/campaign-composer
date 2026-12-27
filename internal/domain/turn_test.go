@@ -49,3 +49,48 @@ func TestInterruption_BackoffGrowsToAMinute(t *testing.T) {
 		t.Errorf("the provider asked for five minutes, got %v", got)
 	}
 }
+
+// Every line of the table in D21 that is decided by the answer to the request.
+func TestCloseTurn_EveryOutcomeKeepsTheRightToAnAttempt(t *testing.T) {
+	t.Parallel()
+	const waits, retries, mixed = "pending ", "pending retry", "failed recipient_rejected"
+	for name, tt := range map[string]struct {
+		outcome Outcome
+		first   string // someone never tried before
+		second  string // someone tried once
+		pause   PauseReason
+		atLeast time.Duration
+		cancels bool
+	}{
+		"accepted":             {Outcome{Kind: Accepted}, "provider_sent ", "provider_sent ", "", 0, false},
+		"given up by us":       {Outcome{Kind: NotSent}, waits, retries, "", 0, false},
+		"limit":                {Outcome{Kind: RateLimited, RetryAfter: 7 * time.Second}, waits, retries, PausedRateLimited, 7 * time.Second, false},
+		"limit without a time": {Outcome{Kind: RateLimited}, waits, retries, PausedRateLimited, 5 * time.Second, false},
+		"outage":               {Outcome{Kind: Unavailable}, waits, retries, PausedUnavailable, 2 * time.Second, false},
+		"outage with a time":   {Outcome{Kind: Unavailable, RetryAfter: 90 * time.Second}, waits, retries, PausedUnavailable, 90 * time.Second, false},
+		"wrong key":            {Outcome{Kind: AuthFailed}, waits, retries, PausedAuth, time.Minute, false},
+		"unclear refusal":      {Outcome{Kind: Misconfigured}, waits, retries, PausedUnavailable, time.Minute, false},
+		"one person refused":   {Outcome{Kind: RecipientInvalid, Refused: []DeliveryID{{1}}}, mixed, retries, "", 0, false},
+		"request refused":      {Outcome{Kind: RequestRejected}, "skipped cancelled", "skipped cancelled", "", 0, true},
+		"no answer":            {Outcome{Kind: Unanswered}, "unknown ", "unknown ", "", 0, false},
+	} {
+		rows := []Delivery{{ID: DeliveryID{1}, Status: Sending}, {ID: DeliveryID{2}, Status: Sending, Attempts: 1}}
+		got := CloseTurn(channelIn(t, SMS, ChannelSending), rows, tt.outcome, time.Now())
+		for i, want := range []string{tt.first, tt.second} {
+			d := got.Rows[i]
+			if text := string(d.Status) + " " + d.Reason; text != want {
+				t.Errorf("%s: person %d became %q, want %q", name, i, text, want)
+			}
+			if used := d.Attempts - rows[i].Attempts; (used == 1) != (tt.outcome.Kind == Accepted) {
+				t.Errorf("%s: person %d used %d attempts", name, i, used)
+			}
+		}
+		if (got.Cancel != nil) != tt.cancels || (got.Interruption != nil) != (tt.pause != "") {
+			t.Errorf("%s: cancel %v, pause %v", name, got.Cancel, got.Interruption)
+			continue
+		}
+		if p := got.Interruption; p != nil && (p.Reason != tt.pause || p.Wait(1) < tt.atLeast || p.Wait(1) > tt.atLeast*5/4) {
+			t.Errorf("%s: %s for %v, want %s for %v", name, p.Reason, p.Wait(1), tt.pause, tt.atLeast)
+		}
+	}
+}

@@ -112,7 +112,7 @@ func TestApplyResults_RetriesWaitLongerEachTime(t *testing.T) {
 	}
 }
 
-func TestChecked_TimesDoubleAndEnd(t *testing.T) {
+func TestAsked_TimesDoubleAndEnd(t *testing.T) {
 	t.Parallel()
 	for channel, want := range map[Channel][]time.Duration{
 		SMS:   {15 * time.Minute, 35 * time.Minute, time.Hour},
@@ -121,15 +121,15 @@ func TestChecked_TimesDoubleAndEnd(t *testing.T) {
 		sent := time.Now()
 		d := Delivery{Status: Sending}.accepted(channel, sent)
 		for i, w := range want {
-			if d = d.Checked(channel, true, *d.NextCheckAt); d.NextCheckAt == nil || d.NextCheckAt.Sub(sent) != w {
+			if d = d.checked(channel, true, *d.NextCheckAt); d.NextCheckAt == nil || d.NextCheckAt.Sub(sent) != w {
 				t.Fatalf("%s question %d is at %v, want %v", channel, i+2, d.NextCheckAt, w)
 			}
 		}
-		late := d.Checked(channel, false, sent.Add(73*time.Hour))
+		late := d.checked(channel, false, sent.Add(73*time.Hour))
 		if late.Status != Unconfirmed || late.Reason != ReasonNoResult {
 			t.Errorf("%s ended as %s", channel, late.Status)
 		}
-		if again := d.Checked(channel, false, sent.Add(time.Minute)); again.NextCheckAt.Sub(sent) >= 2*time.Minute {
+		if again := d.checked(channel, false, sent.Add(time.Minute)); again.NextCheckAt.Sub(sent) >= 2*time.Minute {
 			t.Errorf("an unanswered question is asked again only after %v", again.NextCheckAt.Sub(sent))
 		}
 	}

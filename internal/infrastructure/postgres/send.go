@@ -67,6 +67,33 @@ func (db *DB) waiting(
 	return ids, nil
 }
 
+// InterruptedBatches implements delivery.SendStore.
+func (db *DB) InterruptedBatches(ctx context.Context, channel domain.Channel) ([]domain.BatchID, error) {
+	return db.batches(ctx, "SELECT DISTINCT batch_id FROM deliveries WHERE status = 'sending' AND channel = $1", channel)
+}
+
+// SettleInterrupted implements delivery.SendStore.
+func (db *DB) SettleInterrupted(
+	ctx context.Context, batch domain.BatchID, decide func(domain.CampaignChannel, []domain.Delivery) []domain.Delivery,
+) error {
+	return db.inTx(ctx, func(tx pgx.Tx) error {
+		channels, err := lockChannels(ctx, tx, nil, batch)
+		if err != nil {
+			return err
+		}
+		for _, ch := range channels { // one, a batch belongs to one campaign
+			rows, err := lockDeliveries(ctx, tx, "batch_id = $1 AND status = 'sending'", batch)
+			if err != nil {
+				return err
+			}
+			if err := settle(ctx, tx, ch, rows, decide(ch, rows)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // TakeSlot implements delivery.SendStore. All workers share the row, so their number changes nothing.
 func (db *DB) TakeSlot(ctx context.Context, channel domain.Channel) (time.Duration, error) {
 	var wait time.Duration
@@ -157,8 +184,9 @@ func (db *DB) SaveTurn(
 		if err != nil {
 			return err
 		}
-		// A run that froze may find its people already settled or on their way with a newer batch.
-		rows, err := lockDeliveries(ctx, tx, "batch_id = $1 AND status = 'sending'", batch)
+		// A run that froze may find its people settled, on their way with a newer batch, or called unclear
+		// by its replacement. Its answer is still the truth about this batch.
+		rows, err := lockDeliveries(ctx, tx, "batch_id = $1 AND status IN ('sending', 'unknown')", batch)
 		if err != nil {
 			return err
 		}
@@ -237,10 +265,16 @@ func (db *DB) continueChain(ctx context.Context, tx pgx.Tx, job delivery.Job, ch
 	return db.jobs.Follow(ctx, tx, river.SendArgs{Channel: channel}, *at)
 }
 
-// nextWork finds when the channel can serve somebody next. nil means nobody waits.
+// nextWork finds when the channel has something to do next. nil means never. People wait for the end of a
+// pause; questions about unclear messages do not. Whoever is still on the way when no job runs belongs to
+// an interrupted run and is due at once.
 func nextWork(ctx context.Context, tx pgx.Tx, channel domain.Channel) (at *time.Time, isDue bool, err error) {
 	err = tx.QueryRow(ctx, `SELECT at, coalesce(at <= statement_timestamp(), false) FROM (
-		SELECT CASE WHEN work.at IS NOT NULL THEN greatest(work.at, s.paused_until) END AS at
+		SELECT least(CASE WHEN work.at IS NOT NULL THEN greatest(work.at, s.paused_until) END,
+			(SELECT d.next_check_at FROM deliveries d WHERE d.channel = s.channel AND d.status = 'unknown'
+				ORDER BY d.next_check_at LIMIT 1),
+			CASE WHEN EXISTS (SELECT 1 FROM deliveries d WHERE d.channel = s.channel AND d.status = 'sending')
+				THEN statement_timestamp() END) AS at
 		FROM channel_state s CROSS JOIN LATERAL (
 			SELECT min(CASE WHEN EXISTS (SELECT 1 FROM deliveries d WHERE d.channel = c.channel
 					AND d.campaign_id = c.campaign_id AND d.status = 'pending' AND d.next_attempt_at IS NULL)

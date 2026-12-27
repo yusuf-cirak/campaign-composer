@@ -264,6 +264,7 @@ func TestSend_SecondDeliveryForAPersonIsImpossible(t *testing.T) {
 func TestSend_FrozenRunWritesOnlyItsOwnBatch(t *testing.T) {
 	t.Parallel()
 	s := sendStack(t, noTimer)
+	s.options.messagesPerPerson = 2 // for the person whose newer batch is invented below
 	next := s.provider.hold()
 	s.work()
 	s.work()
@@ -273,9 +274,10 @@ func TestSend_FrozenRunWritesOnlyItsOwnBatch(t *testing.T) {
 	testkit.Exec(t, s.db, "UPDATE river.river_job SET state = 'available', scheduled_at = now() WHERE kind = 'delivery.send' AND state = 'running'")
 	s.provider.waitForRequests(2)
 	// A webhook brought one result and one person is on the way with a newer batch.
-	testkit.Exec(t, s.db, "UPDATE deliveries SET status = 'delivered' WHERE id = $1", frozen.to[0])
-	testkit.Exec(t, s.db, "UPDATE deliveries SET batch_id = uuidv7() WHERE id = $1", frozen.to[1])
-	testkit.Exec(t, s.db, "UPDATE campaign_stats SET count = count - 1 WHERE status = 'sending'")
+	testkit.Exec(t, s.db, "UPDATE deliveries SET status = 'delivered', next_check_at = NULL WHERE id = $1", frozen.to[0])
+	testkit.Exec(t, s.db, "UPDATE deliveries SET batch_id = uuidv7(), status = 'sending', next_check_at = NULL WHERE id = $1", frozen.to[1])
+	testkit.Exec(t, s.db, "UPDATE campaign_stats SET count = count - 2 WHERE status = 'unknown'")
+	testkit.Exec(t, s.db, "UPDATE campaign_stats SET count = count + 1 WHERE status = 'sending'")
 	testkit.Exec(t, s.db, "INSERT INTO campaign_stats (campaign_id, channel, status, count) VALUES ($1, 'email', 'delivered', 1)", id)
 	next() // either of the two; the frozen one is first in line for its own timeout
 	accepted := func() int {
@@ -295,8 +297,8 @@ func TestSend_FrozenRunWritesOnlyItsOwnBatch(t *testing.T) {
 	s.checkCounters()
 	s.provider.open()
 	s.waitForChainEnd(domain.Email)
-	if n := testkit.Query[int](t, s.db, "SELECT count(*) FROM deliveries WHERE status = 'provider_sent'"); n != 248 {
-		t.Errorf("%d people accepted, want 248", n)
+	if n := testkit.Query[int](t, s.db, "SELECT count(*) FROM deliveries WHERE status = 'provider_sent'"); n != 249 {
+		t.Errorf("%d people accepted, want 249", n)
 	}
 }
 

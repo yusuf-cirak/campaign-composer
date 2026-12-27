@@ -40,7 +40,7 @@ Provider her mesajın sonucunu sonradan bildirir, sayılar buna göre ilerler ve
 - [x] Hiç webhook gelmeyince kontrol işi sonuçları bulur
   - `TestResults_CheckFindsWhatNoWebhookBrought`
 - [x] Süresi dolan gönderim `unconfirmed` olur ve yeniden gönderilmez; sonuç sonradan gelirse güncellenir
-  - `TestResults_WithoutAnAnswerNobodyIsJudgedEarly`, `TestChecked_TimesDoubleAndEnd`
+  - `TestResults_WithoutAnAnswerNobodyIsJudgedEarly`, `TestAsked_TimesDoubleAndEnd`
 - [x] Webhook, gönderim ve kontrol işleri aynı kampanyayı birlikte yazarken deadlock oluşmaz ve sayaçların toplamı satır sayısına eşit kalır
   - `TestResults_EverythingAtOnceNeverDeadlocks`
 - [x] SMS kanalı bütün sonuçlar gelince, email kanalı bekleyen gönderim kalmayınca `completed` olur

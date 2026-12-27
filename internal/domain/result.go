@@ -87,7 +87,12 @@ func (e *ResultEffects) apply(ch CampaignChannel, d *Delivery, r Result, waits [
 		e.OptOuts = append(e.OptOuts, d.CustomerID)
 	}
 	switch r.Status {
-	case ResultSent, ResultDeferred, ResultSpamReport:
+	case ResultSent, ResultDeferred:
+		if d.Status == Unknown && *d.BatchID == r.Batch {
+			*d = d.accepted(ch.state.Channel, now)
+		}
+		return
+	case ResultSpamReport:
 		return
 	case ResultDelivered:
 		if d.isFinal() {
@@ -159,9 +164,58 @@ const (
 	askAgain     = 50 * time.Second // due again in the next minute's run
 )
 
-// Checked is a message without a result after the provider was asked. The time between two answered
+// Asked is a message of a batch after the provider was asked about it and its answer was applied.
+func (d Delivery) Asked(ch CampaignChannel, isAnswered bool, now time.Time) Delivery {
+	switch d.Status {
+	case ProviderSent:
+		return d.checked(ch.state.Channel, isAnswered, now)
+	case Unknown:
+		if isAnswered {
+			return d.notFound(ch, now)
+		}
+		return d.unheard(now)
+	default:
+		return d
+	}
+}
+
+const (
+	questionsUntilLost = 2
+	mostResends        = 2
+	unknownGiveUp      = time.Hour
+)
+
+// notFound is an unclear message the provider does not know. It may only be late, so it is asked about
+// twice before the message goes out again.
+func (d Delivery) notFound(ch CampaignChannel, now time.Time) Delivery {
+	if d.NotFoundAnswers++; d.NotFoundAnswers < questionsUntilLost {
+		d.NextCheckAt = new(now.Add(unknownFirstCheck))
+		return d
+	}
+	if d.AmbiguousAttempts++; d.AmbiguousAttempts > mostResends {
+		return d.Failed(UnknownOutcome)
+	}
+	return d.returned(ch, now)
+}
+
+// unheard is an unclear message after a question without an answer. Without one it is never sent again.
+func (d Delivery) unheard(now time.Time) Delivery {
+	sent := d.BatchID.Time()
+	end := sent.Add(unknownGiveUp)
+	if !now.Before(end) {
+		return d.become(Unconfirmed, ReasonNoResult)
+	}
+	next := now.Add(max(unknownFirstCheck, now.Sub(sent)))
+	if next.After(end) {
+		next = end
+	}
+	d.NextCheckAt = &next
+	return d
+}
+
+// checked is a message without a result after the provider was asked. The time between two answered
 // questions doubles; an unanswered one is asked again soon. The last one falls on the moment we give up.
-func (d Delivery) Checked(channel Channel, isAnswered bool, now time.Time) Delivery {
+func (d Delivery) checked(channel Channel, isAnswered bool, now time.Time) Delivery {
 	first, giveUp := smsFirstCheck, smsGiveUp
 	if channel == Email {
 		first, giveUp = emailFirstCheck, emailGiveUp

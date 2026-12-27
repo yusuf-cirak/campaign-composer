@@ -49,8 +49,8 @@ func lockChannels(
 }
 
 func lockDeliveries(ctx context.Context, tx pgx.Tx, condition string, args ...any) ([]domain.Delivery, error) {
-	rows, err := tx.Query(ctx, `SELECT id, customer_id, status, reason, attempts, ambiguous_attempts, next_attempt_at,
-		batch_id, provider_sent_at, next_check_at FROM deliveries WHERE `+condition+` ORDER BY id FOR NO KEY UPDATE`, args...)
+	rows, err := tx.Query(ctx, `SELECT id, customer_id, status, reason, attempts, ambiguous_attempts, not_found_answers,
+		next_attempt_at, batch_id, provider_sent_at, next_check_at FROM deliveries WHERE `+condition+` ORDER BY id FOR NO KEY UPDATE`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("locking deliveries: %w", err)
 	}
@@ -79,10 +79,10 @@ func writeDeliveries(ctx context.Context, tx pgx.Tx, rows []domain.Delivery) err
 	}
 	tag, err := tx.Exec(ctx, `UPDATE deliveries d SET status = n.status, reason = n.reason, attempts = n.attempts,
 		ambiguous_attempts = n.ambiguous, next_attempt_at = n.next_attempt, batch_id = n.batch,
-		provider_sent_at = n.sent, next_check_at = n.next_check
+		provider_sent_at = n.sent, next_check_at = n.next_check, not_found_answers = n.not_found
 		FROM unnest($1::uuid[], $2::text[], $3::text[], $4::int[], $5::int[], $6::timestamptz[], $7::uuid[],
-			$8::timestamptz[], $9::timestamptz[])
-			AS n(id, status, reason, attempts, ambiguous, next_attempt, batch, sent, next_check)
+			$8::timestamptz[], $9::timestamptz[], $10::int[])
+			AS n(id, status, reason, attempts, ambiguous, next_attempt, batch, sent, next_check, not_found)
 		WHERE d.id = n.id`,
 		column(rows, func(d domain.Delivery) domain.DeliveryID { return d.ID }),
 		column(rows, func(d domain.Delivery) string { return string(d.Status) }),
@@ -92,7 +92,8 @@ func writeDeliveries(ctx context.Context, tx pgx.Tx, rows []domain.Delivery) err
 		column(rows, func(d domain.Delivery) *time.Time { return d.NextAttemptAt }),
 		column(rows, func(d domain.Delivery) *domain.BatchID { return d.BatchID }),
 		column(rows, func(d domain.Delivery) *time.Time { return d.ProviderSentAt }),
-		column(rows, func(d domain.Delivery) *time.Time { return d.NextCheckAt }))
+		column(rows, func(d domain.Delivery) *time.Time { return d.NextCheckAt }),
+		column(rows, func(d domain.Delivery) int { return d.NotFoundAnswers }))
 	if err != nil {
 		return fmt.Errorf("writing deliveries: %w", err)
 	}

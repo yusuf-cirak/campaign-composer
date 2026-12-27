@@ -31,28 +31,57 @@ type post struct {
 // testProvider is the real mock provider. It notes every send request before the provider sees it.
 type testProvider struct {
 	testing.TB
-	URL     string
-	handler http.Handler
+	URL  string
+	hook string // where the results go
 
-	mu    sync.Mutex
-	posts []post
-	gate  chan struct{}
+	mu        sync.Mutex
+	mock      *mockprovider.Server
+	posts     []post
+	questions int
+	gate      chan struct{}
 }
 
 func startProvider(t testing.TB, webhookURL string) *testProvider {
 	t.Helper()
-	mock := mockprovider.New(config.MockProvider{
-		ProviderKey: config.NewSecret(testProviderKey), WebhookSecret: config.NewSecret(testWebhookSecret),
-		WebhookURL: webhookURL,
-	}, zap.NewNop())
-	p := &testProvider{TB: t, handler: mock}
+	p := &testProvider{TB: t, hook: webhookURL}
+	p.restart()
 	server := httptest.NewServer(p)
 	p.URL = server.URL
-	t.Cleanup(func() { mock.Close(); server.CloseClientConnections(); server.Close() })
+	t.Cleanup(func() { p.handler().Close(); server.CloseClientConnections(); server.Close() })
+	return p
+}
+
+func (p *testProvider) handler() *mockprovider.Server {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.mock
+}
+
+// restart replaces the provider with one that remembers nothing. Results stay away until a scenario
+// says otherwise.
+func (p *testProvider) restart() {
+	p.Helper()
+	next := mockprovider.New(config.MockProvider{
+		ProviderKey: config.NewSecret(testProviderKey), WebhookSecret: config.NewSecret(testWebhookSecret),
+		WebhookURL: p.hook,
+	}, zap.NewNop())
+	p.mu.Lock()
+	old := p.mock
+	p.mock = next
+	p.mu.Unlock()
+	if old != nil {
+		old.Close()
+	}
 	for _, channel := range domain.Channels {
 		p.scenario(channel, fields{"webhooks": fields{"drop": true}})
 	}
-	return p
+}
+
+// lookups tells how often somebody asked about a batch.
+func (p *testProvider) lookups() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.questions
 }
 
 // scenario replaces the behavior of a channel.
@@ -60,7 +89,7 @@ func (p *testProvider) scenario(channel domain.Channel, script fields) {
 	p.Helper()
 	script["channel"] = channel
 	answer := httptest.NewRecorder()
-	p.handler.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/admin/scenario", strings.NewReader(toJSON(p, script))))
+	p.handler().ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/admin/scenario", strings.NewReader(toJSON(p, script))))
 	if answer.Code != http.StatusNoContent {
 		p.Fatalf("scenario: %d %s", answer.Code, answer.Body)
 	}
@@ -68,7 +97,12 @@ func (p *testProvider) scenario(channel domain.Channel, script fields) {
 
 func (p *testProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost || !strings.HasPrefix(r.URL.Path, "/v1/") {
-		p.handler.ServeHTTP(w, r)
+		if strings.HasPrefix(r.URL.Path, "/v1/") {
+			p.mu.Lock()
+			p.questions++
+			p.mu.Unlock()
+		}
+		p.handler().ServeHTTP(w, r)
 		return
 	}
 	arrived := time.Now()
@@ -99,7 +133,7 @@ func (p *testProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	p.handler.ServeHTTP(&statusWriter{ResponseWriter: w, note: func(status int) {
+	p.handler().ServeHTTP(&statusWriter{ResponseWriter: w, note: func(status int) {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		p.posts[n].status = status
@@ -166,7 +200,7 @@ type message struct {
 func (p *testProvider) messages() []message {
 	p.Helper()
 	answer := httptest.NewRecorder()
-	p.handler.ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/admin/received", nil))
+	p.handler().ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/admin/received", nil))
 	var list []message
 	if err := json.Unmarshal(answer.Body.Bytes(), &list); err != nil {
 		p.Fatal(err)

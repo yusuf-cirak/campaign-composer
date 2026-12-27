@@ -66,13 +66,16 @@ func run() error {
 		off = append(off, river.ToggleArgs{}.Kind())
 	}
 	messages := provider.NewClient(cfg.ProviderURL, cfg.ProviderKey.Reveal())
+	results := delivery.NewResults(shared.DB, messages, cfg.RetryWaits, shared.Log)
+	sender := delivery.NewSender(shared.DB, messages, valkey.NewReceipts(shared.Valkey), results, cfg.ButtonURL, shared.Log)
+	defer sender.Wait()
 	client, err := river.NewClient(shared.Pool, shared.Log, river.ClientOptions{
 		Workers: worker.New(worker.Options{
 			Cleanup:   delivery.NewCleanup(shared.DB),
 			Generator: composer.NewGenerator(shared.DB, valkey.NewDrafts(shared.Valkey), ai, cfg.AIDailyBudget, shared.Log),
 			Preparer:  delivery.NewPreparer(shared.DB, shared.Log),
-			Sender:    delivery.NewSender(shared.DB, messages, cfg.ButtonURL, shared.Log),
-			Results:   delivery.NewResults(shared.DB, messages, cfg.RetryWaits, shared.Log),
+			Sender:    sender,
+			Results:   results,
 			Canceller: delivery.NewCanceller(shared.DB, shared.Log),
 			Toggler:   delivery.NewToggler(shared.DB),
 		}),

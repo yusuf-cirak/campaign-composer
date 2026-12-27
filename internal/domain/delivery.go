@@ -45,6 +45,7 @@ const (
 	ContentRejected    FailReason = "content_rejected"
 	UnrecognizedError  FailReason = "unrecognized_error"
 	Expired            FailReason = "expired"
+	UnknownOutcome     FailReason = "unknown_outcome"
 )
 
 // The provider is asked about a message without a result after these times.
@@ -62,6 +63,7 @@ type Delivery struct {
 	Reason            string
 	Attempts          int // accepted by the provider
 	AmbiguousAttempts int // unanswered and not found at the provider
+	NotFoundAnswers   int // questions about this batch the provider answered with nothing
 	NextAttemptAt     *time.Time
 	BatchID           *BatchID
 	ProviderSentAt    *time.Time
@@ -78,7 +80,7 @@ func (d Delivery) Failed(reason FailReason) Delivery  { return d.become(Failed, 
 
 func (d Delivery) claimed(batch BatchID) Delivery {
 	d = d.become(Sending, "")
-	d.BatchID = &batch
+	d.BatchID, d.NotFoundAnswers = &batch, 0
 	return d
 }
 

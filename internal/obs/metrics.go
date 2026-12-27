@@ -10,11 +10,14 @@ import (
 
 // Counters of the application. They grow after the commit; exact numbers are in campaign_stats.
 var (
-	Results         = counter("scc_delivery_results", "Results reported by the provider, by source and class")
-	Webhooks        = counter("scc_webhook_requests", "Webhook requests by outcome")
-	WebhookEvents   = counter("scc_webhook_events", "Webhook events: new, duplicate, broken or without a delivery")
-	Expired         = counter("scc_deliveries_expired", "People not reached within a day after the launch")
-	ProviderLookups = counter("scc_provider_lookups", "Questions to the provider about a batch, by outcome")
+	Results            = counter("scc_delivery_results", "Results reported by the provider, by source and class")
+	Webhooks           = counter("scc_webhook_requests", "Webhook requests by outcome")
+	WebhookEvents      = counter("scc_webhook_events", "Webhook events: new, duplicate, broken or without a delivery")
+	Expired            = counter("scc_deliveries_expired", "People not reached within a day after the launch")
+	PossibleDuplicates = counter("scc_possible_duplicates", "People sent to again after an unclear answer; the first message may have arrived")
+	InterruptedBatches = counter("scc_interrupted_batches", "Batches of a run that ended halfway, by receipt")
+	LostReceipts       = counter("scc_receipts_lost", "Acceptance records that could not be written")
+	ProviderLookups    = counter("scc_provider_lookups", "Questions to the provider about a batch, by outcome")
 )
 
 func counter(name, description string) metric.Int64Counter {
