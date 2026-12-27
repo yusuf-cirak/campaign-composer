@@ -271,7 +271,7 @@ func TestResults_WithoutAnAnswerNobodyIsJudgedEarly(t *testing.T) {
 	stop()
 	check := func() {
 		t.Helper()
-		if err := s.results().Check(t.Context()); err != nil {
+		if err := s.results().Reconcile(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -315,8 +315,8 @@ func TestResults_SameResultFromBothWaysCountsOnce(t *testing.T) {
 	release := s.hold("SELECT 1 FROM campaign_channels FOR UPDATE")
 	s.webhook(domain.SMS, toJSON(t, events), time.Now())
 	done := make(chan error, 2)
-	go func() { done <- s.results().Check(context.Background()) }()
-	go func() { done <- s.results().Process(context.Background()) }()
+	go func() { done <- s.results().Reconcile(context.Background()) }()
+	go func() { done <- s.results().ProcessWebhookEvents(context.Background()) }()
 	s.waitForBlockedSessions(2)
 	release()
 	for range 2 {
@@ -438,7 +438,7 @@ func TestResults_EverythingAtOnceNeverDeadlocks(t *testing.T) {
 				}
 				_, err := s.db.Exec(context.Background(), "UPDATE deliveries SET next_check_at = now() WHERE id IN (SELECT id FROM deliveries WHERE status = 'provider_sent' ORDER BY id FOR UPDATE SKIP LOCKED)")
 				if err == nil {
-					err = results.Check(context.Background())
+					err = results.Reconcile(context.Background())
 				}
 				if err != nil {
 					t.Error(err)
@@ -485,7 +485,7 @@ func TestCleanup_RemovesRowsAfterAWeekAndKeepsCounters(t *testing.T) {
 	for id, processed := range map[string]string{"old": "now() - interval '7 days 1 hour'", "recent": "now() - interval '6 days'", "waiting": "NULL"} {
 		testkit.Exec(t, s.db, "INSERT INTO webhook_events (event_id, delivery_id, batch_id, status, occurred_at, received_at, processed_at) VALUES ($1, uuidv7(), uuidv7(), 'delivered', now(), now() - interval '8 days', "+processed+")", id)
 	}
-	if err := delivery.NewCleanup(s.store()).Run(t.Context()); err != nil {
+	if err := delivery.NewCleanup(s.store()).DeleteOldRecords(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	events := testkit.Query[[]string](t, s.db, "SELECT array_agg(event_id ORDER BY event_id) FROM webhook_events")

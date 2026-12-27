@@ -63,7 +63,7 @@ func target(c fiber.Ctx) (domain.OwnerID, domain.CampaignID, error) {
 
 // answer sends the state after the change, read again from the database.
 func (s *server) answer(c fiber.Ctx, visitor domain.OwnerID, id domain.CampaignID) error {
-	snapshot, err := s.Campaigns.Get(c.Context(), visitor, id)
+	snapshot, err := s.Reader.Get(c.Context(), visitor, id)
 	if err != nil {
 		return err
 	}
@@ -80,7 +80,7 @@ func (s *server) create(c fiber.Ctx) error {
 		return err
 	}
 	visitor := ensureOwner(c)
-	if err := s.Composer.Create(c.Context(), visitor, id, body.Prompt); err != nil {
+	if err := s.Composer.CreateCampaign(c.Context(), visitor, id, body.Prompt); err != nil {
 		return err
 	}
 	return s.answer(c, visitor, id)
@@ -91,7 +91,7 @@ func (s *server) list(c fiber.Ctx) error {
 	if !isKnown {
 		return c.JSON([]summaryResponse{})
 	}
-	list, err := s.Campaigns.List(c.Context(), visitor)
+	list, err := s.Reader.List(c.Context(), visitor)
 	if err != nil {
 		return err
 	}

@@ -138,7 +138,7 @@ func runCase(ctx context.Context, store *postgres.DB, ai composer.LLM, c evalCas
 func generate(ctx context.Context, store *postgres.DB, ai composer.LLM, c evalCase) (domain.Campaign, error) {
 	id := domain.CampaignID(domain.NewGenerationID())
 	log := zap.NewNop()
-	if err := composer.New(store, log, false).Create(ctx, domain.NewOwnerID(), id, c.prompt); err != nil {
+	if err := composer.New(store, log, false).CreateCampaign(ctx, domain.NewOwnerID(), id, c.prompt); err != nil {
 		return domain.Campaign{}, err
 	}
 	generator := composer.NewGenerator(store, noDrafts{}, ai, evalBudget, log)
@@ -151,7 +151,7 @@ func generate(ctx context.Context, store *postgres.DB, ai composer.LLM, c evalCa
 		if state.GenerationID == nil || (state.Rule != nil && !c.needsTexts()) {
 			return campaign, nil
 		}
-		if err := generator.Run(ctx, *state.GenerationID); err != nil {
+		if err := generator.Generate(ctx, *state.GenerationID); err != nil {
 			return campaign, err
 		}
 		done, err := store.Generation(ctx, *state.GenerationID)

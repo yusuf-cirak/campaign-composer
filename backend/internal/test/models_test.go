@@ -91,7 +91,7 @@ func TestAudience_EveryStepSelectsTheSamePeople(t *testing.T) {
 			prepared, checked := s.addCampaign(people{}), s.addCampaign(people{})
 			testkit.Exec(t, s.db, "UPDATE campaigns SET rule = $1, include_blocked = $2", rule, includeBlocked)
 			testkit.Exec(t, s.db, "UPDATE campaigns SET status = 'queued', expanded_at = NULL, unique_recipient_count = NULL WHERE id = $1", prepared)
-			if err := delivery.NewPreparer(s.store(), s.log).Run(t.Context(), campaignID(t, prepared)); err != nil {
+			if err := delivery.NewPreparer(s.store(), s.log).PrepareRecipients(t.Context(), campaignID(t, prepared)); err != nil {
 				t.Fatal(err)
 			}
 			testkit.Exec(t, s.db, "INSERT INTO campaign_channels (campaign_id, channel, status, target_count) SELECT $1, unnest(ARRAY['sms', 'email']), 'sending', $2",

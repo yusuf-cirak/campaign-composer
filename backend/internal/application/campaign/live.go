@@ -25,7 +25,7 @@ const maxStreamsPerOwner = 20
 // Live reads every watched campaign once per second, no matter how many screens show it. Campaigns
 // that nobody watches are not read.
 type Live struct {
-	store   Store
+	store   SnapshotStore
 	log     *zap.Logger
 	timings LiveTimings
 
@@ -34,7 +34,7 @@ type Live struct {
 	perOwner map[domain.OwnerID]int
 }
 
-func NewLive(store Store, log *zap.Logger, timings LiveTimings) *Live {
+func NewLive(store SnapshotStore, log *zap.Logger, timings LiveTimings) *Live {
 	return &Live{
 		store: store, log: log, timings: timings,
 		watched: map[domain.CampaignID]*watched{}, perOwner: map[domain.OwnerID]int{},

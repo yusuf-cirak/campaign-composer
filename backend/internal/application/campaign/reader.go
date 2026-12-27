@@ -1,11 +1,8 @@
-// Package campaign shows campaigns and changes them without the AI.
 package campaign
 
 import (
 	"context"
 	"time"
-
-	"go.uber.org/zap"
 
 	"smart-campaign-composer/internal/domain"
 	"smart-campaign-composer/internal/obs"
@@ -44,37 +41,26 @@ type ChannelTarget struct {
 	Target  *int64
 }
 
-type Store interface {
+type SnapshotStore interface {
 	Snapshot(ctx context.Context, id domain.CampaignID) (Snapshot, error)
+}
+
+type ReadStore interface {
+	SnapshotStore
 	Summaries(ctx context.Context, owner domain.OwnerID, limit int) ([]Summary, error)
-
-	Campaign(ctx context.Context, id domain.CampaignID) (domain.Campaign, error)
-	// SaveCampaign reports false when the row is no longer in the state it was read in.
-	SaveCampaign(ctx context.Context, c domain.Campaign) (bool, error)
-	// LaunchCampaign also queues the preparation of the recipients.
-	LaunchCampaign(ctx context.Context, c domain.Campaign) (bool, error)
-	CountAudience(
-		ctx context.Context, rule domain.Rule, selected []domain.Channel, includeBlocked bool,
-	) (domain.RecipientCounts, error)
 }
 
-// Service reads and edits campaigns.
-type Service struct {
-	store  Store
-	policy domain.ContentPolicy
-	log    *zap.Logger
-}
+// Reader shows campaigns to their owner.
+type Reader struct{ store ReadStore }
 
-func New(store Store, policy domain.ContentPolicy, log *zap.Logger) *Service {
-	return &Service{store: store, policy: policy, log: log}
-}
+func NewReader(store ReadStore) *Reader { return &Reader{store: store} }
 
 // Get always reads the database, so a marketer sees their own change.
-func (s *Service) Get(ctx context.Context, owner domain.OwnerID, id domain.CampaignID) (_ Snapshot, err error) {
+func (r *Reader) Get(ctx context.Context, owner domain.OwnerID, id domain.CampaignID) (_ Snapshot, err error) {
 	ctx, span := obs.Start(ctx, "campaign.get", obs.Campaign(id))
 	defer func() { obs.End(span, err) }()
 
-	snapshot, err := s.store.Snapshot(ctx, id)
+	snapshot, err := r.store.Snapshot(ctx, id)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -85,9 +71,9 @@ func (s *Service) Get(ctx context.Context, owner domain.OwnerID, id domain.Campa
 }
 
 // List returns the latest campaigns of one visitor.
-func (s *Service) List(ctx context.Context, owner domain.OwnerID) (_ []Summary, err error) {
+func (r *Reader) List(ctx context.Context, owner domain.OwnerID) (_ []Summary, err error) {
 	ctx, span := obs.Start(ctx, "campaign.list")
 	defer func() { obs.End(span, err) }()
 	const limit = 50
-	return s.store.Summaries(ctx, owner, limit)
+	return r.store.Summaries(ctx, owner, limit)
 }

@@ -450,7 +450,7 @@ func TestErrors_PeopleExpireADayAfterTheLaunch(t *testing.T) {
 	s.pause(domain.Channels[:]...)
 	old, recent := s.addCampaign(people{domain.SMS: 5200, domain.Email: 5}), s.addCampaign(people{domain.SMS: 5})
 	testkit.Exec(t, s.db, "UPDATE campaigns SET launched_at = now() - CASE WHEN id = $1 THEN interval '24 hours 1 minute' ELSE interval '23 hours' END", old)
-	if err := s.results().Check(t.Context()); err != nil {
+	if err := s.results().Reconcile(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if n := s.count("campaign_id = $1 AND status = 'failed' AND reason = 'expired'", old); n != 5205 || s.visitorStatus(old) != "completed" {

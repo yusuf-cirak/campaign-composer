@@ -73,7 +73,7 @@ func TestMain(m *testing.M) {
 		if os.Getenv(otlpEnv) != "" {
 			store, _, err := openStore(context.Background(), os.Getenv(dbEnv))
 			must(err)
-			go func() { _ = delivery.NewMonitor(store, log).Run(context.Background()) }()
+			go func() { _ = delivery.NewMonitor(store, log).MonitorBacklog(context.Background()) }()
 		}
 		must(httpapi.Listen(app, os.Getenv(addrEnv))(context.Background()))
 	}
@@ -126,6 +126,7 @@ func newAPI(ctx context.Context, url, cache string, o stackOptions) (*fiber.App,
 		Log: log, IsLiveMode: o.isLive,
 		OwnerLimit: cmp.Or(o.ownerLimit, manyRequests), IPLimit: cmp.Or(o.ipLimit, manyRequests),
 		Composer:  composer.New(store, log, !o.isLive),
+		Reader:    campaign.NewReader(store),
 		Campaigns: campaign.New(store, testPolicy, log),
 		Live:      campaign.NewLive(store, log, campaign.LiveTimings{Every: 100 * time.Millisecond, GiveUp: 2 * time.Second}),
 		Feed:      composer.NewFeed(valkey.NewDrafts(client), log),

@@ -141,7 +141,7 @@ func (s *server) cancelChannel(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	if err := s.Canceller.Cancel(c.Context(), visitor, id, channel); err != nil {
+	if err := s.Canceller.CancelChannel(c.Context(), visitor, id, channel); err != nil {
 		return err
 	}
 	return s.answer(c, visitor, id)

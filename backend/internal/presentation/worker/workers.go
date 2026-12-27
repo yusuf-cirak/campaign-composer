@@ -29,7 +29,7 @@ type Options struct {
 func New(o Options) *river.Workers {
 	workers := river.NewWorkers()
 	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.CleanupArgs]) error {
-		return o.Cleanup.Run(ctx)
+		return o.Cleanup.DeleteOldRecords(ctx)
 	}))
 	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.WatchArgs]) error {
 		return errors.Join(o.Generator.ReleaseOrphans(ctx), o.Preparer.FailAbandoned(ctx))
@@ -38,13 +38,13 @@ func New(o Options) *river.Workers {
 		return errors.Join(o.Sender.WakeChannels(ctx), o.Results.Wake(ctx))
 	}))
 	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.ProcessWebhooksArgs]) error {
-		return o.Results.Process(ctx)
+		return o.Results.ProcessWebhookEvents(ctx)
 	}))
 	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.CheckArgs]) error {
-		return o.Results.Check(ctx)
+		return o.Results.Reconcile(ctx)
 	}))
 	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, job *river.Job[jobs.CancelArgs]) error {
-		return o.Canceller.Run(ctx, job.Args.CampaignID, job.Args.Channel)
+		return o.Canceller.SkipWaiting(ctx, job.Args.CampaignID, job.Args.Channel)
 	}))
 	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.ToggleArgs]) error {
 		return o.Toggler.Toggle(ctx)
@@ -78,7 +78,7 @@ type prepare struct {
 func (*prepare) Timeout(*river.Job[jobs.PrepareArgs]) time.Duration { return jobs.PrepareTimeout }
 
 func (w *prepare) Work(ctx context.Context, job *river.Job[jobs.PrepareArgs]) error {
-	return w.preparer.Run(ctx, job.Args.CampaignID)
+	return w.preparer.PrepareRecipients(ctx, job.Args.CampaignID)
 }
 
 type generate struct {
@@ -89,7 +89,7 @@ type generate struct {
 func (*generate) Timeout(*river.Job[jobs.GenerateArgs]) time.Duration { return jobs.GenerateTimeout }
 
 func (w *generate) Work(ctx context.Context, job *river.Job[jobs.GenerateArgs]) error {
-	return w.generator.Run(ctx, job.Args.GenerationID)
+	return w.generator.Generate(ctx, job.Args.GenerationID)
 }
 
 // Periodic lists the jobs that start on a clock. River's leader inserts them once for all workers.

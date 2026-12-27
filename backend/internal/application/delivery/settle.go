@@ -7,7 +7,6 @@ import (
 	"go.uber.org/zap"
 
 	"smart-campaign-composer/internal/domain"
-	"smart-campaign-composer/internal/obs"
 )
 
 // settled is what a transaction did to one campaign channel, reported after the commit.
@@ -129,31 +128,4 @@ func pauseChain(ctx context.Context, tx Tx, channel domain.Channel, why domain.I
 	}
 	campaigns, err := tx.SendingCampaigns(ctx, channel)
 	return &pause{channel: channel, reason: why.Reason, wait: wait, campaigns: campaigns}, err
-}
-
-// report tells the story of the campaign.
-func (s settled) report(ctx context.Context, log *zap.Logger) {
-	campaign, channel := obs.Campaign(s.channel.CampaignID), obs.Channel(s.channel.Channel)
-	if s.isCancelled {
-		reason := string(*s.channel.CancelReason)
-		obs.Event(obs.Tag(ctx, campaign, channel), log, "channel_cancelled", zap.String("reason", reason))
-		obs.Count(ctx, obs.Cancellations, 1, "channel", string(s.channel.Channel), "reason", reason)
-	}
-	if s.isClosed && s.channel.Status == domain.ChannelCompleted {
-		obs.Event(obs.Tag(ctx, campaign, channel), log, "channel_completed")
-	}
-	if s.isCampaignCompleted {
-		obs.Event(obs.Tag(ctx, campaign), log, "completed")
-	}
-}
-
-// report tells everybody who waits. There may be no pause.
-func (p *pause) report(ctx context.Context, log *zap.Logger) {
-	if p == nil {
-		return
-	}
-	for _, id := range p.campaigns {
-		obs.Event(obs.Tag(ctx, obs.Campaign(id), obs.Channel(p.channel)), log, "channel_paused",
-			zap.String("reason", string(p.reason)), zap.Duration("for", p.wait))
-	}
 }

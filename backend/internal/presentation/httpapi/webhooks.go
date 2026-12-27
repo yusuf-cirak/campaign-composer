@@ -30,7 +30,7 @@ func (s *server) webhook(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	if err := s.Inbox.Receive(c.Context(), events, broken); err != nil {
+	if err := s.Inbox.StoreWebhookEvents(c.Context(), events, broken); err != nil {
 		return err
 	}
 	obs.Count(c.Context(), obs.Webhooks, 1, "outcome", "accepted")

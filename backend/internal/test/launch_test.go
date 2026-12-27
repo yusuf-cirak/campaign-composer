@@ -183,7 +183,7 @@ func TestPrepare_CopiesOfTheJobWriteOnce(t *testing.T) {
 	release := s.hold("SELECT 1 FROM campaigns WHERE id = $1 FOR UPDATE", draft.ID)
 	done := make(chan error, 2)
 	for range cap(done) {
-		go func() { done <- preparer.Run(t.Context(), id) }()
+		go func() { done <- preparer.PrepareRecipients(t.Context(), id) }()
 	}
 	s.waitForBlockedSessions(2)
 	release()
@@ -194,7 +194,7 @@ func TestPrepare_CopiesOfTheJobWriteOnce(t *testing.T) {
 		t.Errorf("the copies wrote %d channels, want one of them both channels", n)
 	}
 	rows := testkit.Query[int](t, s.db, "SELECT count(*) FROM deliveries")
-	if err := preparer.Run(t.Context(), id); err != nil || prepared() != 2 {
+	if err := preparer.PrepareRecipients(t.Context(), id); err != nil || prepared() != 2 {
 		t.Errorf("a third run left %d channels, %v", prepared(), err)
 	}
 	if again := testkit.Query[int](t, s.db, "SELECT count(*) FROM deliveries"); again != rows || rows == 0 {
@@ -404,7 +404,7 @@ func TestPrepare_TenThousandCustomers(t *testing.T) {
 	s, v, draft := draftStack(t)
 	v.mustLaunch(draft)
 	begin := time.Now()
-	err := delivery.NewPreparer(s.store(), s.log).Run(t.Context(), campaignID(t, draft.ID))
+	err := delivery.NewPreparer(s.store(), s.log).PrepareRecipients(t.Context(), campaignID(t, draft.ID))
 	took := time.Since(begin)
 	if n := testkit.Query[int](t, s.db, "SELECT count(*) FROM campaign_channels"); err != nil || n != 2 {
 		t.Fatalf("%d channels, %v", n, err)

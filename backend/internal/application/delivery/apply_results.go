@@ -6,11 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"go.opentelemetry.io/otel/attribute"
-	"go.uber.org/zap"
-
 	"smart-campaign-composer/internal/domain"
-	"smart-campaign-composer/internal/obs"
 )
 
 // judge holds what results are judged with, besides the state they find.
@@ -238,69 +234,4 @@ func continueChains(
 		}
 	}
 	return pauses, nil
-}
-
-// report leaves the story of the campaigns, and one span and one log line per batch.
-func (a appliedResults) report(ctx context.Context, log *zap.Logger, source string) {
-	for _, block := range a.closed {
-		obs.Count(ctx, obs.ClosedAddresses, 1, "channel", string(block.Channel), "reason", string(block.Reason))
-	}
-	for _, c := range a.changes {
-		c.report(ctx, log)
-	}
-	for _, p := range a.pauses {
-		p.report(ctx, log)
-	}
-	if len(a.missing) > 0 {
-		log.Warn("webhook events name unknown deliveries", obs.Ctx(ctx),
-			zap.Int("events", len(a.missing)), zap.Stringer("first", a.missing[0]))
-		obs.Count(ctx, obs.WebhookEvents, len(a.missing), "kind", "unknown_delivery")
-	}
-	for _, c := range a.changes {
-		c.reportBatches(ctx, log, source)
-	}
-}
-
-// reportBatches leaves one span and one log line per batch, linked to the trace of its sending.
-func (c change) reportBatches(ctx context.Context, log *zap.Logger, source string) {
-	channel := string(c.channel.Channel)
-	ctx = obs.Tag(ctx, obs.Campaign(c.channel.CampaignID), obs.Channel(channel))
-	for _, unknown := range c.effects.Unknown {
-		log.Warn("unrecognized provider code", obs.Ctx(ctx), zap.String("code", unknown.Code))
-	}
-	perBatch := map[domain.BatchID]map[domain.DeliveryStatus]int{}
-	for i, old := range c.before {
-		now := c.effects.Rows[i]
-		if now.Status == domain.Pending && now.AmbiguousAttempts > old.AmbiguousAttempts {
-			obs.Count(ctx, obs.PossibleDuplicates, 1, "channel", channel)
-		}
-		if now.Status == old.Status || old.BatchID == nil {
-			continue
-		}
-		if perBatch[*old.BatchID] == nil {
-			perBatch[*old.BatchID] = map[domain.DeliveryStatus]int{}
-		}
-		perBatch[*old.BatchID][now.Status]++
-		if now.Status == domain.Pending {
-			obs.Count(ctx, obs.Retries, 1, "channel", channel, "cause", source)
-		}
-		obs.Count(ctx, obs.Results, 1, "channel", channel, "source", source, "status", string(now.Status), "reason", now.Reason)
-	}
-	for batch, counts := range perBatch {
-		reportBatch(ctx, log, source, batch, counts)
-	}
-}
-
-func reportBatch(
-	ctx context.Context, log *zap.Logger, source string, batch domain.BatchID, counts map[domain.DeliveryStatus]int,
-) {
-	ctx, span := obs.Start(ctx, "delivery.results", obs.Batch(batch), attribute.String("source", source))
-	defer span.End()
-	obs.LinkToTrace(ctx, batch)
-	fields := []zap.Field{obs.Ctx(ctx)}
-	for status, n := range counts {
-		span.SetAttributes(attribute.Int(string(status), n))
-		fields = append(fields, zap.Int(string(status), n))
-	}
-	log.Info("results applied", fields...)
 }

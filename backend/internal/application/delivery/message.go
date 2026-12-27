@@ -29,12 +29,19 @@ type Person struct {
 
 var emailLayout = template.Must(template.New("email").Parse(`<!DOCTYPE html>
 <html lang="tr"><head><meta charset="utf-8"><title>{{.Subject}}</title></head>
+
 <body style="margin:0;background:#f4f4f5;font-family:Arial,sans-serif;color:#18181b">
+
 <div style="max-width:560px;margin:0 auto;padding:32px;background:#ffffff">
+
 <h1 style="font-size:22px;margin:0 0 16px">{{.Heading}}</h1>
+
 {{range .Paragraphs}}<p style="font-size:16px;line-height:1.5;margin:0 0 16px">{{.}}</p>
+
 {{end}}<p style="margin:24px 0"><a href="{{.ButtonURL}}" style="display:inline-block;padding:12px 20px;background:#18181b;color:#ffffff;text-decoration:none">{{.ButtonText}}</a></p>
+
 <p style="font-size:12px;color:#71717a;margin:24px 0 0">{{.OptOut}}</p>
+
 </div></body></html>`))
 
 // newMessage builds the text without receivers. It reports false when the text holds a variable that

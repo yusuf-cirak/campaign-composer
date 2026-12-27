@@ -35,6 +35,7 @@ type Options struct {
 	Log        *zap.Logger
 	IsLiveMode bool
 	Composer   *composer.Service
+	Reader     *campaign.Reader
 	Campaigns  *campaign.Service
 	Live       *campaign.Live
 	Feed       *composer.Feed

@@ -1,3 +1,5 @@
+// Package composer runs everything that may start an AI call: creating a campaign, revising it by
+// instruction, writing missing texts and retrying.
 package composer
 
 import (
@@ -5,7 +7,6 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"time"
 
 	"go.uber.org/zap"
 
@@ -25,29 +26,6 @@ type Store interface {
 	SaveCampaign(ctx context.Context, c domain.Campaign) (bool, error)
 	StartGeneration(ctx context.Context, c domain.Campaign, g domain.Generation) (bool, error)
 	RestartGeneration(ctx context.Context, c domain.Campaign, before, after domain.Generation) (bool, error)
-
-	// SaveProgress stores a running generation and adds what the call has used.
-	SaveProgress(ctx context.Context, before, after domain.Generation, spent Spent) (bool, error)
-	// ReserveBudget sets money aside for one call, unless the day's total would exceed the limit.
-	ReserveBudget(ctx context.Context, usd, dailyLimit float64) (domain.AIBudget, bool, error)
-	// FinishGeneration stores the result. next, when present, is queued and keeps the campaign locked.
-	FinishGeneration(ctx context.Context, c domain.Campaign, g domain.Generation, next *domain.Generation) (bool, error)
-
-	// OrphanGenerations lists the generations that hold a campaign while no job works for them.
-	OrphanGenerations(ctx context.Context) ([]domain.GenerationID, error)
-
-	CountAudience(
-		ctx context.Context, rule domain.Rule, selected []domain.Channel, includeBlocked bool,
-	) (domain.RecipientCounts, error)
-}
-
-// Drafts holds the live text while the AI writes. It only helps: every failure is survivable.
-type Drafts interface {
-	Append(ctx context.Context, id domain.GenerationID, run int, parts []DraftPart) error
-	// Complete stores the whole answer, so it survives a crash before the database write.
-	Complete(ctx context.Context, id domain.GenerationID, run int, answer string) error
-	// Completed finds the answer of a run newer than after.
-	Completed(ctx context.Context, id domain.GenerationID, after, last int) (answer string, isFound bool, err error)
 }
 
 // Service is every use case that may lead to an AI call.
@@ -62,48 +40,6 @@ func New(store Store, log *zap.Logger, examplesOnly bool) *Service {
 	return &Service{store: store, log: log, examplesOnly: examplesOnly}
 }
 
-// Create opens a campaign. Its ID is the caller's idempotency key, so a repeated request finds the same
-// campaign and starts nothing.
-func (s *Service) Create(ctx context.Context, owner domain.OwnerID, id domain.CampaignID, prompt string) (err error) {
-	ctx, span := obs.Start(ctx, "composer.create", obs.Campaign(id))
-	defer func() { obs.End(span, err) }()
-
-	if err := domain.CheckLength(prompt, domain.MaxPromptLength); err != nil {
-		return err
-	}
-	if isKnown, err := s.isCreated(ctx, owner, id); isKnown || err != nil {
-		return err
-	}
-	if _, isExample := FindExample(prompt); s.examplesOnly && !isExample {
-		return domain.ErrTestModeExampleOnly
-	}
-	g := domain.NewGeneration(domain.NewGenerationID(), id, domain.RuleGeneration, "")
-	isNew, err := s.store.CreateCampaign(ctx, domain.NewCampaign(id, owner, prompt, g.ID()), g)
-	if err != nil {
-		return err
-	}
-	if !isNew {
-		_, err := s.isCreated(ctx, owner, id)
-		return err
-	}
-	obs.Event(ctx, s.log, "created")
-	return nil
-}
-
-func (s *Service) isCreated(ctx context.Context, owner domain.OwnerID, id domain.CampaignID) (bool, error) {
-	c, err := s.store.Campaign(ctx, id)
-	if errors.Is(err, domain.ErrNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if c.OwnerID() != owner {
-		return false, domain.ErrInvalidKey
-	}
-	return true, nil
-}
-
 // Request names the campaign a marketer changes and the version they saw. Key becomes the ID of the
 // generation the request starts.
 type Request struct {
@@ -111,20 +47,6 @@ type Request struct {
 	Campaign domain.CampaignID
 	Key      domain.GenerationID
 	Version  int64
-}
-
-// ReviseAudience runs the rule call again with the current rule and an instruction.
-func (s *Service) ReviseAudience(ctx context.Context, r Request, instruction string) error {
-	return s.revise(ctx, r, domain.AudienceRevision, instruction)
-}
-
-// ReviseText rewrites the text of one channel.
-func (s *Service) ReviseText(ctx context.Context, r Request, channel domain.Channel, instruction string) error {
-	kind := domain.SMSRevision
-	if channel == domain.Email {
-		kind = domain.EmailRevision
-	}
-	return s.revise(ctx, r, kind, instruction)
 }
 
 func (s *Service) revise(ctx context.Context, r Request, kind domain.GenerationKind, instruction string) error {
@@ -141,31 +63,6 @@ func (s *Service) revise(ctx context.Context, r Request, kind domain.GenerationK
 			return false, domain.ErrTestModeExampleOnly
 		}
 		return true, nil
-	})
-}
-
-// GenerateTexts writes all missing texts in one call. With nothing to write it changes nothing.
-func (s *Service) GenerateTexts(ctx context.Context, r Request) error {
-	return s.start(ctx, r, domain.ContentGeneration, "", func(c *domain.Campaign) (bool, error) {
-		return len(c.MissingTexts()) > 0, nil
-	})
-}
-
-// Acknowledge accepts the conditions that were left out. The texts have waited for this.
-func (s *Service) Acknowledge(ctx context.Context, r Request) error {
-	return s.start(ctx, r, domain.ContentGeneration, "", func(c *domain.Campaign) (bool, error) {
-		if !c.NeedsAcknowledgement() {
-			return false, nil
-		}
-		c.AcknowledgeUnsupported(time.Now())
-		if len(c.MissingTexts()) > 0 {
-			return true, nil
-		}
-		isSaved, err := s.store.SaveCampaign(ctx, *c)
-		if err == nil && !isSaved {
-			err = domain.ErrStaleVersion
-		}
-		return false, err
 	})
 }
 
@@ -227,49 +124,6 @@ func (s *Service) isStarted(ctx context.Context, r Request, kind domain.Generati
 		return false, domain.ErrInvalidKey
 	}
 	return true, nil
-}
-
-// Retry queues the latest generation again if it failed. seenRun is the run the marketer saw fail.
-func (s *Service) Retry(
-	ctx context.Context, owner domain.OwnerID, campaign domain.CampaignID, id domain.GenerationID, seenRun int,
-) (err error) {
-	ctx, span := obs.Start(ctx, "composer.retry", obs.Campaign(campaign), obs.Generation(id))
-	defer func() { obs.End(span, err) }()
-
-	c, before, after, err := s.prepareRetry(ctx, owner, campaign, id, seenRun)
-	if err != nil {
-		return err
-	}
-	if err := s.checkMode(c); err != nil {
-		return err
-	}
-	isStarted, err := s.store.RestartGeneration(ctx, c, before, after)
-	if isStarted || err != nil {
-		return err
-	}
-	if _, _, _, err := s.prepareRetry(ctx, owner, campaign, id, seenRun); err != nil {
-		return err
-	}
-	return domain.ErrStaleVersion
-}
-
-func (s *Service) prepareRetry(
-	ctx context.Context, owner domain.OwnerID, campaign domain.CampaignID, id domain.GenerationID, seenRun int,
-) (c domain.Campaign, before, after domain.Generation, err error) {
-	if c, err = s.owned(ctx, owner, campaign); err != nil {
-		return c, before, after, err
-	}
-	if before, err = s.store.LatestGeneration(ctx, campaign); err != nil {
-		return c, before, after, err
-	}
-	if err = c.LockForRetry(id); err != nil {
-		return c, before, after, err
-	}
-	if before.ID() != id {
-		return c, before, after, domain.ErrStaleVersion // a newer generation has replaced this one
-	}
-	after = before
-	return c, before, after, after.Retry(seenRun)
 }
 
 func (s *Service) owned(

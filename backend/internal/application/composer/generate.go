@@ -13,10 +13,39 @@ import (
 	"smart-campaign-composer/internal/obs"
 )
 
+// GeneratorStore is what the queued AI work needs. Its boolean results mean the same as those of Store.
+type GeneratorStore interface {
+	Campaign(ctx context.Context, id domain.CampaignID) (domain.Campaign, error)
+	Generation(ctx context.Context, id domain.GenerationID) (domain.Generation, error)
+
+	// SaveProgress stores a running generation and adds what the call has used.
+	SaveProgress(ctx context.Context, before, after domain.Generation, spent Spent) (bool, error)
+	// ReserveBudget sets money aside for one call, unless the day's total would exceed the limit.
+	ReserveBudget(ctx context.Context, usd, dailyLimit float64) (domain.AIBudget, bool, error)
+	// FinishGeneration stores the result. next, when present, is queued and keeps the campaign locked.
+	FinishGeneration(ctx context.Context, c domain.Campaign, g domain.Generation, next *domain.Generation) (bool, error)
+
+	// OrphanGenerations lists the generations that hold a campaign while no job works for them.
+	OrphanGenerations(ctx context.Context) ([]domain.GenerationID, error)
+
+	CountAudience(
+		ctx context.Context, rule domain.Rule, selected []domain.Channel, includeBlocked bool,
+	) (domain.RecipientCounts, error)
+}
+
+// Drafts holds the live text while the AI writes. It only helps: every failure is survivable.
+type Drafts interface {
+	Append(ctx context.Context, id domain.GenerationID, run int, parts []DraftPart) error
+	// Complete stores the whole answer, so it survives a crash before the database write.
+	Complete(ctx context.Context, id domain.GenerationID, run int, answer string) error
+	// Completed finds the answer of a run newer than after.
+	Completed(ctx context.Context, id domain.GenerationID, after, last int) (answer string, isFound bool, err error)
+}
+
 // Generator does the queued AI work. It runs in the worker, so a closed tab or a crashed api does not
 // stop it.
 type Generator struct {
-	store  Store
+	store  GeneratorStore
 	drafts Drafts
 	llm    LLM
 	// dailyBudget is the most all calls of one day may cost in dollars.
@@ -24,50 +53,17 @@ type Generator struct {
 	log         *zap.Logger
 }
 
-func NewGenerator(store Store, drafts Drafts, llm LLM, dailyBudget float64, log *zap.Logger) *Generator {
+func NewGenerator(store GeneratorStore, drafts Drafts, llm LLM, dailyBudget float64, log *zap.Logger) *Generator {
 	return &Generator{store: store, drafts: drafts, llm: llm, dailyBudget: dailyBudget, log: log}
-}
-
-// ReleaseOrphans fails the generations whose job is gone, for example after its last attempt crashed.
-// Otherwise the campaign would stay locked for ever.
-func (w *Generator) ReleaseOrphans(ctx context.Context) error {
-	ids, err := w.store.OrphanGenerations(ctx)
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		if err := w.release(ctx, id); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (w *Generator) release(ctx context.Context, id domain.GenerationID) (err error) {
-	g, err := w.store.Generation(ctx, id)
-	if err != nil {
-		return err
-	}
-	ctx, span := obs.Start(ctx, "composer.release", obs.Campaign(g.CampaignID()), obs.Generation(id))
-	defer func() { obs.End(span, err) }()
-	c, err := w.store.Campaign(ctx, g.CampaignID())
-	if err != nil || !c.IsLockedBy(id) {
-		return err
-	}
-	job := &generation{Generator: w, campaign: c, row: g}
-	if err := job.fail(ctx, domain.AIInterrupted); !errors.Is(err, errNotOurs) {
-		return err
-	}
-	return nil // it ended on its own meanwhile
 }
 
 // errNotOurs means another run or a retry has taken the generation over. Its result counts, not ours.
 var errNotOurs = errors.New("composer: generation belongs to another run")
 
-// Run works on one generation until it has a result. It may be called again after a crash: a stored
+// Generate works on one generation until it has a result. It may be called again after a crash: a stored
 // answer is used before the AI is asked once more. Only unfinished work returns an error; a refusal by
 // the AI is a result.
-func (w *Generator) Run(ctx context.Context, id domain.GenerationID) (err error) {
+func (w *Generator) Generate(ctx context.Context, id domain.GenerationID) (err error) {
 	g, err := w.store.Generation(ctx, id)
 	if err != nil {
 		return err
@@ -89,7 +85,7 @@ func (w *Generator) Run(ctx context.Context, id domain.GenerationID) (err error)
 	return nil
 }
 
-// generation is the state of one Run.
+// generation is the state of one run of Generate.
 type generation struct {
 	*Generator
 	campaign domain.Campaign

@@ -1,6 +1,6 @@
 # 29: Klasöre bakan, uygulamanın ne yaptığını görür
 
-Status: ready-for-agent
+Status: done
 
 **Kaynak:** D38; [Use case'lerin biçimi ve adları](../wayfinder/mimari/issues/05-use-case-bicimi.md)
 
@@ -19,8 +19,8 @@ Her use case "fiil + nesne" adını ve kendi dosyasını alır. Okuyan tip yazan
 
 ## Kabul kriterleri
 
-- [ ] Use case adları ve dosyaları karar ticket'ındaki tabloya uyar
-- [ ] `campaign.Reader` okur, `campaign.Service` yalnızca değiştirir
-- [ ] Her tip yalnızca kullandığı store metotlarını ister
-- [ ] `docs/design/backend.md` son koda uyar
-- [ ] `make test`, `make test-e2e` ve `make lint` geçer
+- [x] Use case adları ve dosyaları karar ticket'ındaki tabloya uyar
+- [x] `campaign.Reader` okur, `campaign.Service` yalnızca değiştirir (`reader.go`, `campaign.go`)
+- [x] Her tip yalnızca kullandığı store metotlarını ister (`campaign.ReadStore`, `composer.GeneratorStore`)
+- [x] `docs/design/backend.md` son koda uyar
+- [x] `make test`, `make test-e2e` ve `make lint` geçer

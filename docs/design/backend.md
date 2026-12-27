@@ -13,7 +13,7 @@ internal/
   application/       use case'ler ve ihtiyaç duydukları interface'ler
     composer/        kampanya oluşturma, talimatla düzeltme, eksik metin, tekrar dene, AI işi
     campaign/        elle düzenleme, kanallar, başlatma, okuma
-    delivery/        hazırlama, gönderim, webhook, kontrol, iptal, kapanış
+    delivery/        hazırlama, gönderim, webhook, kontrol, iptal, kapanış, eski kayıtları silme
   infrastructure/    application'daki interface'leri uygular
     postgres/        bütün SQL, tabloya göre dosyalar; migration'lar ve transaction
     river/           iş tipleri, ekleme ve client
@@ -29,6 +29,10 @@ internal/
 ```
 
 **Bir akış iki use case paketine uyuyorsa:** AI üretimi başlatabilen her istek `composer`'dadır; `acknowledge-unsupported` de oraya girer. Birden çok alana yazan akış, onu başlatan pakette kalır.
+
+**Use case:** Bir metottur ve adı "fiil + nesne"dir. Kendi dosyasında durur, dosya aynı adı taşır: `Preparer.PrepareRecipients`, `prepare_recipients.go` dosyasındadır. Tip, ortak yollar ve store interface'i konu dosyasındadır (`campaign.go`, `service.go`, `results.go`). `delivery`'de iki tür dosya use case değildir: birden çok use case'in kullandığı adımlar (`settle.go`, `apply_results.go`, `recover.go`, `claim_batch.go`, `save_turn.go`) ve uzun raporlama kodu (`report.go`).
+
+`campaign.Reader` okur, `campaign.Service` yalnızca değiştirir. `composer.Service` istek tarafıdır, `composer.Generator` kuyruktaki AI işidir. Klasörler `command` ve `query` diye ayrılmaz.
 
 ## Kim neyi import edebilir
 
@@ -77,6 +81,7 @@ internal/
 
 - Onu kullanan `application` paketi tanımlar. Küçüktür ve use case'in ihtiyacına göredir; tablo başına repository yazılmaz.
 - Metot adı bir iş adımıdır.
+- Her tip yalnızca kullandığı metotları ister: `campaign.Store` yazar, `campaign.ReadStore` okur; `composer.Store` isteklerin, `composer.GeneratorStore` AI işinindir.
 - **`Tx`:** Çok nesneli `delivery` akışlarının adımlarını sunar (D38). Zincirin sonu tek adımdır, `ContinueChain`: işi bitirir, bekleyene bakar, sonrakini ekler. Log ve metriği, `Transact` başarıyla dönünce use case yazar.
 - `Transact` gövdesinde metodun alıcısı (`s`, `r`) kullanılamaz; bir test bunu denetler.
 - "Bu olay bu durumu neye çevirir?" kararını `domain` verir. SQL yalnızca seçer, kilitler ve koşullu yazar.
@@ -135,8 +140,8 @@ var ErrStaleVersion = &Error{Kind: Conflict, Code: "stale_version"}
 ## İz ve log
 
 ```go
-func (s *Service) SendTurn(ctx context.Context, channel domain.Channel) (err error) {
-	ctx, span := obs.Start(ctx, "delivery.turn", obs.Channel(channel)) // fields reach child spans and logs
+func (p *Preparer) PrepareRecipients(ctx context.Context, id domain.CampaignID) (err error) {
+	ctx, span := obs.Start(ctx, "delivery.prepare", obs.Campaign(id)) // fields reach child spans and logs
 	defer func() { obs.End(span, err) }()
 ```
 

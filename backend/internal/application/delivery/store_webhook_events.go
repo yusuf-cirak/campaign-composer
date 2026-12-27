@@ -23,8 +23,8 @@ type Inbox struct {
 
 func NewInbox(store InboxStore, log *zap.Logger) *Inbox { return &Inbox{store: store, log: log} }
 
-// Receive stores the events of one request. broken is how many others were not usable.
-func (i *Inbox) Receive(ctx context.Context, events []domain.WebhookEvent, broken int) (err error) {
+// StoreWebhookEvents stores the events of one request. broken is how many others were not usable.
+func (i *Inbox) StoreWebhookEvents(ctx context.Context, events []domain.WebhookEvent, broken int) (err error) {
 	ctx, span := obs.Start(ctx, "webhook.receive")
 	defer func() { obs.End(span, err) }()
 	if broken > 0 {

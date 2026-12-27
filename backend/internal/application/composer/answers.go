@@ -1,5 +1,3 @@
-// Package composer runs everything that may start an AI call: creating a campaign, revising it by
-// instruction, writing missing texts and retrying.
 package composer
 
 import "smart-campaign-composer/internal/domain"

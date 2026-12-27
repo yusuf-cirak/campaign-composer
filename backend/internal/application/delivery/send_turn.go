@@ -1,3 +1,4 @@
+// Package delivery sends launched campaigns and follows every message to its result.
 package delivery
 
 import (
@@ -6,7 +7,6 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 
 	"smart-campaign-composer/internal/domain"
@@ -119,35 +119,6 @@ func (s *Sender) send(ctx context.Context, m Message) (domain.Outcome, time.Dura
 	return outcome, took
 }
 
-// report describes a batch in its span, in one log line and in the counters. rows is empty when the
-// result could not be saved.
-func (s *Sender) report(
-	ctx context.Context, channel domain.Channel, o domain.Outcome, took time.Duration, checked int, rows []domain.Delivery,
-) {
-	counts := map[domain.DeliveryStatus]int{}
-	for _, d := range rows {
-		counts[d.Status]++
-		obs.Count(ctx, obs.Turns, 1, "channel", string(channel), "status", string(d.Status), "reason", d.Reason)
-	}
-	obs.Count(ctx, obs.Retries, counts[domain.Pending], "channel", string(channel), "cause", string(o.Kind))
-	fields := []zap.Field{obs.Ctx(ctx), zap.String("outcome", string(o.Kind)),
-		zap.String("operation_id", o.OperationID), zap.Duration("took", took)}
-	span := trace.SpanFromContext(ctx)
-	span.SetAttributes(attribute.String("outcome", string(o.Kind)), attribute.Int64("provider_ms", took.Milliseconds()))
-	for _, c := range []struct {
-		name string
-		n    int
-	}{
-		{"selected", checked}, {"skipped", checked - len(rows) + counts[domain.Skipped]},
-		{"accepted", counts[domain.ProviderSent]}, {"refused", counts[domain.Failed]},
-		{"returned", counts[domain.Pending]}, {"unclear", counts[domain.Unknown]},
-	} {
-		fields = append(fields, zap.Int(c.name, c.n))
-		span.SetAttributes(attribute.Int(c.name, c.n))
-	}
-	s.log.Info("batch finished", fields...)
-}
-
 // waitForSlot returns the time after which the slot is lost. The database measured the wait somewhere
 // between asking and hearing the answer, so the start counts from the later end and the loss from the
 // earlier one.
@@ -163,19 +134,4 @@ func (s *Sender) waitForSlot(ctx context.Context, channel domain.Channel) (lates
 	case <-time.After(wait):
 		return asked.Add(wait + slotTolerance), nil
 	}
-}
-
-// WakeChannels is the safety net for a chain that broke.
-func (s *Sender) WakeChannels(ctx context.Context) error {
-	for _, channel := range domain.Channels {
-		isWoken, err := s.store.WakeChannel(ctx, channel)
-		if err != nil {
-			return err
-		}
-		if isWoken {
-			s.log.Info("send chain started by the timer", obs.Ctx(ctx), zap.String("channel", string(channel)))
-			obs.Count(ctx, obs.RestartedChains, 1, "channel", string(channel))
-		}
-	}
-	return nil
 }

@@ -1,4 +1,3 @@
-// Package delivery sends launched campaigns and follows every message to its result.
 package delivery
 
 import (
@@ -22,7 +21,7 @@ type Cleanup struct{ store CleanupStore }
 
 func NewCleanup(store CleanupStore) *Cleanup { return &Cleanup{store: store} }
 
-func (c *Cleanup) Run(ctx context.Context) (err error) {
+func (c *Cleanup) DeleteOldRecords(ctx context.Context) (err error) {
 	ctx, span := obs.Start(ctx, "delivery.cleanup")
 	defer func() { obs.End(span, err) }()
 	const step = 5000

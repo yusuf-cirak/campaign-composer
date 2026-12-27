@@ -32,8 +32,8 @@ func NewMonitor(store BacklogStore, log *zap.Logger) *Monitor {
 	return &Monitor{store: store, log: log}
 }
 
-// Run measures until ctx ends. A failed measurement keeps the last numbers.
-func (m *Monitor) Run(ctx context.Context) error {
+// MonitorBacklog measures until ctx ends. A failed measurement keeps the last numbers.
+func (m *Monitor) MonitorBacklog(ctx context.Context) error {
 	const interval = 15 * time.Second
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
