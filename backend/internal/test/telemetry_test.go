@@ -306,6 +306,9 @@ func TestTelemetry_StoryOfACampaign(t *testing.T) {
 		t.Errorf("events %v, want %v", got, want)
 	}
 
+	testkit.Eventually(t, testWait, "the spans", func() bool { // a process sends them once a second
+		return len(o.find(id, "ai.call")) >= 3 && len(o.find(id, "composer.create")) >= 1 && len(o.find(id, "delivery.batch")) >= 5
+	})
 	calls := o.find(id, "ai.call")
 	if len(calls) != 3 {
 		t.Fatalf("%d ai calls, want 3: %+v", len(calls), calls)
