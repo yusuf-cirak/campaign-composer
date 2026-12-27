@@ -33,7 +33,8 @@ Serbest metin için `.env.example` dosyasını `.env` adıyla kopyala, `AI_API_K
 |---|---|
 | Terk edilen sepet | İki kanal, davranış ve şehir koşulu |
 | Dolu sepetler (SMS) | Tek kanal, tutar toplamı |
-| Uygulama kullananlar (email) | Tek kanal, en büyük kitle |
+| Uygulama kullananlar (email) | Tek kanal, ziyaret koşulu |
+| Sadık müşteriler | İki kanal, en büyük kitle |
 | Kimsenin uymadığı kitle | 0 kişi, başlatma kapalı kalır |
 | Desteklenmeyen koşul | Veride olmayan bilgi, pazarlamacıya sorulur |
 | Kampanya olmayan istek | Prompt injection denemesi, reddedilir |
