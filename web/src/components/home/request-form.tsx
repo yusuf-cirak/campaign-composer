@@ -62,6 +62,8 @@ export function RequestForm({ examples, initialPrompt }: Props) {
       </h1>
       <textarea
         id="prompt"
+        name="prompt"
+        autoComplete="off"
         ref={textarea}
         value={prompt}
         readOnly={create.isPending}

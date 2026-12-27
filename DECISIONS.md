@@ -514,7 +514,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 - **Susan bağlantı:** Sunucu 15 saniyede bir sinyal yollar. 35 saniye hiçbir şey gelmezse bağlantı yenilenir.
 - **Sekmeler:** Gizli sekme 10 saniye sonra bağlantısını kapatır, görününce açar. Sonucu kesinleşmiş kampanyada bağlantı açık tutulmaz.
 - **AI yeniden çağrılırsa** yarım metin silinir ve "Yazım yarıda kaldı, baştan yazılıyor" yazar. Bunu ekranın bağlantısı değil, sunucunun olayı bildirir. Ekran o sırada kopuksa dönünce süren yazımı, bittiyse son hali alır.
-- **Ekran okuyucu:** Akan metin ve sayılar duyurulmaz. Yalnızca dönüm noktaları duyurulur: metnin yazılmaya başlaması ve hazır olması, kanalın iptal edilmesi, kampanyanın tamamlanması.
+- **Ekran okuyucu:** Akan metin ve sayılar duyurulmaz. Yalnızca dönüm noktaları duyurulur: metnin yazılmaya başlaması ve hazır olması, kanalın iptal edilmesi, kampanyanın tamamlanması. İstek reddedilince veya kampanya hazırlanamayınca odak yeni ekranın başlığına geçer.
 
 **Neden:** Sayfa yenilenince tarayıcı kaldığı yeri bildirmez, yeniden bağlanırken gelen tek bir 502 denemeyi bitirir ve geç gelen API yanıtı yeni veriyi ezer ([ölçümler](docs/wayfinder/frontend/issues/04-sse-arastirmasi.md)). Yeniden bağlanmak AI'ı hiçbir zaman çağırmaz.
 

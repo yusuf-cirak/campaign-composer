@@ -77,6 +77,8 @@ export function InstructionBox({ part }: { part: Part }) {
           ref={box}
           autoFocus
           rows={1}
+          name="instruction"
+          autoComplete="off"
           value={text}
           readOnly={send.isPending}
           placeholder="Ne değişsin?"

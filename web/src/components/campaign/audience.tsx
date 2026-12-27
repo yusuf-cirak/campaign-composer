@@ -83,6 +83,7 @@ function Unsupported({ audience }: { audience: NonNullable<Campaign['audience']>
           <ActionError error={acknowledge.error} />
           <Button
             variant="outline"
+            className="max-w-full whitespace-normal"
             disabled={acknowledge.isPending || isRunning(campaign)}
             onClick={() => acknowledge.run()}
           >

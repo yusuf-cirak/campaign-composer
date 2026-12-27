@@ -90,7 +90,7 @@ function ChannelJump({ channel, onJump }: { channel: Channel; onJump: () => void
           : 'hover:bg-card',
       )}
     >
-      <Icon aria-hidden="true" className="size-5 shrink-0" />
+      <Icon aria-hidden="true" className="size-5 shrink-0 max-[22.5rem]:hidden" />
       <span className="min-w-0">
         <b className="block font-semibold">{channelNames[channel.channel]}</b>
         <span className="block text-sm">{channelStatus(channel)}</span>

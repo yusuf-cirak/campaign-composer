@@ -17,7 +17,7 @@ export function Card({ title, icon, action, busy, ref, children }: CardProps) {
       aria-label={title}
       aria-busy={busy}
       tabIndex={-1}
-      className="flex min-w-0 flex-col gap-3 rounded-2xl bg-card px-5 py-4 outline-none fit:min-h-0 fit:overflow-auto"
+      className="flex min-w-0 flex-col gap-3 rounded-2xl bg-card px-5 py-4 max-[22.5rem]:px-3 outline-none fit:min-h-0 fit:overflow-auto"
     >
       <div className="flex min-h-8 shrink-0 items-center gap-2.5 [&>span>svg]:size-5">
         <span aria-hidden="true">{icon}</span>

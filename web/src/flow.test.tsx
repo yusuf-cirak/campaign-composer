@@ -102,3 +102,24 @@ test('leaving with an unsaved text asks first', async () => {
   await user.click(await button('Sil ve çık'))
   expect(await screen.findByRole('textbox', { name: /Kime, ne göndermek/ })).toBeVisible()
 })
+
+test.each([
+  ['desteklenmeyen-kosul', 'Bu koşul olmadan devam et', 'Kitle'],
+  ['icerik-hatasi', 'Tekrar dene', 'SMS'],
+  ['eksik-metin', 'Metni üret', 'SMS'],
+] as const)('%s: the keyboard stays in the card when its button goes', async (scenario, name, region) => {
+  play(scenario)
+  const { user } = showApp()
+  await button(name)
+  await tabTo(user, name)
+  await user.keyboard('{Enter}')
+  if (scenario !== 'eksik-metin')
+    await waitFor(() => expect(screen.queryByRole('button', { name })).not.toBeInTheDocument())
+  expect(screen.getByRole('region', { name: region })).toHaveFocus()
+})
+
+test('a campaign that stops is heard: the focus goes to what happened', async () => {
+  play('reddedilen')
+  showApp()
+  expect(await screen.findByRole('heading', { level: 1 })).toHaveFocus()
+})
