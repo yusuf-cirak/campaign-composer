@@ -1,0 +1,92 @@
+# Smart Campaign Composer
+
+Pazarlamacı isteğini doğal dilde yazar. AI bu istekten müşteri kitlesini, SMS'i ve email'i çıkarır; pazarlamacı kontrol edip başlatır. Mesajlar yalnızca projedeki sahte gönderim servisine gider ve sonuçlar ekranda canlı görünür.
+
+## Kurulum
+
+Gereken: Docker ve Compose v2. Komut satırı kısayolları için ayrıca `make` ve bir POSIX kabuğu (Windows'ta Git Bash). API anahtarı gerekmez.
+
+```sh
+docker compose up
+```
+
+İlk açılış imajları derler ve 10.000 örnek müşteri yazar. Sayfa: <http://localhost:8080>
+
+| Adres | Ne var |
+|---|---|
+| <http://localhost:8080> | Uygulama. API aynı adreste `/api` altındadır |
+| <http://localhost:3300> | Grafana, giriş istemez. **Kampanya** ve **Sistem** dashboard'ları hazır gelir |
+
+Postgres, Valkey, worker ve sahte servis dışarıya açılmaz. Port doluysa `.env` içinde `WEB_PORT` ve `GRAFANA_PORT` değiştirilir. Her şeyi verisiyle silmek için: `docker compose down -v`.
+
+### Test modu ve canlı mod
+
+Anahtar yoksa uygulama **test modunda** açılır: yalnızca hazır örnekler çalışır, yanıtlar önceden yazılmıştır, para harcanmaz. Kitle sayıları ve gönderim yine gerçektir.
+
+Serbest metin için `.env.example` dosyasını `.env` adıyla kopyala, `AI_API_KEY` alanına Anthropic anahtarını yaz ve `docker compose up` komutunu yeniden çalıştır. Günlük AI harcaması 5 $ olunca çağrılar durur (`SCC_AI_DAILY_BUDGET_USD`). Bütün ayarlar `.env.example` içinde açıklanır.
+
+## Denenecek istekler
+
+Örnekler ana sayfada düğmedir; tıklayınca kutuyu doldurur, göndermez.
+
+| Örnek | Ne gösterir |
+|---|---|
+| Terk edilen sepet | İki kanal, davranış ve şehir koşulu |
+| Dolu sepetler (SMS) | Tek kanal, tutar toplamı |
+| Uygulama kullananlar (email) | Tek kanal, en büyük kitle |
+| Kimsenin uymadığı kitle | 0 kişi, başlatma kapalı kalır |
+| Desteklenmeyen koşul | Veride olmayan bilgi, pazarlamacıya sorulur |
+| Kampanya olmayan istek | Prompt injection denemesi, reddedilir |
+
+Canlı modda örneğin: "Son 2 ayda ayakkabı alan ama bu hafta hiç gelmeyen Ankara'daki kadınlara %20 indirim duyur, sadece SMS."
+
+Gönderim kanal başına saniyede 100 kişidir. Sahte servis bilerek hata üretir. Telefonu kapalı kişiler 1, 5 ve 15 dakika sonra yeniden denendiği için kampanyanın bitmesi yaklaşık 20 dakika sürer. Hızlı görmek için `.env` içine `SCC_RETRY_WAITS=5s,10s,15s` yaz.
+
+## Mimari
+
+```mermaid
+flowchart LR
+  web[web: React + nginx] -->|HTTP, SSE| api
+  api --> pg[(Postgres)]
+  api --> vk[(Valkey)]
+  pg -->|River işleri| worker[worker x2]
+  worker --> pg
+  worker --> vk
+  worker --> llm[LLM]
+  worker --> mock[mock-provider]
+  mock -->|imzalı webhook| api
+```
+
+- **AI SQL yazmaz.** AI yapılandırılmış bir kural döner. Backend kuralı izin verilen alanlarla doğrular, SQL'i kendisi kurar, değerleri parametre olarak verir. AI müşteri verisi görmez.
+- **Durum ve iş birlikte yazılır.** Kampanyanın durumu ve onu ilerleten River işi aynı Postgres transaction'ındadır. Süreç ölürse kampanya yarıda kalmaz.
+- **Gönderim kanal başına tek zincirdir.** Her tur 100 kişiyi `sending` yapar, sonra gönderir. İzin her turdan hemen önce okunur.
+- **Belirsiz sonuç körlemesine tekrarlanmaz.** Yanıt gelmezse önce Valkey'e ve provider'a "bu gitti mi" diye sorulur. Öğrenilemezse kişi "Doğrulanamadı" olur.
+- **Kabul teslim değildir.** Kesin sonuç imzalı webhook'la, gelmezse kontrol işiyle öğrenilir.
+
+Kod clean architecture izler: `internal/domain` (kurallar), `internal/application` (use case'ler), `internal/infrastructure` (Postgres, River, Valkey, LLM, provider), `internal/presentation` (HTTP, işler). `cmd/` yalnızca bağlantıları kurar.
+
+- [DECISIONS.md](DECISIONS.md): kararlar ve nedenleri
+- [docs/adr/](docs/adr/): elenen seçenekler ve ölçümler
+- [docs/spec.md](docs/spec.md): tablolar, durumlar, akışlar, API
+- [GLOSSARY.md](GLOSSARY.md): terimler
+
+## Testler
+
+| Komut | Ne yapar |
+|---|---|
+| `make test` | Backend (race detector ile) ve arayüz testleri. Gerçek Postgres ve Valkey açar, bitince siler |
+| `make test-e2e` | Bütün servisleri ayrı bir Compose projesinde açar: çöken worker, canlı yayın, dashboard. Yaklaşık 5 dakika |
+| `make eval` | 40 Türkçe örneği gerçek modelle ölçer. **Para harcar:** önce tahmini yazar, onay bekler. Anahtar ister |
+| `make lint` | golangci-lint |
+
+İlk koşu imajları ve bağımlılıkları indirdiği için uzun sürer.
+
+## Bilinen sınırlar
+
+- **Eval gerçek modelle henüz çalıştırılmadı.** Prompt'ların gerçek doğruluğu ölçülmedi; testler sahte Claude sunucusu kullanır.
+- **Giriş yoktur.** Kampanyalar tarayıcıdaki bir cookie'ye bağlıdır; cookie silinirse kampanyalara ulaşılamaz.
+- **Tek `api` kopyası çalışır.** Worker sayısı artırılabilir.
+- **Aynı kişiye iki kampanya mesaj atabilir.** Kampanyalar arası tekrar kontrolü yoktur.
+- **Email'deki çıkış metni yalnızca metindir,** çıkış sayfası yoktur.
+- **Sahte servis durumunu bellekte tutar.** Yeniden açılırsa önceki mesajları hatırlamaz; sonucu bilinmeyen kişiler "Doğrulanamadı" olabilir.
+- İleri tarihli gönderim, başlatılmış metni değiştirme ve HTTPS yoktur.

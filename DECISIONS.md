@@ -29,7 +29,7 @@ Terimler [GLOSSARY.md](GLOSSARY.md) dosyasındadır.
 ### D3. Kitle sayısı başlatmadan önce gösterilir
 **Karar:** Sayı; segment kuralı, kanal izni ve kapalı adresler (D45) birlikte uygulanarak hesaplanır. Sayı 0 ise kampanya başlatılamaz. Seçili kanallardan yalnızca biri 0 kişiyse o kanala metin üretilmez ve kanal kapatılana kadar başlatma kapalı kalır.
 
-**Saklanır:** Hazırlıktaki sayılar kampanyayla birlikte saklanır; kural, kanal veya kapalı adres anahtarı değişince yeniden hesaplanır. Canlı yayın saniyede bir okuduğu için sayı her okumada hesaplansaydı 10.000 müşterilik sorgu her saniye çalışırdı. Bu arada izni değişenler sayıyı biraz eskitebilir; başlatma yeniden sayar, kesin hedefi alıcı hazırlama belirler.
+**Saklanır:** Hazırlıktaki sayılar kampanyayla birlikte saklanır; kural, kanal veya kapalı adres anahtarı değişince yeniden hesaplanır. Canlı yayın saniyede bir okuduğu için sayı her okumada hesaplansaydı 10.000 müşterilik sorgu her saniye çalışırdı. Bu arada izni değişenler sayıyı biraz eskitebilir; başlatma yeniden saymaz, kesin hedefi alıcı hazırlama belirler.
 
 **Farklı kişi sayısı:** Kanal sayılarının yanında, seçili kanalların en az birinden mesaj alacak farklı kişi sayısı da gösterilir. Backend hesaplar. Hazırlama bitince bir kez daha sayılıp saklanır ve takipte sabit hedef olarak görünür. Teslim ve diğer sonuçlar yalnızca kanal başına izlenir.
 
@@ -68,7 +68,7 @@ Terimler [GLOSSARY.md](GLOSSARY.md) dosyasındadır.
 **Elenen seçenekler:** [ADR 0002](docs/adr/0002-kampanya-basina-tek-template.md)
 
 ### D36. Her mesaja sabit bir ret metni eklenir
-**Karar:** Email'in altına çıkış bağlantısı, SMS'in sonuna " RET yaz 1234" eklenir. Metni AI değil backend ekler. SMS'in 160 karakter sınırına bu metin dahildir; pazarlamacıya ve AI'a 147 karakter kalır.
+**Karar:** Email'in altına çıkış metni, SMS'in sonuna " RET yaz 1234" eklenir. Metni AI değil backend ekler. SMS'in 160 karakter sınırına bu metin dahildir; pazarlamacıya ve AI'a 147 karakter kalır.
 
 **Neden:** Türkiye'de ticari mesajda alıcıya ret imkânı sunulması gerekir. AI'a bırakılırsa metin unutulabilir veya değişebilir.
 
@@ -96,7 +96,7 @@ Terimler [GLOSSARY.md](GLOSSARY.md) dosyasındadır.
 **Neden:** İstek geçersizse veya kitle 0 ise ikinci çağrıya para harcanmaz.
 
 ### D10. Hatalı içerik otomatik olarak AI'a geri gönderilmez
-**Karar:** Hata ekranda gösterilir. Prompt'ta SMS hedefi 130 karakter verilir. Tek istisna geçersiz segment kuralıdır; bir otomatik deneme yapılır.
+**Karar:** Hata ekranda gösterilir. Prompt'ta SMS sınırı 147 karakter verilir (D36). Tek istisna geçersiz segment kuralıdır; bir otomatik deneme yapılır.
 
 **Neden:** Otomatik deneme para yakar ve metni pazarlamacı zaten düzeltebilir. Bozuk JSON kuralını ise düzeltemez.
 
@@ -116,7 +116,7 @@ Terimler [GLOSSARY.md](GLOSSARY.md) dosyasındadır.
 | Başka kampanyanın veya işlemin key'i | Herhangi biri | Reddedilir |
 | Yeni key | Üretim sürüyor | Reddedilir |
 | Yeni key | Üretim bitti | Niyet yenidir, kabul edilir |
-| Herhangi biri | Kampanya başlatıldı | Reddedilir; kampanya bir daha değişmez ve gönderilmez |
+| Herhangi biri, yeni key | Kampanya başlatıldı | Reddedilir; kampanya bir daha değişmez ve gönderilmez |
 
 Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte yapılır, sonra tek transaction'da `version` koşullu `UPDATE` ve River işi yazılır. Hiç satır değişmezse iş eklenmez.
 
@@ -240,7 +240,7 @@ Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte
 - Kanalı ve kampanyayı kapatan kontrolü, kanalı kilitleyen her transaction en sonda yapar.
 - Provider ve AI çağrılırken açık transaction yoktur.
 - Hazırlık ekranındaki düzenlemeler kilitle değil, `version` ile korunur (D40).
-- Takılan kampanyayı arayan onarım işi yazılmaz; açık kanalda her zaman yapılacak iş kaldığı testlerde tek sorguyla kanıtlanır.
+- Gönderimi süren ama takılan kampanyayı arayan onarım işi yazılmaz; açık kanalda her zaman yapılacak iş kaldığı testlerde tek sorguyla kanıtlanır.
 
 **Neden:** Kilit olmadan son iki sonuç aynı anda gelince iki iş de öbürünü sürüyor sanır; denemede 500 kampanyanın 499'u `sending` durumunda kaldı, kilitle hiçbiri kalmadı. Kanal ayrıca iptal edildikten sonra kişi yeniden sıraya dönemez. Onarım işi, kilit hatasını gizlerdi.
 
@@ -271,9 +271,9 @@ Hatanın bir kısmı istek yanıtında, kişiye ait olanlar webhook ile sonradan
 | Spam şikâyeti | Gönderim `delivered` kalır, o kanalın izni kapanır | Mesaj ulaşmıştır, kişi yenisini istemiyor |
 | İçerik reddi | Tekrar yok, `failed`; metin herkeste reddedilirse D44 | Aynı metin yine reddedilir |
 | 429 | Kanal `Retry-After` kadar durur, kimsenin hakkı yanmaz | Sorun kişide değil kanalda |
-| 503, bağlantı kurulamadı | Kanal 60 saniyeye kadar uzayan aralıklarla dener, kimsenin hakkı yanmaz | Kesinti sağlam kişileri `failed` yapmamalı |
-| Belirsiz: timeout, 500, 502, 504, çökme | D22 | Gidip gitmediği bilinmiyor |
-| 401, 403 | Kanal durur, alarm verir | Hata bizde; alıcılar `failed` olmamalı |
+| 503, bağlantı kurulamadı | Kanal 60 saniyeye kadar uzayan aralıklarla dener (üstüne %25'e kadar rastgele sapma; `Retry-After` daha uzunsa o geçerlidir), kimsenin hakkı yanmaz | Kesinti sağlam kişileri `failed` yapmamalı |
+| Belirsiz: timeout, 408, 500, 502, 504, çökme | D22 | Gidip gitmediği bilinmiyor |
+| 401, 403 | Kanal durur, dakikada bir denenir, ekranda nedeni yazar | Hata bizde; alıcılar `failed` olmamalı |
 | Tüm istek 400, bütün hatalar kişi gösteriyor | O kişiler `failed`, kalanlar yeniden sıraya girer | Bozuk kayıtlar diğerlerini engellemez |
 | Tüm istek 400, neden provider'ın hata biçiminde ama kişi belli değil | Kampanyanın o kanalı iptal edilir (D44) | İstek tek kampanyaya aittir, sorun içeriktedir |
 | Tüm istek reddedildi, neden tanınmıyor: okunamayan 400, 3xx, diğer 4xx | Kanal durur, dakikada bir denenir, kimsenin hakkı yanmaz | Nedeni bilinmeyen hatada geri alınamaz iptal yapılmaz |
@@ -346,9 +346,9 @@ Nedeni tanınmayan toplu hatada iptal etmez; kanal durur ve dakikada bir denenir
 
 **Tamamlanma:** Gönderilecek ve tekrar denenebilecek kimse kalmayınca kanal `completed` olur. SMS sonuçları beklenir, çünkü tekrar gerektirebilir. Email sonuçları beklenmez, çünkü email'i biz tekrar etmeyiz. İptal edilen kanalda tekrar açılmadığı için hiçbir kanalın sonucu beklenmez. İki kanal da kapanınca kampanya `completed` olur. Sonradan gelen sonuçlar sayıları günceller.
 
-**Neden:** Reddedilen metni binlerce kişiye daha denemek boşunadır. Tek ve kesin bir karar, yarım kalmış gönderim, karar süresi ve unutulan kampanya sorunlarını hiç doğurmaz. İptal geri alınamadığı için, metni daha önce birine ulaşmış kampanyayı sistem iptal etmez; son turda tek kalan kişinin reddi bütün kanalı kapatmamalıdır.
+**Neden:** Reddedilen metni binlerce kişiye daha denemek boşunadır. Tek ve kesin bir karar, yarım kalmış gönderim, karar süresi ve unutulan kampanya sorunlarını hiç doğurmaz. İptal geri alınamadığı için, metni daha önce birine ulaşmış kampanyayı sistem metin reddi yüzünden iptal etmez; son turda tek kalan kişinin reddi bütün kanalı kapatmamalıdır.
 
-**Bilinen sınır:** Ret sonradan geldiği için iptalden önce birkaç tur daha gidebilir. Provider'a verilmiş mesaj geri alınamaz. Teslimler başladıktan sonra gelen retlerde kararı pazarlamacı verir.
+**Bilinen sınır:** Ret sonradan geldiği için iptalden önce birkaç tur daha gidebilir. Provider'a verilmiş mesaj geri alınamaz. Teslimler başladıktan sonra gelen metin retlerinde kararı pazarlamacı verir.
 
 **Elenen seçenekler:** [ADR 0010](docs/adr/0010-retry-ve-belirsiz-sonuc.md)
 
@@ -381,7 +381,7 @@ Nedeni tanınmayan toplu hatada iptal etmez; kanal durur ve dakikada bir denenir
 ## Güvenlik
 
 ### D23. Login yoktur, anonim kimlik vardır
-**Karar:** Sunucu kimliği üretir ve imzalı, `HttpOnly` cookie olarak verir. Kampanyayı yalnızca oluşturan kimlik görür. AI çağrısı başlatabilen isteklerin limiti kimliğe ve IP'ye göredir. Tüm sistem için günlük AI harcama tavanı vardır.
+**Karar:** Sunucu tahmin edilemeyen rastgele bir kimlik üretir ve `HttpOnly` cookie olarak verir. İmza yoktur; kimliği bilmeyen onu üretemez. Kampanyayı yalnızca oluşturan kimlik görür. AI çağrısı başlatabilen isteklerin limiti kimliğe ve IP'ye göredir. Tüm sistem için günlük AI harcama tavanı vardır.
 
 **Neden:** Case login istemiyor. Tarayıcının ürettiği ID değiştirilebilir. Cookie de silinebildiği için asıl maliyet koruması IP limiti ve harcama tavanıdır.
 
@@ -424,7 +424,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Çökmeden sonra sıra:** Postgres'te ham yanıt varsa oradan, yoksa Valkey'de tamamlanmış yanıt varsa oradan devam edilir. İkisi de yoksa AI otomatik olarak en fazla bir kez daha çağrılır.
 
-**Tekrar dene:** Başarısız üretimi aynı satırla yeniden kuyruğa koyar. Yanıt kayıtlıysa ve sorun yanıtta değilse AI çağrılmaz. Çalıştırma numarası hiç sıfırlanmaz; önceki denemenin Valkey'deki yanıtı yeni denemede kullanılmaz.
+**Tekrar dene:** Başarısız üretimi aynı satırla yeniden kuyruğa koyar. Yanıt kayıtlıysa ve sorun yanıtta değilse AI çağrılmaz (düzeltme çağrısı kullanıldıysa yanıt her durumda silinir, çünkü kayıttaki bozuk ilk yanıt olabilir). Çalıştırma numarası hiç sıfırlanmaz; önceki denemenin Valkey'deki yanıtı yeni denemede kullanılmaz.
 
 **Valkey kapalıysa:** Üretim durmaz. Canlı metin görünmez, sonuç bitince Postgres'ten gelir.
 
@@ -486,7 +486,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 - **Üç adım:** 1 Kitle, 2 Mesajlar (SMS ve email yan yana), 3 Kontrol. Adımların durumu üstte hep görünür, geri dönmek serbesttir. İleri gidilemiyorsa nedeni düğmenin yanında yazar.
 - **Kart düğmeleri:** Metnin altında **Düzenleme iste** ve **Elle düzelt** durur; kitle kartında yalnızca **Düzenleme iste** vardır. Talimat kutusu ve örnekleri **Düzenleme iste**'ye basınca açılır, kapatılınca yazılan kaybolmaz. Düğmeler yazım bitince canlı ekranda da görünür.
 - **Kaydırma:** Masaüstünde sayfa kaymaz, uzun içerik kendi kartında kayar. Küçük pencerede ve telefonda sayfa kayabilir.
-- **Başlatma:** Son metinler, sayılar ve uyarılar Kontrol adımındadır. Onay penceresi yalnızca sayıyı, mesajın geri alınamayacağını ve **Vazgeç** ile **Gönder** düğmelerini gösterir.
+- **Başlatma:** Son metinler, sayılar ve uyarılar Kontrol adımındadır. Onay penceresi yalnızca sayıyı, mesajın geri alınamayacağını, gönderimin iptal edilebileceğini ve **Vazgeç** ile **Gönder** düğmelerini gösterir.
 
 **Neden:** Metnin yazılışı canlı görünmelidir; yalnızca adımlar olsaydı pazarlamacı 1. adımdayken metinler görünmeden yazılırdı. Sıralı akış tek AI çağrısıyla olur. Onay penceresi kalır, çünkü **Kontrole geç** ve **Gönderimi başlat** aynı yerdedir; çift tıklama gönderimi başlatmamalıdır.
 
@@ -514,7 +514,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 - **Susan bağlantı:** Sunucu 15 saniyede bir sinyal yollar. 35 saniye hiçbir şey gelmezse bağlantı yenilenir.
 - **Sekmeler:** Gizli sekme 10 saniye sonra bağlantısını kapatır, görününce açar. Sonucu kesinleşmiş kampanyada bağlantı açık tutulmaz.
 - **AI yeniden çağrılırsa** yarım metin silinir ve "Yazım yarıda kaldı, baştan yazılıyor" yazar. Bunu ekranın bağlantısı değil, sunucunun olayı bildirir. Ekran o sırada kopuksa dönünce süren yazımı, bittiyse son hali alır.
-- **Ekran okuyucu:** Akan metin ve sayılar duyurulmaz. Yalnızca dönüm noktaları duyurulur: metnin yazılmaya başlaması ve hazır olması, kanalın iptal edilmesi, kampanyanın tamamlanması. İstek reddedilince veya kampanya hazırlanamayınca odak yeni ekranın başlığına geçer.
+- **Ekran okuyucu:** Akan metin ve sayılar duyurulmaz. Yalnızca dönüm noktaları ve kullanıcıyı bekleten durumlar duyurulur: bağlantının kopması, onay beklenmesi, metnin yazılmaya başlaması ve hazır olması, kanalın iptal edilmesi, kampanyanın tamamlanması. İstek reddedilince veya kampanya hazırlanamayınca odak yeni ekranın başlığına geçer.
 
 **Neden:** Sayfa yenilenince tarayıcı kaldığı yeri bildirmez, yeniden bağlanırken gelen tek bir 502 denemeyi bitirir ve geç gelen API yanıtı yeni veriyi ezer ([ölçümler](docs/wayfinder/frontend/issues/04-sse-arastirmasi.md)). Yeniden bağlanmak AI'ı hiçbir zaman çağırmaz.
 
@@ -523,7 +523,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 **Elenen seçenekler:** [ADR 0025](docs/adr/0025-canli-veri.md)
 
 ### D60. API sözleşmesi spec'tedir, iki taraf aynı örnekleri okur
-**Karar:** API'nin tek kaynağı [spec §8](docs/spec.md)'dir, OpenAPI yazılmaz. Yanıt örneklerini Go testi, istek örneklerini ekranın testi üretir; öteki taraf onları okur.
+**Karar:** API'nin tek kaynağı [spec §8](docs/spec.md)'dir, OpenAPI yazılmaz. Yanıt örneklerini Go testi, istek örneklerini ekranın testi ekranın yolladıklarıyla karşılaştırır; öteki taraf aynı dosyaları okur.
 
 - **Yanıt:** Kampanyayı değiştiren her başarılı istek 200 ve tam durumu döner.
 - **Bağlantı:** Postgres'e yeni bağlantı en fazla 5 saniye bekler. pgx'in kendi sınırı yoktur; takılan tek bir bağlantı isteği veya AI işini süresiz bekletiyordu (testlerde görüldü).
@@ -539,7 +539,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 **Karar:**
 - **Bileşenler:** shadcn, Base UI tabanıyla. İkonlar `lucide-react`.
 - **Dış shadcn kayıtları** (affectUI, beUI, OrbUI gibi) paket olarak bağlanmaz. Tek bir parça şu şartlarla kopyalanabilir: shadcn'de karşılığı yoktur, MIT lisanslıdır, yeni paket getirmez, renkleri bizim temamızdan alır ve azaltılmış hareketi destekler. Kopyalamadan önce kodu okunur.
-- **Formlar:** React'in kendi state'i. Elle düzeltme, yazılan metni ve başladığı `version`'ı tutar.
+- **Formlar:** React'in kendi state'i. Elle düzeltme, yazılan metni ve başladığı metni tutar; çakışma metinler karşılaştırılarak bulunur.
 - **API yanıtları:** Zod şemalarından geçer, tipler şemadan çıkar. API yanıtı ve SSE olayı aynı şemayı kullanır. Uymayan yanıtta son doğru veri kalır ve hata görünür. Backend gelince Go testinin ürettiği örnek yanıtlar aynı şemayla denetlenir.
 - **Sahte API:** MSW, yalnızca geliştirme ve testte. `docker compose up` çıktısına girmez.
 - **Test:** Vitest, jsdom ve Testing Library. `make test` içinde, `node` container'ında çalışır. Playwright ve gerçek tarayıcı kullanılmaz. Kaldığı yerden devam Go testiyle sınanır (D62).

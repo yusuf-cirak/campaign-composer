@@ -33,4 +33,4 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D61 ve D33.
 
 **Kaynaktan okundu, denenmedi:** Fiber'ın OTel eklentisi istemci IP'sini varsayılan olarak span'e yazar.
 
-**Denenmedi:** Grafana denemesinde veriyi uygulama değil bir betik yolladı. Hazır dashboard henüz çizilmedi.
+**Denenmedi:** Grafana denemesinde veriyi uygulama değil bir betik yolladı. Dashboard'lar sonra 15. ticket'ta çizildi ve gerçek veriyle sınandı.
