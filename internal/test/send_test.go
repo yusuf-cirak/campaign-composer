@@ -467,7 +467,8 @@ func TestSend_BigCampaignsTakeTurns(t *testing.T) {
 		}
 		last = owners[p.to[0]]
 	}
-	if missed := s.missedTurns(); repeated > missed {
+	// A missed turn repeats the other campaign at once, and the late one at the end, when it is alone.
+	if missed := s.missedTurns(); repeated > 2*missed {
 		t.Errorf("%d requests served the same campaign again, with %d missed turns", repeated, missed)
 	}
 }

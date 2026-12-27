@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"go.uber.org/zap"
+
 	"smart-campaign-composer/internal/application/composer"
 	"smart-campaign-composer/internal/application/delivery"
 	"smart-campaign-composer/internal/domain"
@@ -38,7 +40,7 @@ func (v *visitor) reaches(id, status string) state {
 
 func (s *stack) store() *postgres.DB {
 	s.Helper()
-	store, stop, err := openStore(s.Context(), s.db.URL)
+	store, stop, err := openStore(s.Context(), s.db.URL, zap.NewNop())
 	if err != nil {
 		s.Fatal(err)
 	}

@@ -571,7 +571,9 @@ Email'de `content`, `subject` ve `html` alanlarını taşır. Provider `{{…}}`
 4. **Sonuçlar:** Webhook ve kontrol işinin batch başına yazdığı teslim ve hata sayıları.
 5. **Hatalar:** Kampanyanın hatalı span'leri ve `warn` ile `error` logları.
 
-Satırdan ilgili ize gidilir. Tempo araması varsayılan olarak 20 iz döner; sayfa sınırı 500 yapar.
+Satırdan ilgili ize gidilir. Tempo araması varsayılan olarak 20 iz döner; sayfa sınırı 500 yapar. Tempo iz başına en çok 100 span döner; batch ve sonuç kayıtları ayrı izlerde olduğu için bu sınıra takılmaz.
+
+`channel_paused`, duran kanalda gönderimi süren her kampanyanın çizelgesine yazılır. **Sistem** sayfası metrikleri gösterir. İki sayfa da `deploy/grafana` klasöründedir; `docker compose up` onları kendiliğinden yükler, ekrandan değiştirilemezler.
 
 ### İzler
 
@@ -596,7 +598,8 @@ Satırdan ilgili ize gidilir. Tempo araması varsayılan olarak 20 iz döner; sa
 
 - Metrikler: kanal ve nedene göre gönderim, retry, 429, belirsiz sonuç, sonuç bekleyen gönderim, doğrulanamayan gönderim, webhook gecikmesi, çift ve reddedilen webhook, kontrol işinin bulduğu sonuç, nedenine göre iptal edilen kanal, kapatılan adres, olası çift gönderim, kurtarılan iş, yeniden başlatılan zincir, bekleyen satır, en eski bekleyen River işinin yaşı, provider süresi, AI çağrısı, token ve maliyet, çökme sonrası yeniden çağrılan veya kayıtlı yanıttan kurtarılan üretim, Valkey hatası, kabul kaydından kurtarılan gönderim.
 - Adlar `scc_` ile başlar. Etiketler yalnızca sayısı belli değerlerdir: kanal, durum, neden, hata sınıfı, AI işlem türü, model. Kimlikler ve ham provider kodu etiket olmaz; tanınmayan kod `unrecognized` olur, kendisi loga yazılır.
-- Tek ölçüm OTLP'ye ve `/metrics`'e gider. Grafana `/metrics`'i ayrıca toplamaz.
+- Tek ölçüm OTLP'ye ve `/metrics`'e gider. Grafana `/metrics`'i ayrıca toplamaz. Her süreç `service.instance.id` taşır; yoksa iki worker'ın sayıları birbirinin üzerine yazılır.
+- Sayaçlar açılışta 0 ile yazılır, böylece `/metrics` henüz olmamış olayları da listeler.
 - Veritabanından okunan sayıları (bekleyen satır, en eski iş) yalnızca `api` verir ve 15 saniyede bir okur.
 - Sayaçlar commit'ten sonra artar; kesin sayı `campaign_stats` tablosundadır.
 
@@ -609,7 +612,7 @@ Satırdan ilgili ize gidilir. Tempo araması varsayılan olarak 20 iz döner; sa
 
 - `make test`: bütün backend ve arayüz testleri. Yalnızca Docker gerekir, API key gerekmez. Go testleri `golang` container'ında `-race` ile, arayüz testleri `node` container'ında jsdom ile, aynı anda koşar. Açılan container, ağ ve volume'lar silinir; derleme önbelleği repodaki `.cache/` klasöründedir ve git'e girmez.
 - `make test-e2e`: ayrı bir `docker compose` projesi açar, uçtan uca Go testini koşar ve açtıklarını siler. Yalnızca Docker gerekir, tarayıcı kullanılmaz.
-- `make eval`: gerçek LLM, yaklaşık 40 örnek. API key ister, başlamadan tahmini maliyeti yazar.
+- `make eval`: gerçek LLM, 40 örnek (`internal/test/eval_cases_test.go`). API key ister, tahmini maliyeti yazar ve onay bekler; `ONAY=e` onayı baştan verir, `MODEL` modeli seçer. Örnekler uygulamanın kendi use case'lerinden geçer: düzeltme çağrısı, kontroller ve 5 $ harcama sınırı ölçüme dahildir. AI yanıt vermezse örnek başarısız sayılır. Aynı kod `make test` içinde sahte Claude sunucusuyla sınanır.
 
 | Tür | Neyi kanıtlar | Dış servis |
 |---|---|---|

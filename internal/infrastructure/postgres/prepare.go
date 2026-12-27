@@ -7,16 +7,18 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"go.uber.org/zap"
 
 	"smart-campaign-composer/internal/domain"
 	"smart-campaign-composer/internal/infrastructure/river"
+	"smart-campaign-composer/internal/obs"
 )
 
 // LaunchCampaign writes the launch and the job that prepares the recipients, or neither.
 func (db *DB) LaunchCampaign(ctx context.Context, c domain.Campaign) (bool, error) {
 	return db.changed(ctx,
-		func(tx pgx.Tx) (bool, error) { return saveCampaign(ctx, tx, c) },
-		func(tx pgx.Tx) (bool, error) {
+		func(tx *transaction) (bool, error) { return saveCampaign(ctx, tx, c) },
+		func(tx *transaction) (bool, error) {
 			return true, db.jobs.Insert(ctx, tx, river.PrepareArgs{CampaignID: c.ID()})
 		})
 }
@@ -25,7 +27,7 @@ func (db *DB) LaunchCampaign(ctx context.Context, c domain.Campaign) (bool, erro
 // then finds the campaign no longer queued.
 func (db *DB) PrepareRecipients(ctx context.Context, id domain.CampaignID) ([]domain.CampaignChannel, error) {
 	var channels []domain.CampaignChannel
-	err := db.inTx(ctx, func(tx pgx.Tx) error {
+	err := db.inTx(ctx, func(tx *transaction) error {
 		c, err := scanCampaign(tx.QueryRow(ctx,
 			"SELECT "+campaignColumns+" FROM campaigns WHERE id = $1 AND status = 'queued' FOR NO KEY UPDATE", id))
 		if errors.Is(err, domain.ErrNotFound) {
@@ -49,6 +51,9 @@ func (db *DB) PrepareRecipients(ctx context.Context, id domain.CampaignID) ([]do
 		if isSaved, err := saveCampaign(ctx, tx, c); err != nil || !isSaved {
 			return errors.Join(err, errNoChange)
 		}
+		if c.Status() == domain.CampaignCompleted {
+			tx.afterCommit(func() { obs.Event(ctx, db.log, "completed", zap.String("reason", "nobody_to_reach")) })
+		}
 		for _, channel := range channels {
 			if channel.IsOpen() {
 				if _, err := db.jobs.Wake(ctx, tx, river.SendArgs{Channel: channel.State().Channel}); err != nil {
@@ -64,7 +69,7 @@ func (db *DB) PrepareRecipients(ctx context.Context, id domain.CampaignID) ([]do
 // insertDeliveries writes the people without moving them through Go. The time windows of the rule start
 // at the launch.
 func insertDeliveries(
-	ctx context.Context, tx pgx.Tx, s domain.CampaignState,
+	ctx context.Context, tx *transaction, s domain.CampaignState,
 ) (targets map[domain.Channel]int64, unique int64, err error) {
 	// The deliveries refer to these rows. Their real values follow once the people are counted.
 	if _, err := tx.Exec(ctx, `INSERT INTO campaign_channels (campaign_id, channel, status, target_count)
@@ -103,7 +108,7 @@ SELECT coalesce(channel, ''), count(*), count(DISTINCT customer_id) FROM added G
 	return targets, unique, nil
 }
 
-func startChannels(ctx context.Context, tx pgx.Tx, channels []domain.CampaignChannel) error {
+func startChannels(ctx context.Context, tx *transaction, channels []domain.CampaignChannel) error {
 	for _, channel := range channels {
 		s := channel.State()
 		if _, err := tx.Exec(ctx, `UPDATE campaign_channels SET status = $3, target_count = $4, finished_at = $5

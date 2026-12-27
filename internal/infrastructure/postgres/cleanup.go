@@ -4,14 +4,12 @@ import (
 	"context"
 	"fmt"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // DeleteOld implements delivery.CleanupStore.
 func (db *DB) DeleteOld(ctx context.Context, before time.Time, limit int) (bool, error) {
 	var hasMore bool
-	err := db.inTx(ctx, func(tx pgx.Tx) error {
+	err := db.inTx(ctx, func(tx *transaction) error {
 		deliveries, err := tx.Exec(ctx, `
 			DELETE FROM deliveries WHERE id IN (
 				SELECT d.id FROM deliveries d JOIN campaigns c ON c.id = d.campaign_id

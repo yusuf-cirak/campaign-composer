@@ -14,7 +14,7 @@ import (
 // ToggleConsents implements delivery.ToggleStore. Turning the same consent around twice would leave it
 // wrong for good, because only the later change could be undone.
 func (db *DB) ToggleConsents(ctx context.Context, customers int, revertAfter time.Duration) error {
-	return db.inTx(ctx, func(tx pgx.Tx) error {
+	return db.inTx(ctx, func(tx *transaction) error {
 		rows, err := tx.Query(ctx, `WITH waiting AS (
 				SELECT (c->>'customer_id')::bigint AS customer_id, c->>'channel' AS channel
 				FROM river.river_job j, jsonb_array_elements(j.args->'changes') c

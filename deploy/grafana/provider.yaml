@@ -1,0 +1,6 @@
+apiVersion: 1
+providers:
+  - name: smart-campaign-composer
+    type: file
+    options:
+      path: /otel-lgtm/scc-dashboards

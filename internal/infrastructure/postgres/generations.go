@@ -45,7 +45,7 @@ func latestGeneration(ctx context.Context, q rowQuerier, id domain.CampaignID) (
 // CreateCampaign opens the campaign, its first generation and the job together. It reports false when
 // the ID is taken.
 func (db *DB) CreateCampaign(ctx context.Context, c domain.Campaign, g domain.Generation) (bool, error) {
-	return db.changed(ctx, func(tx pgx.Tx) (bool, error) {
+	return db.changed(ctx, func(tx *transaction) (bool, error) {
 		s := c.State()
 		tag, err := tx.Exec(ctx, `INSERT INTO campaigns (id, owner_id, prompt, status, generation_id)
 			VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING`, s.ID, s.OwnerID, s.Prompt, s.Status, s.GenerationID)
@@ -59,12 +59,12 @@ func (db *DB) CreateCampaign(ctx context.Context, c domain.Campaign, g domain.Ge
 // StartGeneration locks the campaign with a new generation and queues it.
 func (db *DB) StartGeneration(ctx context.Context, c domain.Campaign, g domain.Generation) (bool, error) {
 	return db.changed(ctx,
-		func(tx pgx.Tx) (bool, error) { return saveCampaign(ctx, tx, c) },
+		func(tx *transaction) (bool, error) { return saveCampaign(ctx, tx, c) },
 		db.queueGeneration(ctx, g))
 }
 
-func (db *DB) queueGeneration(ctx context.Context, g domain.Generation) func(pgx.Tx) (bool, error) {
-	return func(tx pgx.Tx) (bool, error) {
+func (db *DB) queueGeneration(ctx context.Context, g domain.Generation) func(*transaction) (bool, error) {
+	return func(tx *transaction) (bool, error) {
 		s := g.State()
 		// clock_timestamp keeps the order of a generation that follows another one in the same second.
 		tag, err := tx.Exec(ctx, `INSERT INTO ai_calls (id, campaign_id, kind, instruction, status, created_at)
@@ -85,9 +85,9 @@ func (db *DB) RestartGeneration(
 	ctx context.Context, c domain.Campaign, before, after domain.Generation,
 ) (bool, error) {
 	return db.changed(ctx,
-		func(tx pgx.Tx) (bool, error) { return saveCampaign(ctx, tx, c) },
-		func(tx pgx.Tx) (bool, error) { return saveGeneration(ctx, tx, before, after, composer.Usage{}) },
-		func(tx pgx.Tx) (bool, error) {
+		func(tx *transaction) (bool, error) { return saveCampaign(ctx, tx, c) },
+		func(tx *transaction) (bool, error) { return saveGeneration(ctx, tx, before, after, composer.Usage{}) },
+		func(tx *transaction) (bool, error) {
 			return true, db.jobs.Insert(ctx, tx, river.GenerateArgs{GenerationID: after.ID()})
 		})
 }
@@ -97,8 +97,8 @@ func (db *DB) SaveProgress(
 	ctx context.Context, before, after domain.Generation, spent composer.Spent,
 ) (bool, error) {
 	return db.changed(ctx,
-		func(tx pgx.Tx) (bool, error) { return saveGeneration(ctx, tx, before, after, spent.Usage) },
-		func(tx pgx.Tx) (bool, error) {
+		func(tx *transaction) (bool, error) { return saveGeneration(ctx, tx, before, after, spent.Usage) },
+		func(tx *transaction) (bool, error) {
 			if spent.USD == 0 {
 				return true, nil
 			}
@@ -130,7 +130,7 @@ func (db *DB) ReserveBudget(ctx context.Context, usd, dailyLimit float64) (compo
 
 // saveGeneration requires the run number and the state that were read. A run that froze and woke up
 // late therefore changes nothing.
-func saveGeneration(ctx context.Context, tx pgx.Tx, before, after domain.Generation, used composer.Usage) (bool, error) {
+func saveGeneration(ctx context.Context, tx *transaction, before, after domain.Generation, used composer.Usage) (bool, error) {
 	was, s := before.State(), after.State()
 	tag, err := tx.Exec(ctx, `UPDATE ai_calls SET status = $5, runs = $6, retry_base = $7, raw_response = $8,
 		corrected = $9, error = nullif($10, ''), model = coalesce(nullif($11, ''), model),
@@ -148,9 +148,9 @@ func saveGeneration(ctx context.Context, tx pgx.Tx, before, after domain.Generat
 func (db *DB) FinishGeneration(
 	ctx context.Context, c domain.Campaign, g domain.Generation, next *domain.Generation,
 ) (bool, error) {
-	steps := []func(pgx.Tx) (bool, error){
-		func(tx pgx.Tx) (bool, error) { return saveCampaign(ctx, tx, c) },
-		func(tx pgx.Tx) (bool, error) {
+	steps := []func(*transaction) (bool, error){
+		func(tx *transaction) (bool, error) { return saveCampaign(ctx, tx, c) },
+		func(tx *transaction) (bool, error) {
 			s := g.State()
 			tag, err := tx.Exec(ctx, `UPDATE ai_calls SET status = $3, error = nullif($4, '')
 				WHERE id = $1 AND runs = $2 AND status IN ('queued', 'running')`, s.ID, s.Runs, s.Status, s.Failure)

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.uber.org/zap"
 
 	"smart-campaign-composer/internal/infrastructure/river"
 )
@@ -20,9 +21,12 @@ import (
 type DB struct {
 	pool *pgxpool.Pool
 	jobs *river.Jobs
+	log  *zap.Logger
 }
 
-func New(pool *pgxpool.Pool, jobs *river.Jobs) *DB { return &DB{pool: pool, jobs: jobs} }
+func New(pool *pgxpool.Pool, jobs *river.Jobs, log *zap.Logger) *DB {
+	return &DB{pool: pool, jobs: jobs, log: log}
+}
 
 // Open connects lazily: the first query dials.
 func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
@@ -52,7 +56,26 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	return pool, nil
 }
 
+// transaction remembers what to report, so that nothing undone is ever logged or counted.
+type transaction struct {
+	pgx.Tx
+	reports []func()
+}
+
+func (tx *transaction) afterCommit(report func()) { tx.reports = append(tx.reports, report) }
+
 // inTx commits only when run succeeds.
-func (db *DB) inTx(ctx context.Context, run func(pgx.Tx) error) error {
-	return pgx.BeginFunc(ctx, db.pool, run)
+func (db *DB) inTx(ctx context.Context, run func(*transaction) error) error {
+	var tx transaction
+	err := pgx.BeginFunc(ctx, db.pool, func(raw pgx.Tx) error {
+		tx.Tx = raw
+		return run(&tx)
+	})
+	if err != nil {
+		return err
+	}
+	for _, report := range tx.reports {
+		report()
+	}
+	return nil
 }

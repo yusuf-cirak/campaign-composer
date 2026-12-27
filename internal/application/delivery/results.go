@@ -153,12 +153,15 @@ func (r *Results) checkBatch(ctx context.Context, channel domain.Channel, batch 
 func (r *Results) ask(ctx context.Context, channel domain.Channel, batch domain.BatchID) (results []domain.Result, err error) {
 	ctx, span := obs.Start(ctx, "provider.lookup")
 	defer func() { obs.End(span, err) }()
+	began := time.Now()
 	results, err = r.lookup.Lookup(ctx, channel, batch)
 	outcome := "answered"
 	if err != nil {
 		outcome = "failed"
 		r.log.Warn("the provider did not answer a question", obs.Ctx(ctx), zap.Error(err))
 	}
+	obs.ProviderDuration.Record(ctx, time.Since(began).Seconds(),
+		obs.Labels("operation", "lookup", "channel", string(channel), "outcome", outcome))
 	obs.Count(ctx, obs.ProviderLookups, 1, "channel", string(channel), "outcome", outcome)
 	return results, err
 }
@@ -182,7 +185,7 @@ func (r *Results) decide(changes *[]change, now time.Time) DecideResults {
 func (r *Results) report(ctx context.Context, source string, changes []change) {
 	for _, c := range changes {
 		channel := string(c.state.Channel)
-		ctx := obs.With(obs.Untraced(ctx), obs.Campaign(c.state.CampaignID), obs.Channel(channel))
+		ctx := obs.Tag(ctx, obs.Campaign(c.state.CampaignID), obs.Channel(channel))
 		for _, unknown := range c.effects.Unknown {
 			r.log.Warn("unrecognized provider code", obs.Ctx(ctx), zap.String("code", unknown.Code))
 		}
@@ -199,6 +202,9 @@ func (r *Results) report(ctx context.Context, source string, changes []change) {
 				perBatch[*old.BatchID] = map[domain.DeliveryStatus]int{}
 			}
 			perBatch[*old.BatchID][now.Status]++
+			if now.Status == domain.Pending {
+				obs.Count(ctx, obs.Retries, 1, "channel", channel, "cause", source)
+			}
 			obs.Count(ctx, obs.Results, 1, "channel", channel, "source", source, "status", string(now.Status), "reason", now.Reason)
 		}
 		for batch, counts := range perBatch {
@@ -208,10 +214,10 @@ func (r *Results) report(ctx context.Context, source string, changes []change) {
 }
 
 func (r *Results) reportBatch(ctx context.Context, source string, batch domain.BatchID, counts map[domain.DeliveryStatus]int) {
-	ctx, span := obs.Start(ctx, "delivery.results", obs.Batch(batch))
+	ctx, span := obs.Start(ctx, "delivery.results", obs.Batch(batch), attribute.String("source", source))
 	defer span.End()
 	obs.LinkToTrace(ctx, batch)
-	fields := []zap.Field{obs.Ctx(ctx), zap.String("source", source)}
+	fields := []zap.Field{obs.Ctx(ctx)}
 	for status, n := range counts {
 		span.SetAttributes(attribute.Int(string(status), n))
 		fields = append(fields, zap.Int(string(status), n))

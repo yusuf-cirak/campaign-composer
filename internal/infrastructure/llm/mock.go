@@ -39,7 +39,7 @@ func (m Mock) Write(ctx context.Context, call composer.Call, onText func(string)
 		case <-time.After(m.Pace):
 		}
 	}
-	return composer.Answer{Text: string(raw), Usage: composer.Usage{Model: "mock"}}, nil
+	return composer.Answer{Text: string(raw), Finish: "stop", Usage: composer.Usage{Model: "mock"}}, nil
 }
 
 func mockAnswer(call composer.Call) (any, error) {

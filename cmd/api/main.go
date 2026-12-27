@@ -44,7 +44,7 @@ func run() error {
 	app := httpapi.New(httpapi.Options{
 		Log: shared.Log, IsLiveMode: cfg.LiveMode,
 		Composer:  composer.New(shared.DB, shared.Log, !cfg.LiveMode),
-		Campaigns: campaign.New(shared.DB, policy),
+		Campaigns: campaign.New(shared.DB, policy, shared.Log),
 		Live:      campaign.NewLive(shared.DB, shared.Log, campaign.DefaultLiveTimings),
 		Feed:      composer.NewFeed(valkey.NewDrafts(shared.Valkey), shared.Log),
 		Canceller: delivery.NewCanceller(shared.DB, shared.Log),
@@ -53,5 +53,5 @@ func run() error {
 		OwnerLimit: cfg.OwnerRateLimit, IPLimit: cfg.IPRateLimit,
 	})
 	shared.Log.Info("api is ready")
-	return bootstrap.Run(ctx, httpapi.Listen(app, cfg.HTTPAddr))
+	return bootstrap.Run(ctx, httpapi.Listen(app, cfg.HTTPAddr), delivery.NewMonitor(shared.DB, shared.Log).Run)
 }

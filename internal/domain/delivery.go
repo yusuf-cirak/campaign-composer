@@ -15,6 +15,9 @@ const (
 	Unconfirmed  DeliveryStatus = "unconfirmed"
 )
 
+// OpenStatuses are the states before a final result.
+var OpenStatuses = []DeliveryStatus{Pending, Sending, Unknown, ProviderSent}
+
 const (
 	// ReasonRetry marks a pending delivery that was tried before.
 	ReasonRetry = "retry"

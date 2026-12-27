@@ -86,7 +86,7 @@ func (s *Service) Create(ctx context.Context, owner domain.OwnerID, id domain.Ca
 		_, err := s.isCreated(ctx, owner, id)
 		return err
 	}
-	s.event(ctx, "created")
+	obs.Event(ctx, s.log, "created")
 	return nil
 }
 
@@ -304,9 +304,4 @@ func isExampleInstruction(kind domain.GenerationKind, text string) bool {
 	default:
 		return false
 	}
-}
-
-// event writes one line of the campaign's story.
-func (s *Service) event(ctx context.Context, name string, fields ...zap.Field) {
-	s.log.Info("campaign event", append([]zap.Field{obs.Ctx(ctx), zap.String("event", name)}, fields...)...)
 }

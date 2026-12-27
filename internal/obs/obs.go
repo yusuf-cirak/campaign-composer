@@ -40,6 +40,17 @@ func With(ctx context.Context, fields ...attribute.KeyValue) context.Context {
 	return context.WithValue(ctx, fieldsKey{}, append(merged, fields...))
 }
 
+// Tag adds fields to the logs and new spans of ctx, but not to the current span. It is for work on one
+// of several campaigns.
+func Tag(ctx context.Context, fields ...attribute.KeyValue) context.Context {
+	return context.WithValue(ctx, fieldsKey{}, Fields(With(withoutSpan(ctx), fields...)))
+}
+
+// Event writes one line of a campaign's story, once the change is committed.
+func Event(ctx context.Context, log *zap.Logger, name string, fields ...zap.Field) {
+	log.Info("campaign event", append([]zap.Field{Ctx(ctx), zap.String("event", name)}, fields...)...)
+}
+
 func hasKey(fields []attribute.KeyValue, key attribute.Key) bool {
 	for _, f := range fields {
 		if f.Key == key {
@@ -60,8 +71,7 @@ func Channel[T ~string](channel T) attribute.KeyValue {
 
 // Start opens a span whose fields also reach its children and logs.
 func Start(ctx context.Context, name string, fields ...attribute.KeyValue) (context.Context, trace.Span) {
-	ctx = context.WithValue(ctx, fieldsKey{}, Fields(With(withoutSpan(ctx), fields...)))
-	return otel.Tracer(scope).Start(ctx, name)
+	return otel.Tracer(scope).Start(Tag(ctx, fields...), name)
 }
 
 // withoutSpan keeps With from writing the new span's fields to its parent.
@@ -78,7 +88,7 @@ func StartRoot(
 	if parent := trace.SpanContextFromContext(ctx); parent.IsSampled() {
 		options = append(options, trace.WithLinks(trace.Link{SpanContext: parent}))
 	}
-	ctx = context.WithValue(ctx, fieldsKey{}, Fields(With(withoutSpan(ctx), fields...)))
+	ctx = Tag(ctx, fields...)
 	started, span := otel.Tracer(scope).Start(
 		context.WithValue(ctx, rootKey{}, trace.TraceID(traceID)), name, options...)
 	// Spans below belong to this trace; the request to start a root must not reach them.

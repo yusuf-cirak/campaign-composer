@@ -9,15 +9,17 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"go.uber.org/zap"
 
 	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
 )
 
 // Everything that changes deliveries after the preparation goes through this file (D55): lock the
 // channel, read the rows in a separate statement, decide, settle. Settling closes what is finished.
 
 func lockChannel(
-	ctx context.Context, tx pgx.Tx, id domain.CampaignID, channel domain.Channel,
+	ctx context.Context, tx *transaction, id domain.CampaignID, channel domain.Channel,
 ) (domain.CampaignChannel, error) {
 	s := domain.CampaignChannelState{CampaignID: id, Channel: channel}
 	err := tx.QueryRow(ctx, `SELECT status, target_count, cancel_reason, finished_at FROM campaign_channels
@@ -31,7 +33,7 @@ func lockChannel(
 
 // lockChannels locks the channels of these deliveries, or of a batch, in the order of their key.
 func lockChannels(
-	ctx context.Context, tx pgx.Tx, ids []domain.DeliveryID, batch domain.BatchID,
+	ctx context.Context, tx *transaction, ids []domain.DeliveryID, batch domain.BatchID,
 ) ([]domain.CampaignChannel, error) {
 	rows, err := tx.Query(ctx, `SELECT campaign_id, channel, status, target_count, cancel_reason, finished_at FROM campaign_channels
 		WHERE (campaign_id, channel) IN (SELECT campaign_id, channel FROM deliveries WHERE id = ANY($1) OR batch_id = $2)
@@ -48,7 +50,7 @@ func lockChannels(
 	})
 }
 
-func lockDeliveries(ctx context.Context, tx pgx.Tx, condition string, args ...any) ([]domain.Delivery, error) {
+func lockDeliveries(ctx context.Context, tx *transaction, condition string, args ...any) ([]domain.Delivery, error) {
 	rows, err := tx.Query(ctx, `SELECT id, customer_id, status, reason, attempts, ambiguous_attempts, not_found_answers,
 		next_attempt_at, batch_id, provider_sent_at, next_check_at FROM deliveries WHERE `+condition+` ORDER BY id FOR NO KEY UPDATE`, args...)
 	if err != nil {
@@ -63,17 +65,17 @@ func lockDeliveries(ctx context.Context, tx pgx.Tx, condition string, args ...an
 
 // settle writes the new state of locked rows, moves the counters by exactly what changed and closes the
 // channel and the campaign when nothing is left to do.
-func settle(ctx context.Context, tx pgx.Tx, ch domain.CampaignChannel, before, after []domain.Delivery) error {
+func (db *DB) settle(ctx context.Context, tx *transaction, ch domain.CampaignChannel, before, after []domain.Delivery) error {
 	if err := writeDeliveries(ctx, tx, after); err != nil {
 		return err
 	}
 	if err := moveCounters(ctx, tx, ch.State(), before, after); err != nil {
 		return err
 	}
-	return closeIfDone(ctx, tx, ch)
+	return db.closeIfDone(ctx, tx, ch)
 }
 
-func writeDeliveries(ctx context.Context, tx pgx.Tx, rows []domain.Delivery) error {
+func writeDeliveries(ctx context.Context, tx *transaction, rows []domain.Delivery) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -117,7 +119,7 @@ type counter struct {
 }
 
 func moveCounters(
-	ctx context.Context, tx pgx.Tx, ch domain.CampaignChannelState, before, after []domain.Delivery,
+	ctx context.Context, tx *transaction, ch domain.CampaignChannelState, before, after []domain.Delivery,
 ) error {
 	change := map[counter]int64{}
 	for _, d := range before {
@@ -148,7 +150,7 @@ func moveCounters(
 
 // closeIfDone comes last in every transaction that holds the channel's lock. Without the lock the last
 // two results would each see the other one as still open.
-func closeIfDone(ctx context.Context, tx pgx.Tx, ch domain.CampaignChannel) error {
+func (db *DB) closeIfDone(ctx context.Context, tx *transaction, ch domain.CampaignChannel) error {
 	counts, err := readCounters(ctx, tx, ch.State())
 	if err != nil {
 		return err
@@ -161,6 +163,10 @@ func closeIfDone(ctx context.Context, tx pgx.Tx, ch domain.CampaignChannel) erro
 		return err
 	}
 	s := ch.State()
+	ctx = obs.Tag(ctx, obs.Campaign(s.CampaignID))
+	if s.Status == domain.ChannelCompleted {
+		tx.afterCommit(func() { obs.Event(obs.Tag(ctx, obs.Channel(s.Channel)), db.log, "channel_completed") })
+	}
 	c, err := scanCampaign(tx.QueryRow(ctx,
 		"SELECT "+campaignColumns+" FROM campaigns WHERE id = $1 FOR NO KEY UPDATE", s.CampaignID))
 	if err != nil {
@@ -178,10 +184,26 @@ func closeIfDone(ctx context.Context, tx pgx.Tx, ch domain.CampaignChannel) erro
 	if isSaved, err := saveCampaign(ctx, tx, c); err != nil || !isSaved {
 		return cmp.Or(err, errNoChange)
 	}
+	tx.afterCommit(func() { obs.Event(ctx, db.log, "completed") })
 	return nil
 }
 
-func readCounters(ctx context.Context, tx pgx.Tx, s domain.CampaignChannelState) ([]domain.StatusCount, error) {
+// writeCancelled saves a channel that has just been cancelled. The caller queues the job that skips
+// everybody still waiting.
+func (db *DB) writeCancelled(ctx context.Context, tx *transaction, ch domain.CampaignChannel) error {
+	if err := writeChannel(ctx, tx, ch); err != nil {
+		return err
+	}
+	s := ch.State()
+	tx.afterCommit(func() {
+		obs.Event(obs.Tag(ctx, obs.Campaign(s.CampaignID), obs.Channel(s.Channel)), db.log, "channel_cancelled",
+			zap.String("reason", string(*s.CancelReason)))
+		obs.Count(ctx, obs.Cancellations, 1, "channel", string(s.Channel), "reason", string(*s.CancelReason))
+	})
+	return nil
+}
+
+func readCounters(ctx context.Context, tx *transaction, s domain.CampaignChannelState) ([]domain.StatusCount, error) {
 	rows, err := tx.Query(ctx, "SELECT status, reason, count FROM campaign_stats WHERE campaign_id = $1 AND channel = $2",
 		s.CampaignID, s.Channel)
 	if err != nil {
@@ -194,7 +216,7 @@ func readCounters(ctx context.Context, tx pgx.Tx, s domain.CampaignChannelState)
 	return counts, nil
 }
 
-func writeChannel(ctx context.Context, tx pgx.Tx, ch domain.CampaignChannel) error {
+func writeChannel(ctx context.Context, tx *transaction, ch domain.CampaignChannel) error {
 	s := ch.State()
 	if _, err := tx.Exec(ctx, `UPDATE campaign_channels SET status = $3, cancel_reason = $4, finished_at = $5
 		WHERE campaign_id = $1 AND channel = $2`, s.CampaignID, s.Channel, s.Status, s.CancelReason, s.FinishedAt); err != nil {

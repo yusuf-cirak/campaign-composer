@@ -40,8 +40,11 @@ func (p *Preparer) Run(ctx context.Context, id domain.CampaignID) (err error) {
 	}
 	for _, channel := range channels {
 		state := channel.State()
-		p.log.Info("recipients prepared", obs.Ctx(ctx),
-			zap.String("channel", string(state.Channel)), zap.Int64("target", state.Target))
+		ctx := obs.Tag(ctx, obs.Channel(state.Channel))
+		obs.Event(ctx, p.log, "recipients_prepared", zap.Int64("target", state.Target))
+		if !channel.IsOpen() {
+			obs.Event(ctx, p.log, "channel_completed", zap.String("reason", "nobody_to_reach"))
+		}
 	}
 	return nil
 }
@@ -72,6 +75,7 @@ func (p *Preparer) fail(ctx context.Context, id domain.CampaignID) (err error) {
 	c.FailExpansion()
 	isSaved, err := p.store.SaveCampaign(ctx, c)
 	if isSaved {
+		obs.Event(ctx, p.log, "failed", zap.String("stage", string(domain.ExpansionStage)))
 		p.log.Error("campaign failed", obs.Ctx(ctx), zap.String("stage", string(domain.ExpansionStage)))
 	}
 	return err

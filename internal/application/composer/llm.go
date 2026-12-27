@@ -58,6 +58,8 @@ type Spent struct {
 
 type Answer struct {
 	Text string
+	// Finish is why the AI stopped, in its own words.
+	Finish string
 	Usage
 }
 

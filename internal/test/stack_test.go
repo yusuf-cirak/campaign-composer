@@ -27,11 +27,14 @@ import (
 	"smart-campaign-composer/internal/application/composer"
 	"smart-campaign-composer/internal/application/delivery"
 	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/bootstrap"
 	"smart-campaign-composer/internal/infrastructure/llm"
 	"smart-campaign-composer/internal/infrastructure/postgres"
 	"smart-campaign-composer/internal/infrastructure/provider"
 	"smart-campaign-composer/internal/infrastructure/river"
+	"smart-campaign-composer/internal/infrastructure/telemetry"
 	"smart-campaign-composer/internal/infrastructure/valkey"
+	"smart-campaign-composer/internal/obs"
 	"smart-campaign-composer/internal/presentation/httpapi"
 	"smart-campaign-composer/internal/presentation/worker"
 	"smart-campaign-composer/internal/test/testkit"
@@ -45,6 +48,9 @@ const (
 	aiEnv     = "SCC_TEST_AI"
 	addrEnv   = "SCC_TEST_ADDR"
 	sendEnv   = "SCC_TEST_PROVIDER"
+	otlpEnv   = "SCC_TEST_OTLP"    // exports telemetry like the real process
+	innerEnv  = "SCC_TEST_METRICS" // address of /metrics
+	toggleEnv = "SCC_TEST_TOGGLES"
 )
 
 // metrics holds what all tests of this process counted.
@@ -58,13 +64,33 @@ func TestMain(m *testing.M) {
 	case "worker":
 		must(runWorker(context.Background(), workerSetup{
 			db: os.Getenv(dbEnv), provider: os.Getenv(sendEnv),
-			stackOptions: stackOptions{cache: os.Getenv(valkeyEnv), ai: remoteAI{os.Getenv(aiEnv)}, log: zap.NewNop()},
+			stackOptions: stackOptions{cache: os.Getenv(valkeyEnv), ai: remoteAI{os.Getenv(aiEnv)}, log: observedLog("worker"), isToggling: os.Getenv(toggleEnv) != ""},
 		}))
 	case "api":
-		app, _, err := newAPI(context.Background(), os.Getenv(dbEnv), os.Getenv(valkeyEnv), stackOptions{log: zap.NewNop()})
+		log := observedLog("api")
+		app, _, err := newAPI(context.Background(), os.Getenv(dbEnv), os.Getenv(valkeyEnv), stackOptions{log: log, isLive: true})
 		must(err)
+		if os.Getenv(otlpEnv) != "" {
+			store, _, err := openStore(context.Background(), os.Getenv(dbEnv), log)
+			must(err)
+			go func() { _ = delivery.NewMonitor(store, log).Run(context.Background()) }()
+		}
 		must(httpapi.Listen(app, os.Getenv(addrEnv))(context.Background()))
 	}
+}
+
+// observedLog sets this process up like the real one when the test collects its telemetry.
+func observedLog(service string) *zap.Logger {
+	endpoint := os.Getenv(otlpEnv)
+	if endpoint == "" {
+		return zap.NewNop()
+	}
+	all, err := telemetry.Setup(context.Background(), service, endpoint, os.Stdout)
+	must(err)
+	obs.Announce(context.Background())
+	_, err = bootstrap.StartInternal(context.Background(), os.Getenv(innerEnv), all.Metrics, nil)
+	must(err)
+	return all.Log
 }
 
 func must(err error) {
@@ -73,13 +99,13 @@ func must(err error) {
 	}
 }
 
-func openStore(ctx context.Context, url string) (*postgres.DB, func(), error) {
+func openStore(ctx context.Context, url string, log *zap.Logger) (*postgres.DB, func(), error) {
 	pool, err := postgres.Open(ctx, url)
 	if err != nil {
 		return nil, nil, err
 	}
 	jobs, err := river.NewJobs(pool)
-	return postgres.New(pool, jobs), pool.Close, err
+	return postgres.New(pool, jobs, log), pool.Close, err
 }
 
 var testPolicy = domain.ContentPolicy{AllowedDomains: []string{"magaza.example"}}
@@ -87,7 +113,7 @@ var testPolicy = domain.ContentPolicy{AllowedDomains: []string{"magaza.example"}
 func newAPI(ctx context.Context, url, cache string, o stackOptions) (*fiber.App, func(), error) {
 	log := o.log
 	const manyRequests = 1000 // tests create campaigns faster than people
-	store, closeStore, err := openStore(ctx, url)
+	store, closeStore, err := openStore(ctx, url, log)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -100,7 +126,7 @@ func newAPI(ctx context.Context, url, cache string, o stackOptions) (*fiber.App,
 		Log: log, IsLiveMode: o.isLive,
 		OwnerLimit: cmp.Or(o.ownerLimit, manyRequests), IPLimit: cmp.Or(o.ipLimit, manyRequests),
 		Composer:  composer.New(store, log, !o.isLive),
-		Campaigns: campaign.New(store, testPolicy),
+		Campaigns: campaign.New(store, testPolicy, log),
 		Live:      campaign.NewLive(store, log, campaign.LiveTimings{Every: 100 * time.Millisecond, GiveUp: 2 * time.Second}),
 		Feed:      composer.NewFeed(valkey.NewDrafts(client), log),
 		Canceller: delivery.NewCanceller(store, log),
@@ -137,7 +163,7 @@ func runWorker(ctx context.Context, w workerSetup) error {
 		return err
 	}
 	defer client.Close()
-	store := postgres.New(pool, jobs)
+	store := postgres.New(pool, jobs, log)
 	messages, waits := provider.NewClient(w.provider, testProviderKey), testRetryWaits
 	if w.retryWaits != nil {
 		waits = w.retryWaits
@@ -511,6 +537,14 @@ func (a remoteAI) Write(ctx context.Context, call composer.Call, onText func(str
 		return composer.Answer{}, err
 	}
 	defer func() { _ = response.Body.Close() }()
+	if code := response.Header.Get("Refusal"); code != "" {
+		return composer.Answer{}, &composer.LLMError{Code: domain.GenerationError(code), IsTemporary: true}
+	}
+	if response.Header.Get("Is-Answer") != "" {
+		text, err := io.ReadAll(response.Body)
+		onText(string(text))
+		return composer.Answer{Text: string(text), Finish: "stop", Usage: composer.Usage{Model: "remote", InputTokens: 10, OutputTokens: 5, CostUSD: 0.001}}, err
+	}
 	piece := make([]byte, 1024)
 	for {
 		n, err := response.Body.Read(piece)
@@ -533,13 +567,18 @@ func (a remoteAI) Write(ctx context.Context, call composer.Call, onText func(str
 // startSelf runs this test program as another process.
 func startSelf(t testing.TB, role string, env ...string) *exec.Cmd {
 	t.Helper()
+	return startSelfInto(t, t.Output(), role, env...)
+}
+
+func startSelfInto(t testing.TB, output io.Writer, role string, env ...string) *exec.Cmd {
+	t.Helper()
 	program, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	process := exec.Command(program)
 	process.Env = append(append(os.Environ(), roleEnv+"="+role), env...)
-	process.Stdout, process.Stderr = t.Output(), t.Output()
+	process.Stdout, process.Stderr = output, output
 	if err := process.Start(); err != nil {
 		t.Fatal(err)
 	}

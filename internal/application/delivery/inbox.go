@@ -45,6 +45,9 @@ func (i *Inbox) Receive(ctx context.Context, events []Event, broken int) (err er
 	if err != nil {
 		return err
 	}
+	for _, e := range events {
+		obs.WebhookDelay.Record(ctx, max(0, time.Since(e.OccurredAt).Seconds()))
+	}
 	obs.Count(ctx, obs.WebhookEvents, fresh, "kind", "new")
 	obs.Count(ctx, obs.WebhookEvents, len(events)-fresh, "kind", "duplicate")
 	return nil

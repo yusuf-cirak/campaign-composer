@@ -13,6 +13,7 @@ import (
 	"smart-campaign-composer/internal/application/delivery"
 	"smart-campaign-composer/internal/domain"
 	"smart-campaign-composer/internal/infrastructure/river"
+	"smart-campaign-composer/internal/obs"
 )
 
 // StoreEvents implements delivery.InboxStore.
@@ -25,7 +26,7 @@ func (db *DB) StoreEvents(ctx context.Context, events []delivery.Event) (int, er
 		statuses[i], codes[i], times[i] = string(e.Result.Status), e.Result.Code, e.OccurredAt
 	}
 	fresh := 0
-	err := db.inTx(ctx, func(tx pgx.Tx) error {
+	err := db.inTx(ctx, func(tx *transaction) error {
 		// In the order of the key, so two requests with the same events cannot block each other.
 		tag, err := tx.Exec(ctx, `INSERT INTO webhook_events (event_id, delivery_id, batch_id, status, error_code, occurred_at)
 			SELECT id, delivery, batch, status, nullif(code, ''), at
@@ -44,7 +45,7 @@ func (db *DB) StoreEvents(ctx context.Context, events []delivery.Event) (int, er
 
 // WakeResults implements delivery.ResultStore. An event stored while the job was ending has no job.
 func (db *DB) WakeResults(ctx context.Context) error {
-	return db.inTx(ctx, func(tx pgx.Tx) error {
+	return db.inTx(ctx, func(tx *transaction) error {
 		var isWaiting bool
 		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM webhook_events WHERE processed_at IS NULL)").Scan(&isWaiting); err != nil {
 			return fmt.Errorf("looking for webhook events: %w", err)
@@ -60,7 +61,7 @@ func (db *DB) WakeResults(ctx context.Context) error {
 func (db *DB) ProcessEvents(
 	ctx context.Context, limit int, decide delivery.DecideResults,
 ) (taken int, missing []domain.DeliveryID, err error) {
-	err = db.inTx(ctx, func(tx pgx.Tx) error {
+	err = db.inTx(ctx, func(tx *transaction) error {
 		rows, err := tx.Query(ctx, `SELECT event_id, delivery_id, batch_id, status, coalesce(error_code, '') FROM webhook_events
 			WHERE processed_at IS NULL ORDER BY received_at LIMIT $1 FOR UPDATE SKIP LOCKED`, limit)
 		if err != nil {
@@ -119,7 +120,7 @@ func (db *DB) batches(ctx context.Context, sql string, args ...any) ([]domain.Ba
 func (db *DB) SaveAnswer(
 	ctx context.Context, batch domain.BatchID, results []domain.Result, decide delivery.DecideResults,
 ) error {
-	return db.inTx(ctx, func(tx pgx.Tx) error {
+	return db.inTx(ctx, func(tx *transaction) error {
 		_, err := db.applyResults(ctx, tx, batch, results, decide)
 		return err
 	})
@@ -135,7 +136,7 @@ type channelResults struct {
 // applyResults is the only way of a result into the database, from a webhook and from a question. It
 // changes several campaigns at once, so every table is finished for all of them before the next (D55).
 func (db *DB) applyResults(
-	ctx context.Context, tx pgx.Tx, batch domain.BatchID, results []domain.Result, decide delivery.DecideResults,
+	ctx context.Context, tx *transaction, batch domain.BatchID, results []domain.Result, decide delivery.DecideResults,
 ) (missing []domain.DeliveryID, err error) {
 	ids := make([]domain.DeliveryID, len(results))
 	unseen := make(map[domain.DeliveryID]bool, len(results))
@@ -189,7 +190,7 @@ const currentAddress = `sha256(convert_to(CASE $2::text WHEN 'sms' THEN c.phone 
 // writeAddresses closes addresses that failed for good and opens those that work (D45).
 // shortcut: two campaigns that fail with 30005 at the very same moment do not see each other, the next
 // failure closes the address then.
-func writeAddresses(ctx context.Context, tx pgx.Tx, all []channelResults) error {
+func writeAddresses(ctx context.Context, tx *transaction, all []channelResults) error {
 	for _, c := range all {
 		s := c.channel.State()
 		if len(c.effects.Reached) > 0 {
@@ -203,14 +204,20 @@ func writeAddresses(ctx context.Context, tx pgx.Tx, all []channelResults) error 
 		for _, f := range slices.SortedFunc(slices.Values(c.effects.Faults), func(a, b domain.AddressFault) int {
 			return int(a.CustomerID - b.CustomerID)
 		}) {
-			_, err := tx.Exec(ctx, `INSERT INTO address_blocks (customer_id, channel, address_hash, reason, provider_code, campaign_id, blocked_at)
+			var isClosed bool
+			err := tx.QueryRow(ctx, `INSERT INTO address_blocks (customer_id, channel, address_hash, reason, provider_code, campaign_id, blocked_at)
 				SELECT c.id, $2, `+currentAddress+`, $3, $4, $5, CASE WHEN NOT $6 OR EXISTS (SELECT 1 FROM address_blocks a
 					WHERE a.customer_id = c.id AND a.channel = $2 AND a.campaign_id <> $5 AND a.reason = $3
 						AND a.address_hash = `+currentAddress+` AND a.lifted_at IS NULL) THEN now() END
-				FROM customers c WHERE c.id = $1 ON CONFLICT DO NOTHING`,
-				f.CustomerID, s.Channel, f.Reason, f.Code, s.CampaignID, f.Reason.NeedsSecondCampaign())
-			if err != nil {
+				FROM customers c WHERE c.id = $1 ON CONFLICT DO NOTHING RETURNING blocked_at IS NOT NULL`,
+				f.CustomerID, s.Channel, f.Reason, f.Code, s.CampaignID, f.Reason.NeedsSecondCampaign()).Scan(&isClosed)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("closing address: %w", err)
+			}
+			if isClosed {
+				tx.afterCommit(func() {
+					obs.Count(ctx, obs.ClosedAddresses, 1, "channel", string(s.Channel), "reason", string(f.Reason))
+				})
 			}
 		}
 	}
@@ -218,7 +225,7 @@ func writeAddresses(ctx context.Context, tx pgx.Tx, all []channelResults) error 
 }
 
 // closeConsents also renews the time of a consent that is closed already, so the toggler cannot open it.
-func closeConsents(ctx context.Context, tx pgx.Tx, all []channelResults) error {
+func closeConsents(ctx context.Context, tx *transaction, all []channelResults) error {
 	var customers []domain.CustomerID
 	var channels []domain.Channel
 	for _, c := range all {
@@ -241,7 +248,7 @@ func closeConsents(ctx context.Context, tx pgx.Tx, all []channelResults) error {
 }
 
 // closeAndReact ends what is finished, stops what everybody refused and starts what has to go on.
-func (db *DB) closeAndReact(ctx context.Context, tx pgx.Tx, all []channelResults) error {
+func (db *DB) closeAndReact(ctx context.Context, tx *transaction, all []channelResults) error {
 	pauses := map[domain.Channel]domain.Interruption{}
 	wakes := map[domain.Channel]bool{}
 	var cancels []river.CancelArgs
@@ -258,17 +265,17 @@ func (db *DB) closeAndReact(ctx context.Context, tx pgx.Tx, all []channelResults
 		}
 		if reason != nil && c.channel.IsSending() {
 			c.channel.Cancel(*reason)
-			if err := writeChannel(ctx, tx, c.channel); err != nil {
+			if err := db.writeCancelled(ctx, tx, c.channel); err != nil {
 				return err
 			}
 			cancels = append(cancels, river.CancelArgs{CampaignID: s.CampaignID, Channel: s.Channel})
 		}
-		if err := closeIfDone(ctx, tx, c.channel); err != nil {
+		if err := db.closeIfDone(ctx, tx, c.channel); err != nil {
 			return err
 		}
 	}
 	for _, channel := range slices.Sorted(maps.Keys(pauses)) {
-		if err := pauseChannel(ctx, tx, channel, pauses[channel]); err != nil {
+		if err := db.pauseChannel(ctx, tx, channel, pauses[channel]); err != nil {
 			return err
 		}
 	}
@@ -290,7 +297,7 @@ func (db *DB) closeAndReact(ctx context.Context, tx pgx.Tx, all []channelResults
 
 // judgeBatches looks for a batch that failed as a whole, unless its channel has nothing left to do.
 func judgeBatches(
-	ctx context.Context, tx pgx.Tx, c *channelResults,
+	ctx context.Context, tx *transaction, c *channelResults,
 ) (cancel *domain.CancelReason, pause *domain.Interruption, err error) {
 	if len(c.effects.FailedBatch) == 0 {
 		return nil, nil, nil
@@ -350,8 +357,8 @@ func (db *DB) Expire(ctx context.Context, launchedBefore time.Time) (int, error)
 }
 
 // CancelChannel implements delivery.CancelStore.
-func (db *DB) CancelChannel(ctx context.Context, id domain.CampaignID, channel domain.Channel) (isChanged bool, err error) {
-	err = db.inTx(ctx, func(tx pgx.Tx) error {
+func (db *DB) CancelChannel(ctx context.Context, id domain.CampaignID, channel domain.Channel) error {
+	return db.inTx(ctx, func(tx *transaction) error {
 		ch, err := lockChannel(ctx, tx, id, channel)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.ErrChannelStateChanged
@@ -359,18 +366,17 @@ func (db *DB) CancelChannel(ctx context.Context, id domain.CampaignID, channel d
 		if err != nil {
 			return err
 		}
-		if isChanged, err = ch.CancelByUser(); err != nil || !isChanged {
+		if isChanged, err := ch.CancelByUser(); err != nil || !isChanged {
 			return err
 		}
-		if err := writeChannel(ctx, tx, ch); err != nil {
+		if err := db.writeCancelled(ctx, tx, ch); err != nil {
 			return err
 		}
-		if err := closeIfDone(ctx, tx, ch); err != nil {
+		if err := db.closeIfDone(ctx, tx, ch); err != nil {
 			return err
 		}
 		return db.jobs.Insert(ctx, tx, river.CancelArgs{CampaignID: id, Channel: channel})
 	})
-	return isChanged, err
 }
 
 // SkipWaiting implements delivery.CancelStore.
@@ -385,7 +391,7 @@ func (db *DB) endWaiting(
 	const step = 5000
 	for {
 		n := 0
-		err := db.inTx(ctx, func(tx pgx.Tx) error {
+		err := db.inTx(ctx, func(tx *transaction) error {
 			ch, err := lockChannel(ctx, tx, id, channel)
 			if err != nil {
 				return err
@@ -400,7 +406,7 @@ func (db *DB) endWaiting(
 			for i, d := range rows {
 				after[i] = end(d)
 			}
-			return settle(ctx, tx, ch, rows, after)
+			return db.settle(ctx, tx, ch, rows, after)
 		})
 		if total += n; err != nil || n < step {
 			return total, err

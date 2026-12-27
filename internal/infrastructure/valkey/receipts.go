@@ -23,7 +23,7 @@ func receiptKey(batch domain.BatchID) string { return fmt.Sprintf("send:{%s}", b
 func (r *Receipts) Note(ctx context.Context, batch domain.BatchID, operationID string) error {
 	err := r.client.Do(ctx, r.client.B().Set().Key(receiptKey(batch)).Value(operationID).Ex(receiptLife).Build()).Error()
 	if err != nil {
-		return fmt.Errorf("writing receipt: %w", err)
+		return failed(ctx, "writing receipt", err)
 	}
 	return nil
 }
@@ -34,7 +34,7 @@ func (r *Receipts) Find(ctx context.Context, batch domain.BatchID) (operationID 
 		return "", false, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("reading receipt: %w", err)
+		return "", false, failed(ctx, "reading receipt", err)
 	}
 	return operationID, true, nil
 }

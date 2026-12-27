@@ -7,10 +7,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"go.uber.org/zap"
 
 	"smart-campaign-composer/internal/application/delivery"
 	"smart-campaign-composer/internal/domain"
 	"smart-campaign-composer/internal/infrastructure/river"
+	"smart-campaign-composer/internal/obs"
 )
 
 // Conditions on status are written out in this file because a partial index is not used for a parameter.
@@ -76,7 +78,7 @@ func (db *DB) InterruptedBatches(ctx context.Context, channel domain.Channel) ([
 func (db *DB) SettleInterrupted(
 	ctx context.Context, batch domain.BatchID, decide func(domain.CampaignChannel, []domain.Delivery) []domain.Delivery,
 ) error {
-	return db.inTx(ctx, func(tx pgx.Tx) error {
+	return db.inTx(ctx, func(tx *transaction) error {
 		channels, err := lockChannels(ctx, tx, nil, batch)
 		if err != nil {
 			return err
@@ -86,7 +88,7 @@ func (db *DB) SettleInterrupted(
 			if err != nil {
 				return err
 			}
-			if err := settle(ctx, tx, ch, rows, decide(ch, rows)); err != nil {
+			if err := db.settle(ctx, tx, ch, rows, decide(ch, rows)); err != nil {
 				return err
 			}
 		}
@@ -110,7 +112,7 @@ func (db *DB) TakeSlot(ctx context.Context, channel domain.Channel) (time.Durati
 func (db *DB) ClaimBatch(
 	ctx context.Context, turn delivery.Turn, check func([]domain.Recipient) []domain.Delivery,
 ) error {
-	return db.inTx(ctx, func(tx pgx.Tx) error {
+	return db.inTx(ctx, func(tx *transaction) error {
 		ch, err := lockChannel(ctx, tx, turn.Campaign.ID, turn.Channel)
 		if err != nil || !ch.IsSending() {
 			return err
@@ -127,14 +129,14 @@ func (db *DB) ClaimBatch(
 			WHERE campaign_id = $1 AND channel = $2`, turn.Campaign.ID, turn.Channel); err != nil {
 			return fmt.Errorf("noting the turn: %w", err)
 		}
-		return settle(ctx, tx, ch, rows, check(people))
+		return db.settle(ctx, tx, ch, rows, check(people))
 	})
 }
 
 // recipients reads consent, address and rule in one query, just before sending. The rule uses the same
 // SQL as the count, with its time windows still starting at the launch.
 func recipients(
-	ctx context.Context, tx pgx.Tx, turn delivery.Turn, rows []domain.Delivery,
+	ctx context.Context, tx *transaction, turn delivery.Turn, rows []domain.Delivery,
 ) ([]domain.Recipient, error) {
 	customers := make([]domain.CustomerID, len(rows))
 	position := make(map[domain.CustomerID]int, len(rows))
@@ -179,7 +181,7 @@ func (db *DB) SaveTurn(
 	ctx context.Context, job delivery.Job, turn delivery.Turn, batch domain.BatchID,
 	decide func(domain.CampaignChannel, []domain.Delivery) domain.TurnResult,
 ) error {
-	return db.inTx(ctx, func(tx pgx.Tx) error {
+	return db.inTx(ctx, func(tx *transaction) error {
 		ch, err := lockChannel(ctx, tx, turn.Campaign.ID, turn.Channel)
 		if err != nil {
 			return err
@@ -194,14 +196,14 @@ func (db *DB) SaveTurn(
 		isCancelled := result.Cancel != nil && ch.IsSending()
 		if isCancelled {
 			ch.Cancel(*result.Cancel)
-			if err := writeChannel(ctx, tx, ch); err != nil {
+			if err := db.writeCancelled(ctx, tx, ch); err != nil {
 				return err
 			}
 		}
-		if err := settle(ctx, tx, ch, rows, result.Rows); err != nil {
+		if err := db.settle(ctx, tx, ch, rows, result.Rows); err != nil {
 			return err
 		}
-		if err := noteHealth(ctx, tx, turn.Channel, result); err != nil {
+		if err := db.noteHealth(ctx, tx, turn.Channel, result); err != nil {
 			return err
 		}
 		if isCancelled { // the job skips everybody still waiting
@@ -215,7 +217,7 @@ func (db *DB) SaveTurn(
 }
 
 // noteHealth pauses the channel or ends its series of failures. A new pause never shortens an old one.
-func noteHealth(ctx context.Context, tx pgx.Tx, channel domain.Channel, result domain.TurnResult) error {
+func (db *DB) noteHealth(ctx context.Context, tx *transaction, channel domain.Channel, result domain.TurnResult) error {
 	if result.IsHealthy {
 		_, err := tx.Exec(ctx, "UPDATE channel_state SET consecutive_failures = 0 WHERE channel = $1 AND consecutive_failures > 0", channel)
 		if err != nil {
@@ -225,32 +227,51 @@ func noteHealth(ctx context.Context, tx pgx.Tx, channel domain.Channel, result d
 	if result.Interruption == nil {
 		return nil
 	}
-	return pauseChannel(ctx, tx, channel, *result.Interruption)
+	return db.pauseChannel(ctx, tx, channel, *result.Interruption)
 }
 
-func pauseChannel(ctx context.Context, tx pgx.Tx, channel domain.Channel, why domain.Interruption) error {
+func (db *DB) pauseChannel(ctx context.Context, tx *transaction, channel domain.Channel, why domain.Interruption) error {
 	var failures int
 	if err := tx.QueryRow(ctx, `UPDATE channel_state SET consecutive_failures = consecutive_failures + 1
 		WHERE channel = $1 RETURNING consecutive_failures`, channel).Scan(&failures); err != nil {
 		return fmt.Errorf("counting failures: %w", err)
 	}
-	_, err := tx.Exec(ctx, `UPDATE channel_state SET pause_reason = $2, paused_until = clock_timestamp() + $3::interval
+	wait := why.Wait(failures)
+	tag, err := tx.Exec(ctx, `UPDATE channel_state SET pause_reason = $2, paused_until = clock_timestamp() + $3::interval
 		WHERE channel = $1 AND (paused_until IS NULL OR paused_until < clock_timestamp() + $3::interval)`,
-		channel, why.Reason, why.Wait(failures))
+		channel, why.Reason, wait)
 	if err != nil {
 		return fmt.Errorf("pausing channel: %w", err)
 	}
+	if tag.RowsAffected() == 0 {
+		return nil
+	}
+	// The pause is part of the story of every campaign that waits for the channel.
+	rows, err := tx.Query(ctx, "SELECT campaign_id FROM campaign_channels WHERE channel = $1 AND status = 'sending'", channel)
+	if err != nil {
+		return fmt.Errorf("looking for paused campaigns: %w", err)
+	}
+	campaigns, err := pgx.CollectRows(rows, pgx.RowTo[domain.CampaignID])
+	if err != nil {
+		return fmt.Errorf("looking for paused campaigns: %w", err)
+	}
+	tx.afterCommit(func() {
+		for _, id := range campaigns {
+			obs.Event(obs.Tag(ctx, obs.Campaign(id), obs.Channel(channel)), db.log, "channel_paused",
+				zap.String("reason", string(why.Reason)), zap.Duration("for", wait))
+		}
+	})
 	return nil
 }
 
 // EndTurn implements delivery.SendStore.
 func (db *DB) EndTurn(ctx context.Context, job delivery.Job, channel domain.Channel) error {
-	return db.inTx(ctx, func(tx pgx.Tx) error { return db.continueChain(ctx, tx, job, channel) })
+	return db.inTx(ctx, func(tx *transaction) error { return db.continueChain(ctx, tx, job, channel) })
 }
 
 // continueChain is the only end of a send job. The job must be complete before the look at who waits:
 // somebody added in between either is seen here or finds the way free for a job of their own.
-func (db *DB) continueChain(ctx context.Context, tx pgx.Tx, job delivery.Job, channel domain.Channel) error {
+func (db *DB) continueChain(ctx context.Context, tx *transaction, job delivery.Job, channel domain.Channel) error {
 	isOurs, err := river.Current{ID: job.ID, Attempt: job.Attempt}.Complete(ctx, tx)
 	if err != nil || !isOurs {
 		return err
@@ -268,7 +289,7 @@ func (db *DB) continueChain(ctx context.Context, tx pgx.Tx, job delivery.Job, ch
 // nextWork finds when the channel has something to do next. nil means never. People wait for the end of a
 // pause; questions about unclear messages do not. Whoever is still on the way when no job runs belongs to
 // an interrupted run and is due at once.
-func nextWork(ctx context.Context, tx pgx.Tx, channel domain.Channel) (at *time.Time, isDue bool, err error) {
+func nextWork(ctx context.Context, tx *transaction, channel domain.Channel) (at *time.Time, isDue bool, err error) {
 	err = tx.QueryRow(ctx, `SELECT at, coalesce(at <= statement_timestamp(), false) FROM (
 		SELECT least(CASE WHEN work.at IS NOT NULL THEN greatest(work.at, s.paused_until) END,
 			(SELECT d.next_check_at FROM deliveries d WHERE d.channel = s.channel AND d.status = 'unknown'
@@ -292,14 +313,14 @@ func nextWork(ctx context.Context, tx pgx.Tx, channel domain.Channel) (at *time.
 
 // WakeChannel implements delivery.SendStore.
 func (db *DB) WakeChannel(ctx context.Context, channel domain.Channel) (isWoken bool, err error) {
-	err = db.inTx(ctx, func(tx pgx.Tx) error {
+	err = db.inTx(ctx, func(tx *transaction) error {
 		isWoken, err = db.wakeChannel(ctx, tx, channel)
 		return err
 	})
 	return isWoken, err
 }
 
-func (db *DB) wakeChannel(ctx context.Context, tx pgx.Tx, channel domain.Channel) (isWoken bool, err error) {
+func (db *DB) wakeChannel(ctx context.Context, tx *transaction, channel domain.Channel) (isWoken bool, err error) {
 	at, isDue, err := nextWork(ctx, tx, channel)
 	if err != nil || at == nil {
 		return false, err

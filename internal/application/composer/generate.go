@@ -95,6 +95,7 @@ type generation struct {
 	campaign domain.Campaign
 	row      domain.Generation
 	deadline time.Time
+	attempts int
 }
 
 // callTime is shared by the call and its correction. The job may take 2 minutes, which leaves time to
@@ -121,15 +122,18 @@ func (j *generation) run(ctx context.Context) error {
 // ensureAnswer leaves the raw answer in the row, asking the AI only when no earlier run left one.
 func (j *generation) ensureAnswer(ctx context.Context) (domain.GenerationError, error) {
 	if j.row.RawResponse() != nil {
+		obs.Count(ctx, obs.Recovered, 1, "by", "stored_answer")
 		return "", nil
 	}
-	if j.row.Runs() > j.row.RetryBase() {
+	isAgain := j.row.Runs() > j.row.RetryBase()
+	if isAgain {
 		answer, isFound, err := j.drafts.Completed(ctx, j.row.ID(), j.row.RetryBase(), j.row.Runs())
 		if err != nil {
 			j.log.Warn("finished draft not readable", obs.Ctx(ctx), zap.Error(err))
 		}
 		if isFound {
 			j.log.Info("ai answer recovered from draft", obs.Ctx(ctx))
+			obs.Count(ctx, obs.Recovered, 1, "by", "stored_answer")
 			return "", j.save(ctx, Spent{}, func(g *domain.Generation) { g.SetAnswer(answer) })
 		}
 	}
@@ -139,6 +143,9 @@ func (j *generation) ensureAnswer(ctx context.Context) (domain.GenerationError, 
 	}
 	if err := j.save(ctx, Spent{}, func(g *domain.Generation) { *g = started }); err != nil {
 		return "", err
+	}
+	if isAgain {
+		obs.Count(ctx, obs.Recovered, 1, "by", "another_call")
 	}
 	return j.ask(ctx, j.call())
 }
@@ -223,33 +230,10 @@ func (j *generation) reserve(ctx context.Context, call Call) (Reservation, bool,
 	return j.store.ReserveBudget(ctx, most, j.dailyBudget)
 }
 
-func (j *generation) write(ctx context.Context, call Call, onText func(string)) (_ Answer, err error) {
-	ctx, span := obs.Start(ctx, "ai.call")
-	defer func() {
-		var refused *LLMError
-		if errors.As(err, &refused) {
-			obs.Fail(span, string(refused.Code))
-			span.End()
-			return
-		}
-		obs.End(span, err)
-	}()
-	callCtx, cancel := context.WithDeadline(ctx, j.deadline)
-	defer cancel()
-	answer, err := j.writeOrRepeat(callCtx, call, onText)
-	span.SetAttributes(attribute.Int64("input_tokens", answer.InputTokens),
-		attribute.Int64("output_tokens", answer.OutputTokens), attribute.Float64("cost_usd", answer.CostUSD))
-	if err != nil && callCtx.Err() != nil && ctx.Err() == nil {
-		// Too slow is a result. Only a stopped worker leaves the work unfinished.
-		return answer, &LLMError{Code: domain.AIUnavailable}
-	}
-	return answer, err
-}
-
-// writeOrRepeat asks once more when the AI refused to start. A call that started may be paid already, so
-// a timeout or a broken answer is never repeated.
-func (j *generation) writeOrRepeat(ctx context.Context, call Call, onText func(string)) (Answer, error) {
-	answer, err := j.llm.Write(ctx, call, onText)
+// write asks once more when the AI refused to start. A call that started may be paid already, so a
+// timeout or a broken answer is never repeated.
+func (j *generation) write(ctx context.Context, call Call, onText func(string)) (Answer, error) {
+	answer, err := j.attempt(ctx, call, onText)
 	var refused *LLMError
 	if !errors.As(err, &refused) || !refused.IsTemporary {
 		return answer, err
@@ -265,7 +249,60 @@ func (j *generation) writeOrRepeat(ctx context.Context, call Call, onText func(s
 		return answer, ctx.Err()
 	case <-time.After(wait):
 	}
-	return j.llm.Write(ctx, call, onText)
+	return j.attempt(ctx, call, onText)
+}
+
+// attempt is one call with its own span.
+func (j *generation) attempt(ctx context.Context, call Call, onText func(string)) (answer Answer, err error) {
+	ctx, span := obs.Start(ctx, "ai.call")
+	callCtx, cancel := context.WithDeadline(ctx, j.deadline)
+	defer cancel()
+	began, firstText := time.Now(), time.Duration(0)
+	answer, err = j.llm.Write(callCtx, call, func(piece string) {
+		if firstText == 0 {
+			firstText = time.Since(began)
+		}
+		onText(piece)
+	})
+	if err != nil && callCtx.Err() != nil && ctx.Err() == nil {
+		// Too slow is a result. Only a stopped worker leaves the work unfinished.
+		err = &LLMError{Code: domain.AIUnavailable}
+	}
+	j.attempts++
+	span.SetAttributes(attribute.String("kind", string(call.Kind)), attribute.Int("attempt", j.attempts),
+		attribute.String("model", answer.Model), attribute.String("finish_reason", answer.Finish),
+		attribute.Int64("input_tokens", answer.InputTokens), attribute.Int64("output_tokens", answer.OutputTokens),
+		attribute.Float64("cost_usd", answer.CostUSD), attribute.Int64("first_text_ms", firstText.Milliseconds()))
+	outcome := "answered"
+	var refused *LLMError
+	switch {
+	case errors.As(err, &refused):
+		outcome = string(refused.Code)
+		obs.Fail(span, outcome)
+		span.End()
+	case err != nil:
+		outcome = "interrupted"
+		fallthrough
+	default:
+		obs.End(span, err)
+	}
+	labels := []string{"kind", string(call.Kind), "model", answer.Model}
+	obs.Count(ctx, obs.AICalls, 1, append(labels, "outcome", outcome)...)
+	obs.Count(ctx, obs.AITokens, int(answer.InputTokens), append(labels, "direction", "input")...)
+	obs.Count(ctx, obs.AITokens, int(answer.OutputTokens), append(labels, "direction", "output")...)
+	obs.AICost.Add(ctx, answer.CostUSD, obs.Labels(labels...))
+	return answer, err
+}
+
+// checkRule reads the raw answer. A broken one is a visible step of its own.
+func (j *generation) checkRule(ctx context.Context) (ruleResult, error) {
+	_, span := obs.Start(ctx, "rule.validate")
+	defer span.End()
+	result, problem := readRule(*j.row.RawResponse())
+	if problem != nil {
+		obs.Fail(span, string(domain.AIInvalidOutput))
+	}
+	return result, problem
 }
 
 // apply checks the answer and changes the campaign with it. A broken rule gets one more call, because
@@ -274,7 +311,7 @@ func (j *generation) apply(ctx context.Context) (domain.GenerationError, error) 
 	if !j.row.Kind().WritesRule() {
 		return j.applyTexts(), nil
 	}
-	result, problem := readRule(*j.row.RawResponse())
+	result, problem := j.checkRule(ctx)
 	if problem != nil {
 		j.log.Warn("ai rule rejected", obs.Ctx(ctx), zap.String("problem", problem.Error()))
 		claimed := j.row
@@ -289,7 +326,7 @@ func (j *generation) apply(ctx context.Context) (domain.GenerationError, error) 
 		if failure, err := j.ask(ctx, call); failure != "" || err != nil {
 			return failure, err
 		}
-		if result, problem = readRule(*j.row.RawResponse()); problem != nil {
+		if result, problem = j.checkRule(ctx); problem != nil {
 			return domain.AIInvalidOutput, nil //nolint:nilerr // the failure code is the result
 		}
 	}
@@ -382,8 +419,5 @@ func (j *generation) finish(ctx context.Context, next *domain.Generation) error 
 }
 
 func (j *generation) event(ctx context.Context, name string, fields ...zap.Field) {
-	fields = append([]zap.Field{
-		obs.Ctx(ctx), zap.String("event", name), zap.String("kind", string(j.row.Kind())),
-	}, fields...)
-	j.log.Info("campaign event", fields...)
+	obs.Event(ctx, j.log, name, append(fields, zap.String("kind", string(j.row.Kind())))...)
 }

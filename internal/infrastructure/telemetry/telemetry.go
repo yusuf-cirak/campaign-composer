@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -42,7 +43,13 @@ type Telemetry struct {
 
 // Setup installs the global providers. An empty endpoint exports nothing, but /metrics still works.
 func Setup(ctx context.Context, service, endpoint string, stdout io.Writer) (*Telemetry, error) {
-	res := resource.NewSchemaless(attribute.String("service.name", service))
+	// Without an instance, the numbers of two workers would overwrite each other.
+	host, err := os.Hostname()
+	if err != nil {
+		return nil, fmt.Errorf("reading the host name: %w", err)
+	}
+	res := resource.NewSchemaless(
+		attribute.String("service.name", service), attribute.String("service.instance.id", host))
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(collectors.NewGoCollector())
 	promReader, err := otelprom.New(otelprom.WithRegisterer(registry), otelprom.WithoutScopeInfo())

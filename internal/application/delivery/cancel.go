@@ -12,8 +12,8 @@ import (
 type CancelStore interface {
 	Campaign(ctx context.Context, id domain.CampaignID) (domain.Campaign, error)
 	// CancelChannel stops the channel and queues Run in one step. A channel that was never started is an
-	// ErrChannelStateChanged.
-	CancelChannel(ctx context.Context, id domain.CampaignID, channel domain.Channel) (isChanged bool, err error)
+	// ErrChannelStateChanged, one that is stopped already stays as it is.
+	CancelChannel(ctx context.Context, id domain.CampaignID, channel domain.Channel) error
 	// SkipWaiting skips everybody still waiting in a cancelled channel, in several transactions.
 	SkipWaiting(ctx context.Context, id domain.CampaignID, channel domain.Channel) (int, error)
 }
@@ -39,13 +39,7 @@ func (c *Canceller) Cancel(ctx context.Context, owner domain.OwnerID, id domain.
 	if campaign.OwnerID() != owner {
 		return domain.ErrNotFound
 	}
-	isChanged, err := c.store.CancelChannel(ctx, id, channel)
-	if err != nil || !isChanged {
-		return err
-	}
-	c.log.Info("channel cancelled by the marketer", obs.Ctx(ctx))
-	obs.Count(ctx, obs.Cancellations, 1, "channel", string(channel), "reason", string(domain.CancelledByUser))
-	return nil
+	return c.store.CancelChannel(ctx, id, channel)
 }
 
 // Run finishes a cancellation: it skips everybody who still waits.

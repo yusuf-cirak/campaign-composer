@@ -137,6 +137,10 @@ type errorLog struct {
 }
 
 func (m *errorLog) Work(ctx context.Context, job *rivertype.JobRow, next func(context.Context) error) error {
+	// River writes this text into the job of a process that died.
+	if n := len(job.Errors); n > 0 && job.Errors[n-1].Error == "Stuck job rescued by JobRescuer" {
+		obs.Count(ctx, obs.RescuedJobs, 1, "kind", job.Kind)
+	}
 	err := next(ctx)
 	if err == nil {
 		return nil

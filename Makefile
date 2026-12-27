@@ -36,8 +36,18 @@ test-e2e:
 	cleanup() { docker compose -p $(E2E) down -v --remove-orphans; }; \
 	trap cleanup EXIT; trap 'exit 130' INT TERM; \
 	docker compose -p $(E2E) up -d --build --wait && \
-	$(GO_RUN) --network $(E2E)_default -e SCC_E2E_URL=http://web -e SCC_E2E_PROJECT=$(E2E) \
+	$(GO_RUN) --network $(E2E)_default -e SCC_E2E_URL=http://web -e SCC_E2E_GRAFANA=http://otel-lgtm:3000 -e SCC_E2E_PROJECT=$(E2E) \
 		$(GO_IMAGE) go test -count=1 -v ./internal/test/e2e
+
+# Costs money: shows the estimate first and goes on only after "e". ONAY=e answers in advance.
+# MODEL chooses the model. The key comes from the environment or from .env.
+EVAL := $(GO_RUN) $(if $(wildcard .env),--env-file .env) $(if $(AI_API_KEY),-e AI_API_KEY) $(if $(MODEL),-e SCC_AI_MODEL=$(MODEL))
+EVAL_TEST := $(GO_IMAGE) go test -count=1 -timeout 60m -v -run TestEval_RealAI ./internal/test
+eval:
+	@$(EVAL) -e SCC_EVAL=estimate $(EVAL_TEST)
+	@answer="$(ONAY)"; if [ -z "$$answer" ]; then printf 'Devam edilsin mi? [e/H] '; read -r answer || true; fi; \
+	[ "$$answer" = e ] || { echo 'Eval calistirilmadi.'; exit 1; }
+	@$(EVAL) -e SCC_EVAL=run $(EVAL_TEST)
 
 lint:
 	docker run --rm -v "$(CURDIR):/src" -w /src -e GOFLAGS=-buildvcs=false \

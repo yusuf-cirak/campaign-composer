@@ -23,6 +23,7 @@ import (
 	"smart-campaign-composer/internal/infrastructure/river"
 	"smart-campaign-composer/internal/infrastructure/telemetry"
 	"smart-campaign-composer/internal/infrastructure/valkey"
+	"smart-campaign-composer/internal/obs"
 )
 
 // Shared holds the open resources of one process.
@@ -48,6 +49,7 @@ func Open(ctx context.Context, service string, cfg config.Base, stdout io.Writer
 		return nil, err
 	}
 	s.Log = s.Telemetry.Log
+	obs.Announce(ctx)
 	s.closers = append(s.closers, func() { _ = s.Telemetry.Close(context.WithoutCancel(ctx)) })
 
 	if s.Pool, err = postgres.Open(ctx, cfg.DatabaseURL.Reveal()); err != nil {
@@ -60,7 +62,7 @@ func Open(ctx context.Context, service string, cfg config.Base, stdout io.Writer
 	if s.Jobs, err = river.NewJobs(s.Pool); err != nil {
 		return nil, err
 	}
-	s.DB = postgres.New(s.Pool, s.Jobs)
+	s.DB = postgres.New(s.Pool, s.Jobs, s.Log)
 	if s.Valkey, err = valkey.Open(cfg.ValkeyAddr, s.Log); err != nil {
 		return nil, err
 	}

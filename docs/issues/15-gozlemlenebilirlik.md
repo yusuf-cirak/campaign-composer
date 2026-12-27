@@ -1,6 +1,6 @@
 # 15: Hazır dashboard ve izler
 
-Status: ready-for-agent
+Status: done
 
 **Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §11; D33, D34, D61
 
@@ -21,16 +21,29 @@ Uygulama açılınca Grafana'da dolu bir dashboard bulunur. Kampanya sayfasına 
 
 ## Kabul kriterleri
 
-- [ ] Dashboard elle işlem yapmadan yüklenir
-- [ ] 500 kişilik kampanyanın sayfasında olaylar sırasıyla, 5 batch ayrı satırlarda ve her batch'in sonucu görünür; sayılar `campaign_stats` ile aynıdır
-- [ ] İlk AI denemesi başarısız olan kampanyada iki deneme, birincinin hata koduyla birlikte görünür
-- [ ] Oluşturma isteğinden AI çağrısına aynı izde gidilir; webhook sonucundan batch izine linkle gidilir
-- [ ] Batch izinin kimliği `batch_id`'dir
-- [ ] 80 batch'li kampanyada bütün batch'ler listelenir; başka kampanyanın kaydı görünmez
-- [ ] Boştaki sistem bir dakika boyunca iz üretmez
-- [ ] İki worker çalışırken bekleyen satır metriği DB'deki sayıya eşittir
-- [ ] Başarısız iş bir kez loglanır ve kaydı `trace_id` taşır
-- [ ] `/metrics` spec §11'deki bütün metrikleri verir
-- [ ] Metrik etiketlerinde kampanya veya müşteri ID'si bulunmaz
-- [ ] Benzersiz telefon, email, isim ve istek metniyle bütün akış hata yolları dahil çalıştırılır; bu değerler stdout, OTLP, `/metrics` ve River hata kaydında bulunmaz
-- [ ] `otel-lgtm` kapalıyken uygulama normal çalışır
+- [x] Dashboard elle işlem yapmadan yüklenir
+  - `TestDashboard_TellsWhatHappenedToACampaign` (`make test-e2e`), panelleri Grafana üzerinden kendi sorgularıyla okur
+- [x] 500 kişilik kampanyanın sayfasında olaylar sırasıyla, 5 batch ayrı satırlarda ve her batch'in sonucu görünür; sayılar `campaign_stats` ile aynıdır
+  - `TestTelemetry_StoryOfACampaign` 5 batch ile span ve olayları; `TestDashboard_TellsWhatHappenedToACampaign` (`make test-e2e`) panellerin gösterdiği sayıları kampanyanın sayılarıyla karşılaştırır
+- [x] İlk AI denemesi başarısız olan kampanyada iki deneme, birincinin hata koduyla birlikte görünür
+  - `TestTelemetry_StoryOfACampaign`
+- [x] Oluşturma isteğinden AI çağrısına aynı izde gidilir; webhook sonucundan batch izine linkle gidilir
+  - `TestTelemetry_StoryOfACampaign`
+- [x] Batch izinin kimliği `batch_id`'dir
+  - `TestTelemetry_StoryOfACampaign`
+- [x] 80 batch'li kampanyada bütün batch'ler listelenir; başka kampanyanın kaydı görünmez
+  - `TestDashboard_TellsWhatHappenedToACampaign` (`make test-e2e`), yan yana gönderilen iki kampanyayla; 104 batch
+- [x] Boştaki sistem bir dakika boyunca iz üretmez
+  - `TestTelemetry_IdleSystemMakesNoTraces`; `docker compose` ortamında da 65 saniyede 0 iz ölçüldü
+- [x] İki worker çalışırken bekleyen satır metriği DB'deki sayıya eşittir
+  - `TestTelemetry_BacklogIsCountedOnce`
+- [x] Başarısız iş bir kez loglanır ve kaydı `trace_id` taşır
+  - `TestTelemetry_HoldsNoPersonalData`
+- [x] `/metrics` spec §11'deki bütün metrikleri verir
+  - `TestTelemetry_HoldsNoPersonalData` içindeki `checkMetrics`
+- [x] Metrik etiketlerinde kampanya veya müşteri ID'si bulunmaz
+  - `checkMetrics`: izin verilen etiket listesi ve bütün sayfada kimlik araması
+- [x] Benzersiz telefon, email, isim ve istek metniyle bütün akış hata yolları dahil çalıştırılır; bu değerler stdout, OTLP, `/metrics` ve River hata kaydında bulunmaz
+  - `TestTelemetry_HoldsNoPersonalData`
+- [x] `otel-lgtm` kapalıyken uygulama normal çalışır
+  - `TestTelemetry_WorksWithoutACollector`

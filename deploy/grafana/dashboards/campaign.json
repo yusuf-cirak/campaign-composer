@@ -1,0 +1,534 @@
+{
+ "uid": "scc-campaign",
+ "title": "Kampanya",
+ "tags": [
+  "scc"
+ ],
+ "timezone": "browser",
+ "schemaVersion": 41,
+ "editable": false,
+ "refresh": "10s",
+ "time": {
+  "from": "now-6h",
+  "to": "now"
+ },
+ "links": [
+  {
+   "type": "dashboards",
+   "title": "Panolar",
+   "tags": [
+    "scc"
+   ],
+   "asDropdown": false
+  }
+ ],
+ "panels": [
+  {
+   "type": "logs",
+   "title": "Zaman çizelgesi",
+   "description": "Kampanyanın olayları, eskiden yeniye. Satırı açınca ize gidilir.",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "expr": "{service_name=~\"api|worker\"} | campaign_id=\"$campaign\" | event!=\"\" | line_format \"{{.event}}  {{.channel}}  {{.kind}}  {{.reason}}  {{.code}}{{if .target}}  hedef {{.target}}{{end}}\"",
+     "queryType": "range",
+     "maxLines": 1000
+    }
+   ],
+   "options": {
+    "showTime": true,
+    "sortOrder": "Ascending",
+    "enableLogDetails": true,
+    "wrapLogMessage": true,
+    "prettifyLogMessage": false,
+    "showLabels": false,
+    "dedupStrategy": "none",
+    "displayedFields": [
+     "___LOG_LINE_BODY___"
+    ]
+   },
+   "id": 1,
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 12,
+    "h": 10
+   }
+  },
+  {
+   "type": "logs",
+   "title": "Hatalar ve uyarılar",
+   "description": "Kampanyanın warn ve error logları",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "expr": "{service_name=~\"api|worker\"} | campaign_id=\"$campaign\" | detected_level=~\"warn|error\" | line_format \"{{.detected_level}}  {{__line__}}  {{.channel}}  {{.error}}\"",
+     "queryType": "range",
+     "maxLines": 1000
+    }
+   ],
+   "options": {
+    "showTime": true,
+    "sortOrder": "Ascending",
+    "enableLogDetails": true,
+    "wrapLogMessage": true,
+    "prettifyLogMessage": false,
+    "showLabels": false,
+    "dedupStrategy": "none",
+    "displayedFields": [
+     "___LOG_LINE_BODY___"
+    ]
+   },
+   "id": 2,
+   "gridPos": {
+    "x": 12,
+    "y": 0,
+    "w": 12,
+    "h": 10
+   }
+  },
+  {
+   "type": "table",
+   "title": "AI denemeleri",
+   "description": "Her satır bir AI çağrısıdır. Hata kodu boşsa yanıt gelmiştir.",
+   "datasource": {
+    "type": "tempo",
+    "uid": "tempo"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "tempo",
+      "uid": "tempo"
+     },
+     "queryType": "traceql",
+     "tableType": "spans",
+     "limit": 500,
+     "spss": 100,
+     "query": "{span.campaign_id=\"$campaign\" && name=\"ai.call\"} | select(span.kind, span.attempt, span.error_code, span.finish_reason, span.model, span.first_text_ms, span.input_tokens, span.output_tokens, span.cost_usd)"
+    }
+   ],
+   "transformations": [
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "traceIdHidden": true,
+       "traceService": true,
+       "traceName": true,
+       "Trace Service": true,
+       "Trace Name": true,
+       "Name": true,
+       "spanStartTime": true,
+       "nested": true,
+       "name": true,
+       "campaign_id": true,
+       "service.name": true,
+       "status": true
+      },
+      "indexByName": {
+       "time": 0,
+       "Start time": 0,
+       "kind": 1,
+       "attempt": 2,
+       "error_code": 3,
+       "finish_reason": 4,
+       "model": 5,
+       "first_text_ms": 6,
+       "input_tokens": 7,
+       "output_tokens": 8,
+       "cost_usd": 9,
+       "duration": 10,
+       "Duration": 10,
+       "spanID": 11,
+       "Span ID": 11
+      },
+      "renameByName": {
+       "kind": "Tür",
+       "attempt": "Deneme",
+       "error_code": "Hata kodu",
+       "finish_reason": "Bitiş",
+       "model": "Model",
+       "first_text_ms": "İlk metin (ms)",
+       "input_tokens": "Girdi token",
+       "output_tokens": "Çıktı token",
+       "cost_usd": "Maliyet ($)",
+       "time": "Saat",
+       "Start time": "Saat",
+       "spanID": "İz",
+       "Span ID": "İz",
+       "duration": "Süre",
+       "Duration": "Süre"
+      }
+     }
+    },
+    {
+     "id": "sortBy",
+     "options": {
+      "sort": [
+       {
+        "field": "Saat",
+        "desc": false
+       }
+      ]
+     }
+    }
+   ],
+   "options": {
+    "showHeader": true,
+    "cellHeight": "sm"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "–"
+    },
+    "overrides": []
+   },
+   "id": 3,
+   "gridPos": {
+    "x": 0,
+    "y": 10,
+    "w": 24,
+    "h": 8
+   }
+  },
+  {
+   "type": "table",
+   "title": "Batch'ler",
+   "description": "Her satır bir gönderim denemesidir. Süre, sıra beklemeyi de içerir. En çok 500 satır.",
+   "datasource": {
+    "type": "tempo",
+    "uid": "tempo"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "tempo",
+      "uid": "tempo"
+     },
+     "queryType": "traceql",
+     "tableType": "spans",
+     "limit": 500,
+     "spss": 100,
+     "query": "{span.campaign_id=\"$campaign\" && name=\"delivery.batch\"} | select(span.channel, span.outcome, span.selected, span.skipped, span.accepted, span.refused, span.returned, span.unclear, span.provider_ms)"
+    }
+   ],
+   "transformations": [
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "traceIdHidden": true,
+       "traceService": true,
+       "traceName": true,
+       "Trace Service": true,
+       "Trace Name": true,
+       "Name": true,
+       "spanStartTime": true,
+       "nested": true,
+       "name": true,
+       "campaign_id": true,
+       "service.name": true,
+       "status": true
+      },
+      "indexByName": {
+       "time": 0,
+       "Start time": 0,
+       "channel": 1,
+       "outcome": 2,
+       "selected": 3,
+       "skipped": 4,
+       "accepted": 5,
+       "refused": 6,
+       "returned": 7,
+       "unclear": 8,
+       "provider_ms": 9,
+       "duration": 10,
+       "Duration": 10,
+       "spanID": 11,
+       "Span ID": 11
+      },
+      "renameByName": {
+       "channel": "Kanal",
+       "outcome": "Provider'ın yanıtı",
+       "selected": "Seçilen",
+       "skipped": "Atlanan",
+       "accepted": "Kabul edilen",
+       "refused": "Başarısız",
+       "returned": "Sıraya dönen",
+       "unclear": "Belirsiz",
+       "provider_ms": "Yanıt süresi (ms)",
+       "time": "Saat",
+       "Start time": "Saat",
+       "spanID": "İz",
+       "Span ID": "İz",
+       "duration": "Süre",
+       "Duration": "Süre"
+      }
+     }
+    },
+    {
+     "id": "sortBy",
+     "options": {
+      "sort": [
+       {
+        "field": "Saat",
+        "desc": false
+       }
+      ]
+     }
+    }
+   ],
+   "options": {
+    "showHeader": true,
+    "cellHeight": "sm"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "–"
+    },
+    "overrides": []
+   },
+   "id": 4,
+   "gridPos": {
+    "x": 0,
+    "y": 18,
+    "w": 24,
+    "h": 14
+   }
+  },
+  {
+   "type": "table",
+   "title": "Sonuçlar",
+   "description": "Webhook ve kontrol işinin batch başına yazdığı sonuçlar. Kesin sayılar campaign_stats tablosundadır.",
+   "datasource": {
+    "type": "tempo",
+    "uid": "tempo"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "tempo",
+      "uid": "tempo"
+     },
+     "queryType": "traceql",
+     "tableType": "spans",
+     "limit": 500,
+     "spss": 100,
+     "query": "{span.campaign_id=\"$campaign\" && name=\"delivery.results\"} | select(span.channel, span.source, span.delivered, span.failed, span.pending, span.unconfirmed, span.batch_id)"
+    }
+   ],
+   "transformations": [
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "traceIdHidden": true,
+       "traceService": true,
+       "traceName": true,
+       "Trace Service": true,
+       "Trace Name": true,
+       "Name": true,
+       "spanStartTime": true,
+       "nested": true,
+       "name": true,
+       "campaign_id": true,
+       "service.name": true,
+       "status": true
+      },
+      "indexByName": {
+       "time": 0,
+       "Start time": 0,
+       "channel": 1,
+       "source": 2,
+       "delivered": 3,
+       "failed": 4,
+       "pending": 5,
+       "unconfirmed": 6,
+       "batch_id": 7,
+       "duration": 8,
+       "Duration": 8,
+       "spanID": 9,
+       "Span ID": 9
+      },
+      "renameByName": {
+       "channel": "Kanal",
+       "source": "Kaynak",
+       "delivered": "Teslim",
+       "failed": "Başarısız",
+       "pending": "Yeniden denenecek",
+       "unconfirmed": "Doğrulanamayan",
+       "batch_id": "Batch",
+       "time": "Saat",
+       "Start time": "Saat",
+       "spanID": "İz",
+       "Span ID": "İz",
+       "duration": "Süre",
+       "Duration": "Süre"
+      }
+     }
+    },
+    {
+     "id": "sortBy",
+     "options": {
+      "sort": [
+       {
+        "field": "Saat",
+        "desc": false
+       }
+      ]
+     }
+    }
+   ],
+   "options": {
+    "showHeader": true,
+    "cellHeight": "sm"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "–"
+    },
+    "overrides": []
+   },
+   "id": 5,
+   "gridPos": {
+    "x": 0,
+    "y": 32,
+    "w": 24,
+    "h": 12
+   }
+  },
+  {
+   "type": "table",
+   "title": "Hatalı adımlar",
+   "description": "Kampanyanın hata durumuyla biten span'leri",
+   "datasource": {
+    "type": "tempo",
+    "uid": "tempo"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "tempo",
+      "uid": "tempo"
+     },
+     "queryType": "traceql",
+     "tableType": "spans",
+     "limit": 500,
+     "spss": 100,
+     "query": "{span.campaign_id=\"$campaign\" && status=error} | select(name, span.channel, span.error_code, statusMessage)"
+    }
+   ],
+   "transformations": [
+    {
+     "id": "organize",
+     "options": {
+      "excludeByName": {
+       "traceIdHidden": true,
+       "traceService": true,
+       "traceName": true,
+       "Trace Service": true,
+       "Trace Name": true,
+       "spanStartTime": true,
+       "nested": true,
+       "campaign_id": true,
+       "service.name": true,
+       "status": true
+      },
+      "indexByName": {
+       "time": 0,
+       "Start time": 0,
+       "channel": 2,
+       "error_code": 3,
+       "outcome": 3,
+       "duration": 4,
+       "Duration": 4,
+       "spanID": 5,
+       "Span ID": 5,
+       "name": 1,
+       "Name": 1,
+       "statusMessage": 4
+      },
+      "renameByName": {
+       "channel": "Kanal",
+       "error_code": "Hata kodu",
+       "outcome": "Sonuç",
+       "time": "Saat",
+       "Start time": "Saat",
+       "spanID": "İz",
+       "Span ID": "İz",
+       "duration": "Süre",
+       "Duration": "Süre",
+       "name": "Adım",
+       "Name": "Adım",
+       "statusMessage": "Mesaj"
+      }
+     }
+    },
+    {
+     "id": "sortBy",
+     "options": {
+      "sort": [
+       {
+        "field": "Saat",
+        "desc": false
+       }
+      ]
+     }
+    }
+   ],
+   "options": {
+    "showHeader": true,
+    "cellHeight": "sm"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "noValue": "–"
+    },
+    "overrides": []
+   },
+   "id": 6,
+   "gridPos": {
+    "x": 0,
+    "y": 44,
+    "w": 24,
+    "h": 8
+   }
+  }
+ ],
+ "templating": {
+  "list": [
+   {
+    "type": "textbox",
+    "name": "campaign",
+    "label": "Kampanya kimliği",
+    "description": "Ekranın adresindeki kimlik",
+    "query": "",
+    "current": {
+     "text": "",
+     "value": ""
+    }
+   }
+  ]
+ }
+}

@@ -5,6 +5,8 @@ import (
 	"context"
 	"time"
 
+	"go.uber.org/zap"
+
 	"smart-campaign-composer/internal/domain"
 	"smart-campaign-composer/internal/obs"
 )
@@ -57,10 +59,11 @@ type Store interface {
 type Service struct {
 	store  Store
 	policy domain.ContentPolicy
+	log    *zap.Logger
 }
 
-func New(store Store, policy domain.ContentPolicy) *Service {
-	return &Service{store: store, policy: policy}
+func New(store Store, policy domain.ContentPolicy, log *zap.Logger) *Service {
+	return &Service{store: store, policy: policy, log: log}
 }
 
 // Get always reads the database, so a marketer sees their own change.

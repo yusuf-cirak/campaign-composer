@@ -44,7 +44,7 @@ func (db *DB) Campaign(ctx context.Context, id domain.CampaignID) (domain.Campai
 }
 
 // saveCampaign is the only write of a campaign. It changes the row only if it still looks the way it was read.
-func saveCampaign(ctx context.Context, tx pgx.Tx, c domain.Campaign) (bool, error) {
+func saveCampaign(ctx context.Context, tx *transaction, c domain.Campaign) (bool, error) {
 	s, guard := c.State(), c.Guard()
 	var sms *string
 	if s.SMS != nil {
@@ -69,8 +69,8 @@ func saveCampaign(ctx context.Context, tx pgx.Tx, c domain.Campaign) (bool, erro
 var errNoChange = errors.New("postgres: row changed since it was read")
 
 // changed runs steps in one transaction. The first one that reports false undoes all of them.
-func (db *DB) changed(ctx context.Context, steps ...func(pgx.Tx) (bool, error)) (bool, error) {
-	err := db.inTx(ctx, func(tx pgx.Tx) error {
+func (db *DB) changed(ctx context.Context, steps ...func(*transaction) (bool, error)) (bool, error) {
+	err := db.inTx(ctx, func(tx *transaction) error {
 		for _, step := range steps {
 			if isDone, err := step(tx); err != nil {
 				return err
@@ -88,5 +88,5 @@ func (db *DB) changed(ctx context.Context, steps ...func(pgx.Tx) (bool, error)) 
 
 // SaveCampaign writes a change that needs no job.
 func (db *DB) SaveCampaign(ctx context.Context, c domain.Campaign) (bool, error) {
-	return db.changed(ctx, func(tx pgx.Tx) (bool, error) { return saveCampaign(ctx, tx, c) })
+	return db.changed(ctx, func(tx *transaction) (bool, error) { return saveCampaign(ctx, tx, c) })
 }

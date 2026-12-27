@@ -47,7 +47,7 @@ func (d *Drafts) write(ctx context.Context, key string, commands valkey.Commands
 	commands = append(commands, d.client.B().Expire().Key(key).Seconds(int64(draftLife/time.Second)).Build())
 	for _, result := range d.client.DoMulti(ctx, commands...) {
 		if err := result.Error(); err != nil {
-			return fmt.Errorf("writing draft: %w", err)
+			return failed(ctx, "writing draft", err)
 		}
 	}
 	return nil
@@ -61,7 +61,7 @@ func (d *Drafts) Completed(
 		entries, err := d.client.Do(ctx,
 			d.client.B().Xrevrange().Key(draftKey(id, run)).End("+").Start("-").Count(1).Build()).AsXRange()
 		if err != nil && !valkey.IsValkeyNil(err) {
-			return "", false, fmt.Errorf("reading draft: %w", err)
+			return "", false, failed(ctx, "reading draft", err)
 		}
 		if len(entries) == 1 {
 			if answer, isFound = entries[0].FieldValues[doneField]; isFound {
@@ -76,7 +76,7 @@ func (d *Drafts) Has(ctx context.Context, id domain.GenerationID, run int, entry
 	entries, err := d.client.Do(ctx,
 		d.client.B().Xrange().Key(draftKey(id, run)).Start(entry).End(entry).Build()).AsXRange()
 	if err != nil && !valkey.IsValkeyNil(err) {
-		return false, fmt.Errorf("finding draft entry: %w", err)
+		return false, failed(ctx, "finding draft entry", err)
 	}
 	return len(entries) == 1, nil
 }
@@ -97,7 +97,7 @@ func (d *Drafts) Read(
 		return nil, nil // nothing new
 	}
 	if err != nil {
-		return nil, fmt.Errorf("reading draft: %w", err)
+		return nil, failed(ctx, "reading draft", err)
 	}
 	entries := make([]composer.DraftEntry, 0, len(streams[key]))
 	for _, e := range streams[key] {

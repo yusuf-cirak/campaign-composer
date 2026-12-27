@@ -134,6 +134,7 @@ func (l *Live) Write(ctx context.Context, call composer.Call, onText func(string
 			answer.CostUSD = l.cost(u.PromptTokens, u.CompletionTokens)
 		}
 	}
+	answer.Finish = finish
 	if err := ctx.Err(); err != nil {
 		return answer, err
 	}
