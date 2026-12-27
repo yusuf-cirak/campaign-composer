@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
 	"go.uber.org/zap"
 
 	"smart-campaign-composer/internal/domain"
@@ -18,11 +19,13 @@ type Generator struct {
 	store  Store
 	drafts Drafts
 	llm    LLM
-	log    *zap.Logger
+	// dailyBudget is the most all calls of one day may cost in dollars.
+	dailyBudget float64
+	log         *zap.Logger
 }
 
-func NewGenerator(store Store, drafts Drafts, llm LLM, log *zap.Logger) *Generator {
-	return &Generator{store: store, drafts: drafts, llm: llm, log: log}
+func NewGenerator(store Store, drafts Drafts, llm LLM, dailyBudget float64, log *zap.Logger) *Generator {
+	return &Generator{store: store, drafts: drafts, llm: llm, dailyBudget: dailyBudget, log: log}
 }
 
 // ReleaseOrphans fails the generations whose job is gone, for example after its last attempt crashed.
@@ -127,23 +130,23 @@ func (j *generation) ensureAnswer(ctx context.Context) (domain.GenerationError, 
 		}
 		if isFound {
 			j.log.Info("ai answer recovered from draft", obs.Ctx(ctx))
-			return "", j.save(ctx, Usage{}, func(g *domain.Generation) { g.SetAnswer(answer) })
+			return "", j.save(ctx, Spent{}, func(g *domain.Generation) { g.SetAnswer(answer) })
 		}
 	}
 	started := j.row
 	if err := started.StartRun(); err != nil {
 		return domain.AIInterrupted, nil //nolint:nilerr // the failure code is the result
 	}
-	if err := j.save(ctx, Usage{}, func(g *domain.Generation) { *g = started }); err != nil {
+	if err := j.save(ctx, Spent{}, func(g *domain.Generation) { *g = started }); err != nil {
 		return "", err
 	}
 	return j.ask(ctx, j.call())
 }
 
-func (j *generation) save(ctx context.Context, used Usage, change func(*domain.Generation)) error {
+func (j *generation) save(ctx context.Context, spent Spent, change func(*domain.Generation)) error {
 	after := j.row
 	change(&after)
-	isOurs, err := j.store.SaveProgress(ctx, j.row, after, used)
+	isOurs, err := j.store.SaveProgress(ctx, j.row, after, spent)
 	if err != nil {
 		return err
 	}
@@ -174,6 +177,13 @@ func (j *generation) call() Call {
 
 // ask calls the AI and stores the paid answer before anybody looks into it.
 func (j *generation) ask(ctx context.Context, call Call) (domain.GenerationError, error) {
+	reserved, isAffordable, err := j.reserve(ctx, call)
+	if err != nil {
+		return "", err
+	}
+	if !isAffordable {
+		return domain.AIBudgetExhausted, nil
+	}
 	draft := newDraftWriter(j.drafts, j.log, j.row.ID(), j.row.Runs())
 	onText := func(piece string) { draft.add(ctx, piece) }
 	if call.Kind.WritesRule() {
@@ -192,7 +202,7 @@ func (j *generation) ask(ctx context.Context, call Call) (domain.GenerationError
 	default:
 		draft.complete(ctx, answer.Text)
 	}
-	saveErr := j.save(ctx, answer.Usage, func(g *domain.Generation) {
+	saveErr := j.save(ctx, Spent{answer.Usage, reserved}, func(g *domain.Generation) {
 		if answer.Text != "" {
 			g.SetAnswer(answer.Text)
 		}
@@ -201,6 +211,16 @@ func (j *generation) ask(ctx context.Context, call Call) (domain.GenerationError
 		return "", saveErr
 	}
 	return failure, nil
+}
+
+// reserve sets the highest price aside. If this process dies during the call, the money stays set aside
+// and counts as spent, because the call may have been paid. The next day starts from zero.
+func (j *generation) reserve(ctx context.Context, call Call) (Reservation, bool, error) {
+	most := j.llm.MostUSD(call)
+	if most == 0 {
+		return Reservation{}, true, nil
+	}
+	return j.store.ReserveBudget(ctx, most, j.dailyBudget)
 }
 
 func (j *generation) write(ctx context.Context, call Call, onText func(string)) (_ Answer, err error) {
@@ -216,12 +236,36 @@ func (j *generation) write(ctx context.Context, call Call, onText func(string)) 
 	}()
 	callCtx, cancel := context.WithDeadline(ctx, j.deadline)
 	defer cancel()
-	answer, err := j.llm.Write(callCtx, call, onText)
+	answer, err := j.writeOrRepeat(callCtx, call, onText)
+	span.SetAttributes(attribute.Int64("input_tokens", answer.InputTokens),
+		attribute.Int64("output_tokens", answer.OutputTokens), attribute.Float64("cost_usd", answer.CostUSD))
 	if err != nil && callCtx.Err() != nil && ctx.Err() == nil {
 		// Too slow is a result. Only a stopped worker leaves the work unfinished.
 		return answer, &LLMError{Code: domain.AIUnavailable}
 	}
 	return answer, err
+}
+
+// writeOrRepeat asks once more when the AI refused to start. A call that started may be paid already, so
+// a timeout or a broken answer is never repeated.
+func (j *generation) writeOrRepeat(ctx context.Context, call Call, onText func(string)) (Answer, error) {
+	answer, err := j.llm.Write(ctx, call, onText)
+	var refused *LLMError
+	if !errors.As(err, &refused) || !refused.IsTemporary {
+		return answer, err
+	}
+	const shortestWait = time.Second
+	wait := max(refused.RetryAfter, shortestWait)
+	if time.Until(j.deadline) <= wait {
+		return answer, err
+	}
+	j.log.Info("ai call repeated", obs.Ctx(ctx), zap.Duration("wait", wait))
+	select {
+	case <-ctx.Done():
+		return answer, ctx.Err()
+	case <-time.After(wait):
+	}
+	return j.llm.Write(ctx, call, onText)
 }
 
 // apply checks the answer and changes the campaign with it. A broken rule gets one more call, because
@@ -237,7 +281,7 @@ func (j *generation) apply(ctx context.Context) (domain.GenerationError, error) 
 		if !claimed.StartCorrection() {
 			return domain.AIInvalidOutput, nil
 		}
-		if err := j.save(ctx, Usage{}, func(g *domain.Generation) { *g = claimed }); err != nil {
+		if err := j.save(ctx, Spent{}, func(g *domain.Generation) { *g = claimed }); err != nil {
 			return "", err
 		}
 		call := j.call()

@@ -2,10 +2,12 @@ package test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -49,7 +51,7 @@ func TestMain(m *testing.M) {
 	case "worker":
 		must(runWorker(context.Background(), os.Getenv(dbEnv), os.Getenv(valkeyEnv), remoteAI{os.Getenv(aiEnv)}, zap.NewNop()))
 	case "api":
-		app, _, err := newAPI(context.Background(), os.Getenv(dbEnv), os.Getenv(valkeyEnv), false, zap.NewNop())
+		app, _, err := newAPI(context.Background(), os.Getenv(dbEnv), os.Getenv(valkeyEnv), stackOptions{log: zap.NewNop()})
 		must(err)
 		must(httpapi.Listen(app, os.Getenv(addrEnv))(context.Background()))
 	}
@@ -70,7 +72,9 @@ func openStore(ctx context.Context, url string) (*postgres.DB, func(), error) {
 	return postgres.New(pool, jobs), pool.Close, err
 }
 
-func newAPI(ctx context.Context, url, cache string, isLive bool, log *zap.Logger) (*fiber.App, func(), error) {
+func newAPI(ctx context.Context, url, cache string, o stackOptions) (*fiber.App, func(), error) {
+	log := o.log
+	const manyRequests = 1000 // tests create campaigns faster than people
 	store, closeStore, err := openStore(ctx, url)
 	if err != nil {
 		return nil, nil, err
@@ -81,8 +85,9 @@ func newAPI(ctx context.Context, url, cache string, isLive bool, log *zap.Logger
 	}
 	stop := func() { client.Close(); closeStore() }
 	return httpapi.New(httpapi.Options{
-		Log: log, IsLiveMode: isLive,
-		Composer:  composer.New(store, log, !isLive),
+		Log: log, IsLiveMode: o.isLive,
+		OwnerLimit: cmp.Or(o.ownerLimit, manyRequests), IPLimit: cmp.Or(o.ipLimit, manyRequests),
+		Composer:  composer.New(store, log, !o.isLive),
 		Campaigns: campaign.New(store),
 		Live:      campaign.NewLive(store, log, campaign.LiveTimings{Every: 100 * time.Millisecond, GiveUp: 2 * time.Second}),
 		Feed:      composer.NewFeed(valkey.NewDrafts(client), log),
@@ -110,7 +115,7 @@ func runWorker(ctx context.Context, url, cache string, ai composer.LLM, log *zap
 	runner, err := river.NewClient(pool, log, river.ClientOptions{
 		Workers: worker.New(worker.Options{
 			Cleanup:   delivery.NewCleanup(store),
-			Generator: composer.NewGenerator(store, valkey.NewDrafts(client), ai, log),
+			Generator: composer.NewGenerator(store, valkey.NewDrafts(client), ai, testBudget, log),
 		}),
 		Periodic:     worker.Periodic(),
 		PollInterval: 100 * time.Millisecond,
@@ -127,6 +132,8 @@ type scriptedAI struct {
 	calls  []composer.Call
 	answer func(ctx context.Context, n int, call composer.Call) (string, error)
 }
+
+func (*scriptedAI) MostUSD(composer.Call) float64 { return 0.01 }
 
 func (a *scriptedAI) Write(ctx context.Context, call composer.Call, onText func(string)) (composer.Answer, error) {
 	a.mu.Lock()
@@ -175,6 +182,8 @@ type stackOptions struct {
 	isLive   bool
 	noWorker bool
 	cache    string // the shared Valkey unless set
+	// AI requests per minute, unlimited unless set.
+	ownerLimit, ipLimit int
 }
 
 // stack is api and worker in this process over real Postgres and Valkey.
@@ -186,13 +195,22 @@ type stack struct {
 	logged *lockedBuffer // what api and worker of this process log, unless the test brings its own logger
 }
 
-const testWait = 60 * time.Second
+const (
+	testWait   = 60 * time.Second
+	testBudget = 5.0 // dollars a day
+)
+
+// memoryLog keeps the log lines so a test can read them.
+func memoryLog() (*zap.Logger, *lockedBuffer) {
+	kept := &lockedBuffer{}
+	return zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewDevelopmentEncoderConfig()), kept, zapcore.DebugLevel)), kept
+}
 
 func newStack(t testing.TB, o stackOptions) *stack {
 	t.Helper()
-	logged := &lockedBuffer{}
+	log, logged := memoryLog()
 	if o.log == nil {
-		o.log = zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewDevelopmentEncoderConfig()), logged, zapcore.InfoLevel))
+		o.log = log
 	}
 	if o.ai == nil {
 		o.ai = llm.Mock{}
@@ -201,7 +219,7 @@ func newStack(t testing.TB, o stackOptions) *stack {
 		o.cache = testkit.ValkeyAddr(t)
 	}
 	db := testkit.NewDB(t, o.template)
-	app, closeStore, err := newAPI(t.Context(), db.URL, o.cache, o.isLive, o.log)
+	app, closeStore, err := newAPI(t.Context(), db.URL, o.cache, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,6 +249,7 @@ type visitor struct {
 	testing.TB
 	base   string
 	client *http.Client
+	header http.Header // sent with every request
 }
 
 func newVisitor(t testing.TB, addr string) *visitor {
@@ -250,6 +269,7 @@ type reply struct {
 	status int
 	body   string
 	err    error
+	header http.Header
 }
 
 func (v *visitor) send(method, path, key string, body any) reply {
@@ -261,6 +281,7 @@ func (v *visitor) send(method, path, key string, body any) reply {
 	if err != nil {
 		return reply{err: err}
 	}
+	maps.Copy(request.Header, v.header)
 	if key != "" {
 		request.Header.Set("Idempotency-Key", key)
 	}
@@ -270,7 +291,7 @@ func (v *visitor) send(method, path, key string, body any) reply {
 	}
 	defer func() { _ = response.Body.Close() }()
 	content, err := io.ReadAll(response.Body)
-	return reply{status: response.StatusCode, body: string(content), err: err}
+	return reply{status: response.StatusCode, body: string(content), err: err, header: response.Header}
 }
 
 func (v *visitor) expect(r reply, status int) string {
@@ -374,6 +395,8 @@ func (v *visitor) create(text string) state {
 
 // remoteAI asks the test that started this process.
 type remoteAI struct{ url string }
+
+func (remoteAI) MostUSD(composer.Call) float64 { return 0.01 }
 
 func (a remoteAI) Write(ctx context.Context, call composer.Call, onText func(string)) (composer.Answer, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, a.url+"/"+string(call.Kind), nil)

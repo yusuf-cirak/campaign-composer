@@ -94,9 +94,38 @@ func (db *DB) RestartGeneration(
 
 // SaveProgress stores a running generation.
 func (db *DB) SaveProgress(
-	ctx context.Context, before, after domain.Generation, used composer.Usage,
+	ctx context.Context, before, after domain.Generation, spent composer.Spent,
 ) (bool, error) {
-	return db.changed(ctx, func(tx pgx.Tx) (bool, error) { return saveGeneration(ctx, tx, before, after, used) })
+	return db.changed(ctx,
+		func(tx pgx.Tx) (bool, error) { return saveGeneration(ctx, tx, before, after, spent.Usage) },
+		func(tx pgx.Tx) (bool, error) {
+			if spent.USD == 0 {
+				return true, nil
+			}
+			_, err := tx.Exec(ctx, `UPDATE ai_budget SET reserved_usd = reserved_usd - $2::float8::numeric(12, 6),
+				spent_usd = spent_usd + $3::float8::numeric(12, 6) WHERE day = $1`, spent.Day, spent.USD, spent.CostUSD)
+			if err != nil {
+				return false, fmt.Errorf("settling the ai budget: %w", err)
+			}
+			return true, nil
+		})
+}
+
+// ReserveBudget checks and reserves in one statement, so parallel calls cannot pass the limit together.
+func (db *DB) ReserveBudget(ctx context.Context, usd, dailyLimit float64) (composer.Reservation, bool, error) {
+	reserved := composer.Reservation{USD: usd}
+	err := db.pool.QueryRow(ctx, `INSERT INTO ai_budget AS b (day, reserved_usd)
+		SELECT (now() AT TIME ZONE 'UTC')::date, $1::float8 WHERE $1::float8 <= $2::float8
+		ON CONFLICT (day) DO UPDATE SET reserved_usd = b.reserved_usd + excluded.reserved_usd
+			WHERE b.reserved_usd + b.spent_usd + excluded.reserved_usd <= $2::float8::numeric
+		RETURNING day`, usd, dailyLimit).Scan(&reserved.Day)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return reserved, false, nil
+	}
+	if err != nil {
+		return reserved, false, fmt.Errorf("reserving ai budget: %w", err)
+	}
+	return reserved, true, nil
 }
 
 // saveGeneration requires the run number and the state that were read. A run that froze and woke up

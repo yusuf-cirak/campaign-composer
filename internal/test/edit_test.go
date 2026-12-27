@@ -317,7 +317,7 @@ func TestRevise_LocksEverythingElse(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stop()
-	generator := composer.NewGenerator(store, nil, nil, s.log)
+	generator := composer.NewGenerator(store, nil, nil, 0, s.log)
 	if err := generator.ReleaseOrphans(t.Context()); err != nil {
 		t.Fatal(err)
 	}

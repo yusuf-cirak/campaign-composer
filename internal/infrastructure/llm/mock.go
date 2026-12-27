@@ -19,6 +19,8 @@ type Mock struct {
 	Pace time.Duration
 }
 
+func (Mock) MostUSD(composer.Call) float64 { return 0 }
+
 func (m Mock) Write(ctx context.Context, call composer.Call, onText func(string)) (composer.Answer, error) {
 	answer, err := mockAnswer(call)
 	if err != nil {

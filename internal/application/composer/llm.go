@@ -8,8 +8,11 @@ import (
 )
 
 // LLM answers one call. onText receives the answer piece by piece while it is written. The answer is
-// also returned when an error says it cannot be used, because its tokens were paid.
+// also returned with an error, because its tokens may have been paid. A price nobody knows, such as that
+// of a call cut off in the middle, is reported as the highest one.
 type LLM interface {
+	// MostUSD is the highest price a call can have. It is set aside before the call.
+	MostUSD(call Call) float64
 	Write(ctx context.Context, call Call, onText func(piece string)) (Answer, error)
 }
 
@@ -39,6 +42,18 @@ type Usage struct {
 	InputTokens  int64
 	OutputTokens int64
 	CostUSD      float64
+}
+
+// Reservation is money set aside for one call on one day of the budget.
+type Reservation struct {
+	Day time.Time
+	USD float64
+}
+
+// Spent is what a call has used, and the reservation its real price replaces.
+type Spent struct {
+	Usage
+	Reservation
 }
 
 type Answer struct {

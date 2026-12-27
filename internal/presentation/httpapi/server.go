@@ -39,6 +39,8 @@ type Options struct {
 	Feed       *composer.Feed
 	Policy     domain.ContentPolicy
 	ButtonURL  string
+	// Requests per minute that may start an AI call.
+	OwnerLimit, IPLimit int
 }
 
 type server struct {

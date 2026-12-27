@@ -20,11 +20,25 @@ Status: ready-for-agent
 ## Kabul kriterleri
 
 - [ ] Case'teki İstanbul isteği gerçek LLM ile uçtan uca taslak üretir
-- [ ] 429 ve 5xx'te en fazla bir tekrar yapılır, `Retry-After` uygulanır
-- [ ] Timeout veya akış başladıktan sonraki hatada tekrar yapılmaz
-- [ ] 20 eşzamanlı istek günlük tavanı aşamaz; tavan dolunca ekranda nedeni yazılır
-- [ ] Yarıda kalan çağrının ayırdığı bütçe sonsuza dek kilitli kalmaz
-- [ ] Fiyatı bilinmeyen modelle uygulama açılmaz
-- [ ] Limit dolunca `GET` ve elle düzenleme çalışmaya devam eder; 429 `Retry-After` taşır
-- [ ] Kimlik ve IP limitleri çalışır; uydurma `X-Forwarded-For` limiti aşamaz
-- [ ] Her çağrının token'ı ve maliyeti kaydedilir; istek metni loglarda bulunmaz
+- [x] 429 ve 5xx'te en fazla bir tekrar yapılır, `Retry-After` uygulanır
+  - `TestWrite_RepeatsOnlyARefusalToStart`, `TestLiveMode_FreeTextBecomesADraftAndItsPriceIsKept` (429, 2 sn), `TestLiveMode_FailuresAreRepeatedAtMostOnce`
+- [x] Timeout veya akış başladıktan sonraki hatada tekrar yapılmaz
+  - `TestWrite_RepeatsOnlyARefusalToStart`, `TestLive_TimeoutIsOneRequestAndCountsAsPaid`, `TestLiveMode_FailuresAreRepeatedAtMostOnce`
+- [x] 20 eşzamanlı istek günlük tavanı aşamaz; tavan dolunca ekranda nedeni yazılır
+  - `TestBudget_ParallelCampaignsStopAtTheLimit`; ekrandaki metin: `messages.ts`, `budget_exhausted`
+- [x] Yarıda kalan çağrının ayırdığı bütçe sonsuza dek kilitli kalmaz
+  - `TestBudget_ReservationsOfDeadCallsEndWithTheDay`: ayrılan para o günün harcaması sayılır, ertesi gün sıfırdan başlar
+- [x] Fiyatı bilinmeyen modelle uygulama açılmaz
+  - `TestNewLive_RefusesAnUnknownPrice`; worker elle de denendi: `the price of ai model "claude-yeni" is unknown`, çıkış kodu 1
+- [x] Limit dolunca `GET` ve elle düzenleme çalışmaya devam eder; 429 `Retry-After` taşır
+  - `TestLimits_CountOnlyRequestsThatMayStartTheAI`
+- [x] Kimlik ve IP limitleri çalışır; uydurma `X-Forwarded-For` limiti aşamaz
+  - `TestLimits_CountOnlyRequestsThatMayStartTheAI`; nginx üzerinden: `TestWeb_InventedAddressDoesNotPassTheLimit`
+- [x] Her çağrının token'ı ve maliyeti kaydedilir; istek metni loglarda bulunmaz
+  - `TestLiveMode_FreeTextBecomesADraftAndItsPriceIsKept`
+
+## Comments
+
+- İlk kriter gerçek `AI_API_KEY` ister (01). Kod hazırdır; key `.env` dosyasına yazılınca denenir.
+- Kesilen veya zaman aşımına uğrayan çağrının gerçek fiyatı bilinmez; en yüksek fiyatı harcanmış sayılır.
+- İstek limitleri tek `api` sürecinin belleğinde tutulur. İkinci bir `api` süreci açılırsa ortak bir yere taşınmalıdır.

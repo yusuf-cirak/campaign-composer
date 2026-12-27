@@ -18,8 +18,6 @@ import (
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 
 	"smart-campaign-composer/internal/application/composer"
 	"smart-campaign-composer/internal/domain"
@@ -291,14 +289,13 @@ func TestGenerate_PersonalDataNeverLeavesTheAnswer(t *testing.T) {
 		"wrong field":    wrongField,
 	} {
 		t.Run(name, func(t *testing.T) {
-			var log lockedBuffer
-			core := zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewDevelopmentEncoderConfig()), &log, zapcore.DebugLevel)
-			s := newStack(t, stackOptions{template: testkit.Empty, ai: &scriptedAI{answer: answers(answer)}, log: zap.New(core)})
+			log, logged := memoryLog()
+			s := newStack(t, stackOptions{template: testkit.Empty, ai: &scriptedAI{answer: answers(answer)}, log: log})
 			got := s.visitor().create(composer.Examples[0].Prompt)
 			if got.Failure == nil || got.Failure.Code != "invalid_output" {
 				t.Fatalf("%+v", got)
 			}
-			if text := log.String(); leaks(text) || !strings.Contains(text, "generation_failed") {
+			if text := logged.String(); leaks(text) || !strings.Contains(text, "generation_failed") {
 				t.Errorf("logs: %s", text)
 			}
 			if jobs := testkit.Query[string](t, s.db, "SELECT coalesce(string_agg(j::text, ''), '') FROM river.river_job j"); leaks(jobs) {

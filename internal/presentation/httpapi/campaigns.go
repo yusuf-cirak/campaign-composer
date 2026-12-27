@@ -29,15 +29,17 @@ type retryRequest struct {
 }
 
 func (s *server) routeCampaigns(api fiber.Router) {
-	api.Post("/campaigns", s.create)
+	limits := s.aiLimits()
+	ai := func(path string, handle fiber.Handler) { api.Post(path, limits[0], append(limits[1:], handle)...) }
+	ai("/campaigns", s.create)
 	api.Get("/campaigns", s.list)
 	api.Get("/campaigns/:id", s.get)
 	api.Get("/campaigns/:id/events", s.events)
-	api.Post("/campaigns/:id/acknowledge-unsupported", s.acknowledge)
-	api.Post("/campaigns/:id/audience/revise", s.reviseAudience)
-	api.Post("/campaigns/:id/content/generate", s.generateTexts)
-	api.Post("/campaigns/:id/content/:channel/revise", s.reviseText)
-	api.Post("/campaigns/:id/generations/:generation/retry", s.retry)
+	ai("/campaigns/:id/acknowledge-unsupported", s.acknowledge)
+	ai("/campaigns/:id/audience/revise", s.reviseAudience)
+	ai("/campaigns/:id/content/generate", s.generateTexts)
+	ai("/campaigns/:id/content/:channel/revise", s.reviseText)
+	ai("/campaigns/:id/generations/:generation/retry", s.retry)
 }
 
 // decode reads a JSON body. The library's error repeats parts of the body, so it is dropped.

@@ -170,6 +170,8 @@ type typingAI struct {
 	pieces chan string // closing it ends the answer
 }
 
+func (*typingAI) MostUSD(composer.Call) float64 { return 0 }
+
 func (a *typingAI) Write(ctx context.Context, call composer.Call, onText func(string)) (composer.Answer, error) {
 	if call.Kind.WritesRule() {
 		return (&scriptedAI{}).Write(ctx, call, onText)

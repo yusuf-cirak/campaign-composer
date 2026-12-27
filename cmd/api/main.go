@@ -46,6 +46,7 @@ func run() error {
 		Live:      campaign.NewLive(shared.DB, shared.Log, campaign.DefaultLiveTimings),
 		Feed:      composer.NewFeed(valkey.NewDrafts(shared.Valkey), shared.Log),
 		Policy:    domain.ContentPolicy{AllowedDomains: cfg.AllowedDomains}, ButtonURL: cfg.ButtonURL,
+		OwnerLimit: cfg.OwnerRateLimit, IPLimit: cfg.IPRateLimit,
 	})
 	shared.Log.Info("api is ready")
 	return bootstrap.Run(ctx, httpapi.Listen(app, cfg.HTTPAddr))

@@ -7,8 +7,11 @@ import (
 	"os"
 	"time"
 
+	"go.uber.org/zap"
+
 	"smart-campaign-composer/internal/application/composer"
 	"smart-campaign-composer/internal/application/delivery"
+	"smart-campaign-composer/internal/domain"
 	"smart-campaign-composer/internal/infrastructure/bootstrap"
 	"smart-campaign-composer/internal/infrastructure/config"
 	"smart-campaign-composer/internal/infrastructure/llm"
@@ -37,6 +40,10 @@ func run() error {
 	}
 	ctx, stop := bootstrap.SignalContext()
 	defer stop()
+	// A wrong model must stop the start, so it is checked before everything else.
+	if err := llm.CheckModel(cfg.AIModel); err != nil {
+		return err
+	}
 	shared, err := bootstrap.Open(ctx, "worker", cfg.Base, os.Stdout)
 	if err != nil {
 		return err
@@ -48,10 +55,15 @@ func run() error {
 	}
 	defer stopInternal()
 
+	ai, closeAI, err := newAI(ctx, cfg, shared.Log)
+	if err != nil {
+		return err
+	}
+	defer closeAI()
 	client, err := river.NewClient(shared.Pool, shared.Log, river.ClientOptions{
 		Workers: worker.New(worker.Options{
 			Cleanup:   delivery.NewCleanup(shared.DB),
-			Generator: composer.NewGenerator(shared.DB, valkey.NewDrafts(shared.Valkey), llm.Mock{Pace: mockPace}, shared.Log),
+			Generator: composer.NewGenerator(shared.DB, valkey.NewDrafts(shared.Valkey), ai, cfg.AIDailyBudget, shared.Log),
 		}),
 		Periodic: worker.Periodic(),
 	})
@@ -60,4 +72,18 @@ func run() error {
 	}
 	shared.Log.Info("worker is ready")
 	return bootstrap.Run(ctx, func(ctx context.Context) error { return river.Run(ctx, client, drain) })
+}
+
+// newAI picks the real AI when there is a key, and the ready-made answers otherwise.
+func newAI(ctx context.Context, cfg config.Worker, log *zap.Logger) (composer.LLM, func(), error) {
+	if !cfg.AIKey.IsSet() {
+		return llm.Mock{Pace: mockPace}, func() {}, nil
+	}
+	live, err := llm.NewLive(ctx, llm.LiveOptions{
+		Key: cfg.AIKey.Reveal(), Model: cfg.AIModel, Log: log, Policy: domain.ContentPolicy{AllowedDomains: cfg.AllowedDomains},
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return live, live.Close, nil
 }
