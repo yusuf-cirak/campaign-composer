@@ -6,7 +6,6 @@ Karar: [DECISIONS.md](../../DECISIONS.md) D38, D54, D55, D56, D57, D58, D59, D60
 
 ```
 cmd/{api,worker,mock-provider}/   her biri ayrı program; yalnızca bağlantıları kurar
-cmd/eval/            `make eval` (D28)
 internal/
   domain/            tek paket, konuya göre dosyalar: kurallar, durumlar, içerik kontrolü
   application/       use case'ler ve ihtiyaç duydukları interface'ler
@@ -24,7 +23,7 @@ internal/
   mockprovider/      sahte SMS ve email servisi
   obs/               ortak alanları context'e ekler, span'i hatasıyla kapatır
   contract/testdata/ iki tarafın okuduğu örnek JSON'lar; Go kodu içermez
-  test/              süreç testleri, `e2e/` ve ortak yardımcılar (`testkit/`)
+  test/              süreç testleri, `make eval` örnekleri (D28), `e2e/` ve ortak yardımcılar (`testkit/`)
 ```
 
 **Bir akış iki use case paketine uyuyorsa:** AI üretimi başlatabilen her istek `composer`'dadır; `acknowledge-unsupported` de oraya girer. Birden çok alana yazan akış, onu başlatan pakette kalır.
