@@ -141,3 +141,27 @@ _Kullanma_: durdurma, duraklatma, bitirme
 
 **Atlanan** (`skipped`):
 İzin, kural, kapalı adres veya iptal nedeniyle gönderilmeyen gönderim. Hata değildir.
+
+## Senaryo modu
+
+**Arıza** (`fault`):
+Koşu sırasında bilerek yaratılan tek bir bozukluk. Kendi başlangıcı ve süresi vardır. Örneğin provider'ın 429 dönmesi veya worker'ın ölmesi.
+
+**Senaryo** (`scenario`):
+Birlikte denenen bir veya daha çok arıza ve sistemin onlara karşı verdiği sözler. Hazır gelir veya ekranda birleştirilir.
+
+**Koşu** (`run`):
+Bir senaryonun gerçek sistemde, kendi kampanyasıyla bir kez çalıştırılması. Aynı anda tek koşu olur.
+_Kullanma_: oynatma, simülasyon
+
+**Söz** (`promise`):
+Sistemin arızaya rağmen tutması gereken, koşunun sonunda kanıtla denetlenen davranış.
+
+**Bilinen sınır** (`known limit`):
+Sistemin önceden yazılmış ve kabul edilmiş, sözün dışında kalan davranışı. Koşuda ✓ veya ✗ yerine kendi işaretiyle ve sayısıyla görünür.
+
+**Koşu yöneticisi** (`runner`):
+Koşuyu başlatan, yürüten, sözleri denetleyen ve bitiren parça. Hiçbir servisi kendisi öldüremez.
+
+**Docker kapısı** (`gate`):
+Bir servisi seçilen süre kadar öldürüp geri açabilen tek parça. Yalnızca koşu yöneticisini dinler.
