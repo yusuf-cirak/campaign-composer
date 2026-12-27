@@ -39,10 +39,11 @@ type testProvider struct {
 	gate  chan struct{}
 }
 
-func startProvider(t testing.TB) *testProvider {
+func startProvider(t testing.TB, webhookURL string) *testProvider {
 	t.Helper()
 	mock := mockprovider.New(config.MockProvider{
-		ProviderKey: config.NewSecret(testProviderKey), WebhookSecret: config.NewSecret("test-secret"),
+		ProviderKey: config.NewSecret(testProviderKey), WebhookSecret: config.NewSecret(testWebhookSecret),
+		WebhookURL: webhookURL,
 	}, zap.NewNop())
 	p := &testProvider{TB: t, handler: mock}
 	server := httptest.NewServer(p)

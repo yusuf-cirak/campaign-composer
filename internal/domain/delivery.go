@@ -15,8 +15,12 @@ const (
 	Unconfirmed  DeliveryStatus = "unconfirmed"
 )
 
-// ReasonRetry marks a pending delivery that was tried before.
-const ReasonRetry = "retry"
+const (
+	// ReasonRetry marks a pending delivery that was tried before.
+	ReasonRetry = "retry"
+	// ReasonNoResult is the only reason of an unconfirmed delivery.
+	ReasonNoResult = "no_result"
+)
 
 // SkipReason and FailReason are separate types, so a failure cannot carry a reason for skipping.
 type (
@@ -32,6 +36,15 @@ const (
 
 	RecipientRejected  FailReason = "recipient_rejected"
 	UnresolvedVariable FailReason = "unresolved_variable"
+	Landline           FailReason = "landline"
+	InvalidFormat      FailReason = "invalid_format"
+	UnknownNumber      FailReason = "unknown_number"
+	MailboxNotFound    FailReason = "mailbox_not_found"
+	MailboxFull        FailReason = "mailbox_full"
+	Unreachable        FailReason = "unreachable"
+	ContentRejected    FailReason = "content_rejected"
+	UnrecognizedError  FailReason = "unrecognized_error"
+	Expired            FailReason = "expired"
 )
 
 // The provider is asked about a message without a result after these times.
@@ -77,6 +90,20 @@ func (d Delivery) accepted(channel Channel, now time.Time) Delivery {
 	}
 	d.Attempts++
 	d.ProviderSentAt, d.NextCheckAt = &now, new(now.Add(wait))
+	return d
+}
+
+// isFinal tells whether no result can change the delivery any more.
+func (d Delivery) isFinal() bool {
+	return d.Status == Delivered || d.Status == Failed || d.Status == Skipped
+}
+
+// confirmed counts the attempt when a result arrives before our own note of the acceptance.
+func (d Delivery) confirmed(now time.Time) Delivery {
+	if d.Status == Sending || d.Status == Unknown {
+		d.Attempts++
+		d.ProviderSentAt = &now
+	}
 	return d
 }
 

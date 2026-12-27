@@ -418,7 +418,7 @@ func TestSend_NewCampaignDoesNotWaitForALaterRetry(t *testing.T) {
 func TestSend_PausedSMSDoesNotStopEmail(t *testing.T) {
 	t.Parallel()
 	s := sendStack(t, noTimer)
-	until := testkit.Query[time.Time](t, s.db, "UPDATE channel_state SET pause_reason = 'unavailable', paused_until = now() + interval '5 seconds' WHERE channel = 'sms' RETURNING paused_until")
+	until := testkit.Query[time.Time](t, s.db, "UPDATE channel_state SET pause_reason = 'unavailable', paused_until = now() + interval '10 seconds' WHERE channel = 'sms' RETURNING paused_until")
 	id := s.sending(people{domain.SMS: 200, domain.Email: 200})
 	s.work()
 	s.waitForStatus(id, domain.ProviderSent)

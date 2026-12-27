@@ -7,6 +7,7 @@ import (
 
 	"smart-campaign-composer/internal/application/campaign"
 	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/application/delivery"
 	"smart-campaign-composer/internal/domain"
 	"smart-campaign-composer/internal/infrastructure/bootstrap"
 	"smart-campaign-composer/internal/infrastructure/config"
@@ -46,7 +47,8 @@ func run() error {
 		Campaigns: campaign.New(shared.DB, policy),
 		Live:      campaign.NewLive(shared.DB, shared.Log, campaign.DefaultLiveTimings),
 		Feed:      composer.NewFeed(valkey.NewDrafts(shared.Valkey), shared.Log),
-		Policy:    policy, ButtonURL: cfg.ButtonURL,
+		Inbox:     delivery.NewInbox(shared.DB, shared.Log), WebhookSecret: cfg.WebhookSecret.Reveal(),
+		Policy: policy, ButtonURL: cfg.ButtonURL,
 		OwnerLimit: cfg.OwnerRateLimit, IPLimit: cfg.IPRateLimit,
 	})
 	shared.Log.Info("api is ready")

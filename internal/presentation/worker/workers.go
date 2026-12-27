@@ -20,6 +20,8 @@ type Options struct {
 	Generator *composer.Generator
 	Preparer  *delivery.Preparer
 	Sender    *delivery.Sender
+	Results   *delivery.Results
+	Canceller *delivery.Canceller
 	Toggler   *delivery.Toggler
 }
 
@@ -33,7 +35,16 @@ func New(o Options) *river.Workers {
 		return errors.Join(o.Generator.ReleaseOrphans(ctx), o.Preparer.FailAbandoned(ctx))
 	}))
 	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.WakeArgs]) error {
-		return o.Sender.WakeChannels(ctx)
+		return errors.Join(o.Sender.WakeChannels(ctx), o.Results.Wake(ctx))
+	}))
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.ProcessWebhooksArgs]) error {
+		return o.Results.Process(ctx)
+	}))
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.CheckArgs]) error {
+		return o.Results.Check(ctx)
+	}))
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, job *river.Job[jobs.CancelArgs]) error {
+		return o.Canceller.Run(ctx, job.Args.CampaignID, job.Args.Channel)
 	}))
 	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.ToggleArgs]) error {
 		return o.Toggler.Toggle(ctx)
@@ -93,6 +104,7 @@ func Periodic(without ...string) []*river.PeriodicJob {
 	}
 	add(time.Hour, jobs.CleanupArgs{})
 	add(time.Minute, jobs.WatchArgs{})
+	add(time.Minute, jobs.CheckArgs{})
 	add(wakeEvery, jobs.WakeArgs{})
 	add(toggleEvery, jobs.ToggleArgs{})
 	return list

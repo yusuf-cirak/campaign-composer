@@ -296,7 +296,7 @@ Gönderim işinin zaman aşımı 30 saniye, kurtarma süresi 60 saniyedir; çök
 4. 5 saniyede bir çalışan periyodik iş, işlenmemiş olay varken işi olmayan durumu düzeltir.
 5. İşlenmiş olaylar 7 gün sonra silinir.
 
-**Eşleme:** Olay `delivery_id` etiketiyle bulunur. `delivered` her denemeden kabul edilir ve kesinleşmemiş satırı, `unconfirmed` dahil, `delivered` yapar; tekrar bekleyen kişi de yeniden gönderilmez. Diğer sonuçlar yalnızca `batch_id` satırdakiyle aynıysa uygulanır. Bilinmeyen `delivery_id` loglanır ve işlenmiş sayılır.
+**Eşleme:** Olay `delivery_id` etiketiyle bulunur. `delivered` her denemeden kabul edilir ve kesinleşmemiş satırı, `unconfirmed` dahil, `delivered` yapar; tekrar bekleyen kişi de yeniden gönderilmez. Diğer sonuçlar satırı yalnızca `batch_id` satırdakiyle aynıysa değiştirir. STOP ve spam şikâyeti ise hangi denemeden gelirse gelsin izni kapatır, çünkü kişinin isteği denemeye bağlı değildir. Bilinmeyen `delivery_id` loglanır ve işlenmiş sayılır.
 
 | Olay | Sonuç |
 |---|---|
@@ -316,7 +316,7 @@ Kanal `sending` değilse ya da gönderim `unconfirmed` olmuşsa yeni tekrar aç�
 - Dakikada bir çalışır. SMS'te 5, email'de 15 dakikadır `provider_sent` olan satırları `batch_id` etiketiyle toplu sorar. Aralık her soruda ikiye katlanır, en fazla 1 saattir.
 - Gelen sonuç webhook ile aynı kurallardan geçer.
 - SMS'te 1 saat, email'de 72 saat sonra hâlâ sonuç yoksa satır `unconfirmed` olur.
-- Sorgu hata alırsa sonuç yok sayılmaz, sonraki turda yeniden sorulur.
+- Sorgu hata alırsa sonuç yok sayılmaz, sonraki turda yeniden sorulur. Son süre dolduysa sorgu hata alsa da satır `unconfirmed` olur; yoksa kapalı kalan provider kampanyayı hiç bitirmezdi.
 - Aynı iş, başlatmadan 24 saat sonra hâlâ `pending` olan satırları `failed` (`expired`) yapar.
 
 ### Hata sınıfları

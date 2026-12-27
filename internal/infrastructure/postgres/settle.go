@@ -29,6 +29,25 @@ func lockChannel(
 	return domain.RestoreCampaignChannel(s)
 }
 
+// lockChannels locks the channels of these deliveries, or of a batch, in the order of their key.
+func lockChannels(
+	ctx context.Context, tx pgx.Tx, ids []domain.DeliveryID, batch domain.BatchID,
+) ([]domain.CampaignChannel, error) {
+	rows, err := tx.Query(ctx, `SELECT campaign_id, channel, status, target_count, cancel_reason, finished_at FROM campaign_channels
+		WHERE (campaign_id, channel) IN (SELECT campaign_id, channel FROM deliveries WHERE id = ANY($1) OR batch_id = $2)
+		ORDER BY campaign_id, channel FOR NO KEY UPDATE`, ids, batch)
+	if err != nil {
+		return nil, fmt.Errorf("locking channels: %w", err)
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.CampaignChannel, error) {
+		s, err := pgx.RowToStructByPos[domain.CampaignChannelState](row)
+		if err != nil {
+			return domain.CampaignChannel{}, err
+		}
+		return domain.RestoreCampaignChannel(s)
+	})
+}
+
 func lockDeliveries(ctx context.Context, tx pgx.Tx, condition string, args ...any) ([]domain.Delivery, error) {
 	rows, err := tx.Query(ctx, `SELECT id, customer_id, status, reason, attempts, ambiguous_attempts, next_attempt_at,
 		batch_id, provider_sent_at, next_check_at FROM deliveries WHERE `+condition+` ORDER BY id FOR NO KEY UPDATE`, args...)
@@ -129,15 +148,9 @@ func moveCounters(
 // closeIfDone comes last in every transaction that holds the channel's lock. Without the lock the last
 // two results would each see the other one as still open.
 func closeIfDone(ctx context.Context, tx pgx.Tx, ch domain.CampaignChannel) error {
-	s := ch.State()
-	rows, err := tx.Query(ctx, "SELECT status, reason, count FROM campaign_stats WHERE campaign_id = $1 AND channel = $2",
-		s.CampaignID, s.Channel)
+	counts, err := readCounters(ctx, tx, ch.State())
 	if err != nil {
-		return fmt.Errorf("reading counters: %w", err)
-	}
-	counts, err := pgx.CollectRows(rows, pgx.RowToStructByPos[domain.StatusCount])
-	if err != nil {
-		return fmt.Errorf("reading counters: %w", err)
+		return err
 	}
 	now := time.Now()
 	if !ch.Close(counts, now) {
@@ -146,6 +159,7 @@ func closeIfDone(ctx context.Context, tx pgx.Tx, ch domain.CampaignChannel) erro
 	if err := writeChannel(ctx, tx, ch); err != nil {
 		return err
 	}
+	s := ch.State()
 	c, err := scanCampaign(tx.QueryRow(ctx,
 		"SELECT "+campaignColumns+" FROM campaigns WHERE id = $1 FOR NO KEY UPDATE", s.CampaignID))
 	if err != nil {
@@ -164,6 +178,19 @@ func closeIfDone(ctx context.Context, tx pgx.Tx, ch domain.CampaignChannel) erro
 		return cmp.Or(err, errNoChange)
 	}
 	return nil
+}
+
+func readCounters(ctx context.Context, tx pgx.Tx, s domain.CampaignChannelState) ([]domain.StatusCount, error) {
+	rows, err := tx.Query(ctx, "SELECT status, reason, count FROM campaign_stats WHERE campaign_id = $1 AND channel = $2",
+		s.CampaignID, s.Channel)
+	if err != nil {
+		return nil, fmt.Errorf("reading counters: %w", err)
+	}
+	counts, err := pgx.CollectRows(rows, pgx.RowToStructByPos[domain.StatusCount])
+	if err != nil {
+		return nil, fmt.Errorf("reading counters: %w", err)
+	}
+	return counts, nil
 }
 
 func writeChannel(ctx context.Context, tx pgx.Tx, ch domain.CampaignChannel) error {

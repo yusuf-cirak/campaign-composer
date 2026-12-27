@@ -19,6 +19,7 @@ import (
 
 	"smart-campaign-composer/internal/application/campaign"
 	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/application/delivery"
 	"smart-campaign-composer/internal/domain"
 	"smart-campaign-composer/internal/obs"
 )
@@ -37,8 +38,11 @@ type Options struct {
 	Campaigns  *campaign.Service
 	Live       *campaign.Live
 	Feed       *composer.Feed
+	Inbox      *delivery.Inbox
 	Policy     domain.ContentPolicy
 	ButtonURL  string
+	// WebhookSecret is the key of the provider's signatures.
+	WebhookSecret string
 	// Requests per minute that may start an AI call.
 	OwnerLimit, IPLimit int
 }
@@ -70,6 +74,7 @@ func New(o Options) *fiber.App {
 	api.Get("/meta", s.meta)
 	s.routeCampaigns(api)
 	s.routeEdits(api)
+	app.Post("/webhooks/:channel", s.webhook)
 	return app
 }
 

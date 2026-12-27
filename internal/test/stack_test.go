@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v3"
+	"go.opentelemetry.io/otel"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 
@@ -45,9 +47,13 @@ const (
 	sendEnv   = "SCC_TEST_PROVIDER"
 )
 
+// metrics holds what all tests of this process counted.
+var metrics = sdkmetric.NewManualReader()
+
 func TestMain(m *testing.M) {
 	switch os.Getenv(roleEnv) {
 	case "":
+		otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(metrics)))
 		os.Exit(m.Run())
 	case "worker":
 		must(runWorker(context.Background(), workerSetup{
@@ -97,10 +103,14 @@ func newAPI(ctx context.Context, url, cache string, o stackOptions) (*fiber.App,
 		Campaigns: campaign.New(store, testPolicy),
 		Live:      campaign.NewLive(store, log, campaign.LiveTimings{Every: 100 * time.Millisecond, GiveUp: 2 * time.Second}),
 		Feed:      composer.NewFeed(valkey.NewDrafts(client), log),
+		Inbox:     delivery.NewInbox(store, log), WebhookSecret: testWebhookSecret,
 		Policy:    testPolicy,
 		ButtonURL: testButtonURL,
 	}), stop, nil
 }
+
+// testRetryWaits are as long as the real ones: a test that needs a retry moves its time.
+var testRetryWaits = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute}
 
 type workerSetup struct {
 	db, provider string
@@ -127,12 +137,15 @@ func runWorker(ctx context.Context, w workerSetup) error {
 	}
 	defer client.Close()
 	store := postgres.New(pool, jobs)
+	messages := provider.NewClient(w.provider, testProviderKey)
 	runner, err := river.NewClient(pool, log, river.ClientOptions{
 		Workers: worker.New(worker.Options{
 			Cleanup:   delivery.NewCleanup(store),
 			Generator: composer.NewGenerator(store, valkey.NewDrafts(client), w.ai, testBudget, log),
 			Preparer:  delivery.NewPreparer(store, log),
-			Sender:    delivery.NewSender(store, provider.NewClient(w.provider, testProviderKey), testButtonURL, log),
+			Sender:    delivery.NewSender(store, messages, testButtonURL, log),
+			Results:   delivery.NewResults(store, messages, testRetryWaits, log),
+			Canceller: delivery.NewCanceller(store, log),
 			Toggler:   delivery.NewToggler(store),
 		}),
 		Periodic:     worker.Periodic(w.without...),
@@ -223,8 +236,9 @@ const (
 	testWait   = 60 * time.Second
 	testBudget = 5.0 // dollars a day
 
-	testProviderKey = "test-key"
-	testButtonURL   = "https://magaza.example/sepet"
+	testProviderKey   = "test-key"
+	testWebhookSecret = "test-secret"
+	testButtonURL     = "https://magaza.example/sepet"
 )
 
 // memoryLog keeps the log lines so a test can read them.
@@ -257,7 +271,8 @@ func newStack(t testing.TB, o stackOptions) *stack {
 	}
 	go func() { _ = app.Listener(listener, fiber.ListenConfig{DisableStartupMessage: true}) }()
 	t.Cleanup(func() { _ = app.ShutdownWithTimeout(time.Second) })
-	s := &stack{TB: t, db: db, addr: listener.Addr().String(), options: o, log: o.log, logged: logged, provider: startProvider(t)}
+	s := &stack{TB: t, db: db, addr: listener.Addr().String(), options: o, log: o.log, logged: logged,
+		provider: startProvider(t, "http://"+listener.Addr().String()+"/webhooks")}
 	t.Cleanup(s.checkSending)
 	if !o.noWorker {
 		s.work()

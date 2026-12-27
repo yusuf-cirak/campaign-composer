@@ -197,6 +197,10 @@ func noteHealth(ctx context.Context, tx pgx.Tx, channel domain.Channel, result d
 	if result.Interruption == nil {
 		return nil
 	}
+	return pauseChannel(ctx, tx, channel, *result.Interruption)
+}
+
+func pauseChannel(ctx context.Context, tx pgx.Tx, channel domain.Channel, why domain.Interruption) error {
 	var failures int
 	if err := tx.QueryRow(ctx, `UPDATE channel_state SET consecutive_failures = consecutive_failures + 1
 		WHERE channel = $1 RETURNING consecutive_failures`, channel).Scan(&failures); err != nil {
@@ -204,7 +208,7 @@ func noteHealth(ctx context.Context, tx pgx.Tx, channel domain.Channel, result d
 	}
 	_, err := tx.Exec(ctx, `UPDATE channel_state SET pause_reason = $2, paused_until = clock_timestamp() + $3::interval
 		WHERE channel = $1 AND (paused_until IS NULL OR paused_until < clock_timestamp() + $3::interval)`,
-		channel, result.Interruption.Reason, result.Interruption.Wait(failures))
+		channel, why.Reason, why.Wait(failures))
 	if err != nil {
 		return fmt.Errorf("pausing channel: %w", err)
 	}
@@ -255,16 +259,20 @@ func nextWork(ctx context.Context, tx pgx.Tx, channel domain.Channel) (at *time.
 // WakeChannel implements delivery.SendStore.
 func (db *DB) WakeChannel(ctx context.Context, channel domain.Channel) (isWoken bool, err error) {
 	err = db.inTx(ctx, func(tx pgx.Tx) error {
-		at, isDue, err := nextWork(ctx, tx, channel)
-		if err != nil || at == nil {
-			return err
-		}
-		args := river.SendArgs{Channel: channel}
-		if !isDue {
-			return db.jobs.InsertAt(ctx, tx, args, *at)
-		}
-		isWoken, err = db.jobs.Wake(ctx, tx, args)
+		isWoken, err = db.wakeChannel(ctx, tx, channel)
 		return err
 	})
 	return isWoken, err
+}
+
+func (db *DB) wakeChannel(ctx context.Context, tx pgx.Tx, channel domain.Channel) (isWoken bool, err error) {
+	at, isDue, err := nextWork(ctx, tx, channel)
+	if err != nil || at == nil {
+		return false, err
+	}
+	args := river.SendArgs{Channel: channel}
+	if !isDue {
+		return false, db.jobs.InsertAt(ctx, tx, args, *at)
+	}
+	return db.jobs.Wake(ctx, tx, args)
 }
