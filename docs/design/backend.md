@@ -158,21 +158,21 @@ func (s *Service) SendTurn(ctx context.Context, channel domain.Channel) (err err
 
 ## Transaction
 
-pgx ile elle yazılır, ORM yoktur. Use case transaction görmez: değişikliğin tamamını hazırlar ve tek metotla kaydeder. `BEGIN` ve `COMMIT` o metodun içindedir.
+pgx ile elle yazılır, ORM yoktur. Tek adımda kaydedilen değişiklik tek metotla kaydedilir. Birçok nesneyi değiştiren `delivery` akışı adımlarını kendisi sıralar (D38):
 
 ```go
-// SaveTurn locks the channel, loads the batch, runs decide, writes, commits.
-err := s.store.SaveTurn(ctx, batchID, func(ch domain.CampaignChannel, rows []domain.Delivery) domain.TurnResult {
-	return domain.CloseTurn(ch, rows, response) // pure: decides, does no I/O
+err := s.store.Transact(ctx, func(tx Tx) (err error) {
+	saved, err = closeTurn(ctx, tx, job, turn, batch, outcome, now)
+	return err
 })
 ```
 
-- **Gönderim sırasında** kayıt metodu bir karar fonksiyonu alır: önce kilitler, sonra okur, fonksiyonu çağırır ve yazar. Tur sonucu, webhook ve kontrol işi aynı kalıbı kullanır. Fonksiyon I/O yapmaz.
-- **Hazırlıkta** kilit alınmaz: use case okur, `domain` karar verir, kayıt `version` koşuluyla yazılır.
-- Kilit sırası ve kapanış kontrolü `postgres` paketinde tek yerdedir; kural [spec §6](../spec.md)'dadır.
-- Durum, sayaç, biten iş ve sonraki iş aynı değerin içindedir; biri unutulup transaction dışında kalamaz.
-- Her yazma, okunan eski durumu koşul olarak taşır (D40).
-- River işi aynı transaction'a `infrastructure/river` üzerinden eklenir. Sıra `JobCompleteTx`, bekleyene bakış, `InsertTx`'tir. Bu sıra `postgres` içinde tek yerdedir.
+- `closeTurn` düz bir fonksiyondur: kilitler, `domain`'e karar verdirir, yazar. Store'u ve provider'ı göremez; bir test bunu denetler.
+- `Tx` metotları kilit sırasıyla dizilidir (D55, [spec §6](../spec.md)). Sırayı bozan adım, kanalı kaydedilmeyen kişi, sayacı eksik kanal ve kampanyasına bakılmayan kapanış transaction'ı geri aldırır.
+- Log ve metriği commit'ten sonra use case yazar.
+- **Hazırlıkta** (AI ve elle düzenleme) kilit alınmaz: use case okur, `domain` karar verir, kayıt `version` koşuluyla yazılır.
+- Her yazma, okunan eski durumu koşul olarak taşır (D40) veya satır kilidi altındadır.
+- River işi aynı transaction'a `infrastructure/river` üzerinden eklenir. Sıra `JobCompleteTx`, bekleyene bakış, `InsertTx`'tir. Bu sıra `ContinueChain` içindedir ve tek yerdedir.
 - Aynı kayıttaki kendi sorgularımız pgx `SendBatch` ile birlikte gönderilebilir. River çağrıları, `BEGIN` ve `COMMIT` ayrı round trip'tir.
 - `JobCompleteTx`, client'ı River'ın worker context'inden alır. Onu çağıran metotların testi gerçek bir River worker'ı içinde çalışır.
 

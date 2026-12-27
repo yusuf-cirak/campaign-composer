@@ -55,27 +55,3 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	}
 	return pool, nil
 }
-
-// transaction remembers what to report, so that nothing undone is ever logged or counted.
-type transaction struct {
-	pgx.Tx
-	reports []func()
-}
-
-func (tx *transaction) afterCommit(report func()) { tx.reports = append(tx.reports, report) }
-
-// inTx commits only when run succeeds.
-func (db *DB) inTx(ctx context.Context, run func(*transaction) error) error {
-	var tx transaction
-	err := pgx.BeginFunc(ctx, db.pool, func(raw pgx.Tx) error {
-		tx.Tx = raw
-		return run(&tx)
-	})
-	if err != nil {
-		return err
-	}
-	for _, report := range tx.reports {
-		report()
-	}
-	return nil
-}

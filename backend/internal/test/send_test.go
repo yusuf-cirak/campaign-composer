@@ -493,14 +493,12 @@ func TestSend_LastTwoBatchesCloseTheCampaign(t *testing.T) {
 	}
 	testkit.Exec(t, s.db, "UPDATE campaign_stats SET status = 'sending'")
 	release := s.hold("SELECT 1 FROM campaign_channels FOR UPDATE")
-	store := s.store()
+	sender := delivery.NewSender(s.store(), nil, nil, nil, "", s.log)
 	turn := delivery.Turn{Campaign: domain.CampaignState{ID: campaignID(t, id)}, Channel: domain.Email}
 	var wg sync.WaitGroup
 	for _, batch := range batches {
 		wg.Go(func() {
-			if err := store.SaveTurn(t.Context(), delivery.Job{}, turn, batch, func(ch domain.CampaignChannel, rows []domain.Delivery) domain.TurnResult {
-				return domain.CloseTurn(ch, rows, domain.Outcome{Kind: domain.Accepted}, time.Now())
-			}); err != nil {
+			if _, err := sender.SaveTurn(t.Context(), delivery.Job{}, turn, batch, domain.Outcome{Kind: domain.Accepted}); err != nil {
 				t.Error(err)
 			}
 		})

@@ -66,13 +66,40 @@ func (s *Sender) settleInterrupted(ctx context.Context, batch domain.BatchID) er
 	if isFound {
 		outcome = domain.Outcome{Kind: domain.Accepted, OperationID: operationID}
 	}
-	now := time.Now()
-	if err := s.store.SettleInterrupted(ctx, batch, func(ch domain.CampaignChannel, rows []domain.Delivery) []domain.Delivery {
-		return domain.CloseTurn(ch, rows, outcome, now).Rows
+	var changes []settled
+	if err := s.store.Transact(ctx, func(tx Tx) (err error) {
+		changes, err = closeInterrupted(ctx, tx, batch, outcome, time.Now())
+		return err
 	}); err != nil {
 		return err
+	}
+	for _, c := range changes {
+		c.report(ctx, s.log)
 	}
 	s.log.Warn("batch of an interrupted run", obs.Ctx(ctx), zap.Stringer("batch_id", batch), zap.Bool("has_receipt", isFound))
 	obs.Count(ctx, obs.InterruptedBatches, 1, "receipt", map[bool]string{true: "found", false: "missing"}[isFound])
 	return nil
+}
+
+// closeInterrupted ends the sending state of a batch. A batch belongs to one campaign, which may be gone.
+func closeInterrupted(
+	ctx context.Context, tx Tx, batch domain.BatchID, o domain.Outcome, now time.Time,
+) ([]settled, error) {
+	channels, err := tx.LockChannels(ctx, batch)
+	if err != nil {
+		return nil, err
+	}
+	var changes []settled
+	for _, ch := range channels {
+		people, err := tx.LockBatch(ctx, batch, domain.Sending)
+		if err != nil {
+			return nil, err
+		}
+		s, err := settle(ctx, tx, ch, people, domain.CloseTurn(ch, people, o, now).Rows, now)
+		if err != nil {
+			return nil, err
+		}
+		changes = append(changes, s)
+	}
+	return changes, nil
 }

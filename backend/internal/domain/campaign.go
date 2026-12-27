@@ -265,9 +265,16 @@ func (c Campaign) issues(channel Channel, policy ContentPolicy) []Issue {
 // StartSending follows the preparation. A campaign that reaches nobody any more is complete at once.
 func (c *Campaign) StartSending(unique int64, channels []CampaignChannel, now time.Time) {
 	c.state.Status, c.state.UniqueRecipients, c.state.ExpandedAt = CampaignSending, &unique, &now
-	if !slices.ContainsFunc(channels, CampaignChannel.IsOpen) {
-		c.Complete(now)
+	c.CompleteIfDone(channels, now)
+}
+
+// CompleteIfDone ends a campaign once all its channels are closed and reports whether it did.
+func (c *Campaign) CompleteIfDone(channels []CampaignChannel, now time.Time) bool {
+	if slices.ContainsFunc(channels, CampaignChannel.IsOpen) {
+		return false
 	}
+	c.Complete(now)
+	return true
 }
 
 // Complete ends a campaign whose channels are all closed.

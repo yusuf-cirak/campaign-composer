@@ -320,10 +320,19 @@ func TestTelemetry_StoryOfACampaign(t *testing.T) {
 	if len(calls) != 3 {
 		t.Fatalf("%d ai calls, want 3: %+v", len(calls), calls)
 	}
-	if first := calls[0]; !first.isFailed || first.attrs["error_code"] != string(domain.AIUnavailable) || first.attrs["attempt"] != "1" {
+	// Every worker process sends its own spans, so they arrive in any order.
+	attempt := func(n string) (found span) {
+		for _, s := range calls {
+			if s.attrs["kind"] == string(domain.RuleGeneration) && s.attrs["attempt"] == n {
+				found = s
+			}
+		}
+		return found
+	}
+	if first := attempt("1"); !first.isFailed || first.attrs["error_code"] != string(domain.AIUnavailable) {
 		t.Errorf("the refused attempt: %+v", first)
 	}
-	if second := calls[1]; second.isFailed || second.attrs["attempt"] != "2" || second.attrs["model"] != "remote" || second.attrs["finish_reason"] != "stop" {
+	if second := attempt("2"); second.isFailed || second.attrs["model"] != "remote" || second.attrs["finish_reason"] != "stop" {
 		t.Errorf("the second attempt: %+v", second)
 	}
 	created := o.find(id, "composer.create")

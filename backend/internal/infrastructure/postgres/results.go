@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"go.uber.org/zap"
 
 	"smart-campaign-composer/internal/application/delivery"
 	"smart-campaign-composer/internal/domain"
@@ -288,7 +289,7 @@ func (db *DB) closeAndReact(ctx context.Context, tx *transaction, all []channelR
 		if !wakes[channel] {
 			continue
 		}
-		if _, err := db.wakeChannel(ctx, tx, channel); err != nil {
+		if _, err := tx.wakeChain(ctx, channel); err != nil {
 			return err
 		}
 	}
@@ -328,6 +329,40 @@ func judgeBatches(
 		}
 	}
 	return nil, pause, nil
+}
+
+func (db *DB) pauseChannel(ctx context.Context, tx *transaction, channel domain.Channel, why domain.Interruption) error {
+	var failures int
+	if err := tx.QueryRow(ctx, `UPDATE channel_state SET consecutive_failures = consecutive_failures + 1
+		WHERE channel = $1 RETURNING consecutive_failures`, channel).Scan(&failures); err != nil {
+		return fmt.Errorf("counting failures: %w", err)
+	}
+	wait := why.Wait(failures)
+	tag, err := tx.Exec(ctx, `UPDATE channel_state SET pause_reason = $2, paused_until = clock_timestamp() + $3::interval
+		WHERE channel = $1 AND (paused_until IS NULL OR paused_until < clock_timestamp() + $3::interval)`,
+		channel, why.Reason, wait)
+	if err != nil {
+		return fmt.Errorf("pausing channel: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return nil
+	}
+	// The pause is part of the story of every campaign that waits for the channel.
+	rows, err := tx.Query(ctx, "SELECT campaign_id FROM campaign_channels WHERE channel = $1 AND status = 'sending'", channel)
+	if err != nil {
+		return fmt.Errorf("looking for paused campaigns: %w", err)
+	}
+	campaigns, err := pgx.CollectRows(rows, pgx.RowTo[domain.CampaignID])
+	if err != nil {
+		return fmt.Errorf("looking for paused campaigns: %w", err)
+	}
+	tx.afterCommit(func() {
+		for _, id := range campaigns {
+			obs.Event(obs.Tag(ctx, obs.Campaign(id), obs.Channel(channel)), db.log, "channel_paused",
+				zap.String("reason", string(why.Reason)), zap.Duration("for", wait))
+		}
+	})
+	return nil
 }
 
 // Expire implements delivery.ResultStore.

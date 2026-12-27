@@ -61,6 +61,8 @@ const (
 // Delivery is one message to one person. Methods return the next state and change nothing else.
 type Delivery struct {
 	ID                DeliveryID
+	CampaignID        CampaignID
+	Channel           Channel
 	CustomerID        CustomerID
 	Status            DeliveryStatus
 	Reason            string

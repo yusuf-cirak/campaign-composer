@@ -90,3 +90,24 @@ func (db *DB) changed(ctx context.Context, steps ...func(*transaction) (bool, er
 func (db *DB) SaveCampaign(ctx context.Context, c domain.Campaign) (bool, error) {
 	return db.changed(ctx, func(tx *transaction) (bool, error) { return saveCampaign(ctx, tx, c) })
 }
+
+// LockCampaign implements delivery.Tx.
+func (tx *transaction) LockCampaign(ctx context.Context, id domain.CampaignID) (domain.Campaign, error) {
+	if err := tx.enter(atCampaigns); err != nil {
+		return domain.Campaign{}, err
+	}
+	delete(tx.closed, id)
+	return scanCampaign(tx.QueryRow(ctx, "SELECT "+campaignColumns+" FROM campaigns WHERE id = $1 FOR NO KEY UPDATE", id))
+}
+
+// SaveCampaign implements delivery.Tx.
+func (tx *transaction) SaveCampaign(ctx context.Context, c domain.Campaign) error {
+	if err := tx.enter(atCampaigns); err != nil {
+		return err
+	}
+	isSaved, err := saveCampaign(ctx, tx, c)
+	if err == nil && !isSaved {
+		return errNoChange
+	}
+	return err
+}

@@ -27,23 +27,14 @@ type Turn struct {
 }
 
 type SendStore interface {
+	Transactor
+
 	// NextTurn returns nil when the channel is paused or nobody is due.
 	NextTurn(ctx context.Context, channel domain.Channel) (*Turn, error)
 	// TakeSlot reserves the channel's next free second for one request and returns the time until then.
 	TakeSlot(ctx context.Context, channel domain.Channel) (time.Duration, error)
-	// InterruptedBatches lists batches with people still on the way, SettleInterrupted ends that state.
+	// InterruptedBatches lists batches with people still on the way.
 	InterruptedBatches(ctx context.Context, channel domain.Channel) ([]domain.BatchID, error)
-	SettleInterrupted(ctx context.Context, batch domain.BatchID,
-		decide func(domain.CampaignChannel, []domain.Delivery) []domain.Delivery) error
-	// ClaimBatch reads the people as they are now, lets check decide and saves the decision. On a
-	// channel that no longer sends it does nothing.
-	ClaimBatch(ctx context.Context, turn Turn, check func([]domain.Recipient) []domain.Delivery) error
-	// SaveTurn applies decide to the people still on the way with this batch. In the same transaction
-	// it completes the job and adds the next one.
-	SaveTurn(ctx context.Context, job Job, turn Turn, batch domain.BatchID,
-		decide func(domain.CampaignChannel, []domain.Delivery) domain.TurnResult) error
-	// EndTurn completes a job that sent nothing and adds the next one if anybody waits.
-	EndTurn(ctx context.Context, job Job, channel domain.Channel) error
 	// WakeChannel starts the chain if somebody waits and no job is on its way. It reports whether it did.
 	WakeChannel(ctx context.Context, channel domain.Channel) (bool, error)
 }
@@ -83,7 +74,7 @@ func (s *Sender) SendTurn(ctx context.Context, job Job, channel domain.Channel) 
 		return err
 	}
 	if turn == nil {
-		return s.store.EndTurn(ctx, job, channel)
+		return s.endTurn(ctx, job, channel)
 	}
 	batch := domain.NewBatchID()
 	ctx, span := obs.StartRoot(ctx, "delivery.batch", batch,
@@ -94,20 +85,20 @@ func (s *Sender) SendTurn(ctx context.Context, job Job, channel domain.Channel) 
 	if err != nil {
 		return err
 	}
-	message, checked, err := s.claim(ctx, *turn, batch)
+	message, checked, err := s.claimBatch(ctx, *turn, batch)
 	if err != nil {
 		return err
 	}
 	if len(message.To) == 0 {
 		s.log.Info("batch had nobody left", obs.Ctx(ctx), zap.Int("skipped", checked))
 		span.SetAttributes(attribute.String("outcome", "nobody_left"), attribute.Int("selected", checked), attribute.Int("skipped", checked))
-		return s.store.EndTurn(ctx, job, channel)
+		return s.endTurn(ctx, job, channel)
 	}
 	outcome, took := domain.Outcome{Kind: domain.NotSent}, time.Duration(0)
 	if time.Now().Before(latest) {
 		outcome, took = s.send(ctx, message)
 	}
-	rows, err := s.save(ctx, job, *turn, batch, outcome)
+	rows, err := s.SaveTurn(ctx, job, *turn, batch, outcome)
 	s.report(ctx, turn.Channel, outcome, took, checked, rows)
 	return err
 }
@@ -171,63 +162,6 @@ func (s *Sender) waitForSlot(ctx context.Context, channel domain.Channel) (lates
 		return time.Time{}, ctx.Err()
 	case <-time.After(wait):
 		return asked.Add(wait + slotTolerance), nil
-	}
-}
-
-// claim makes the last check and reserves the people who pass it.
-func (s *Sender) claim(ctx context.Context, turn Turn, batch domain.BatchID) (m Message, checked int, err error) {
-	m, isReady, err := newMessage(turn.Campaign, turn.Channel, s.buttonURL)
-	if err != nil {
-		return m, 0, err
-	}
-	m.Batch = batch
-	var rows []domain.Delivery
-	err = s.store.ClaimBatch(ctx, turn, func(people []domain.Recipient) []domain.Delivery {
-		rows = domain.CheckRecipients(people, batch, turn.Campaign.IncludeBlocked, isReady)
-		checked = len(rows)
-		for i, row := range rows {
-			if row.Status == domain.Sending {
-				m.add(people[i])
-			}
-		}
-		return rows
-	})
-	if err != nil {
-		return m, 0, err
-	}
-	for _, d := range rows {
-		if d.Status == domain.Skipped {
-			obs.Count(ctx, obs.Turns, 1, "channel", string(turn.Channel), "status", string(d.Status), "reason", d.Reason)
-		}
-	}
-	return m, checked, nil
-}
-
-// save tries hard: after an answer the database is the only thing between a person and "maybe sent".
-func (s *Sender) save(ctx context.Context, job Job, turn Turn, batch domain.BatchID, o domain.Outcome) (rows []domain.Delivery, err error) {
-	const tries, firstWait, longest = 5, 200 * time.Millisecond, 15 * time.Second
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), longest)
-	defer cancel()
-	now := time.Now()
-	for try, wait := 1, firstWait; ; try, wait = try+1, wait*2 {
-		err := s.store.SaveTurn(ctx, job, turn, batch,
-			func(ch domain.CampaignChannel, before []domain.Delivery) domain.TurnResult {
-				result := domain.CloseTurn(ch, before, o, now)
-				rows = result.Rows
-				return result
-			})
-		if err == nil {
-			return rows, nil
-		}
-		if try == tries {
-			return nil, err
-		}
-		s.log.Warn("saving a batch failed", obs.Ctx(ctx), zap.Int("try", try), zap.Error(err))
-		select {
-		case <-ctx.Done():
-			return nil, err
-		case <-time.After(wait):
-		}
 	}
 }
 
