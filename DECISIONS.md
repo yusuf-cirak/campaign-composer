@@ -605,6 +605,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 - **Çökme:** Öldürme anını satır kilidi veya provider senaryosu belirler, koda test noktası konmaz. Süreç gerçekten öldürülür.
 - **Paralellik:** Aynı anda en fazla 12 test koşar. Gönderim gerçek saniyelik sıralar kullanır; daha fazlası bilgisayarı yavaşlatıp sıra kaçırtır. Kesin sıra bekleyen testler kaçan sıraları hesaba katar.
 - **Süreler** testte kısaltılır. Gerçek ayarla tek bir çökme testi `make test-e2e` içinde koşar.
+- **Saat atlaması:** Sanal makinenin saati saniyelerce atlayabilir (Docker Desktop'ta 3 saniyeye kadar ölçüldü). `make test-e2e`, gönderim sürerken veritabanındaki sıra zamanlarını kaydırarak bunu üretir ve kimsenin mesajsız kalmadığını veya iki mesaj almadığını sınar. Makinenin saatine dokunulmaz.
 - **Uçtan uca** test ayrı komuttur: `make test-e2e`. `docker compose` ortamıyla HTTP ve SSE üzerinden konuşan Go testidir, tarayıcı kullanmaz. `make test` onu çalıştırmaz.
 - **Ortak kontrol:** Gönderim yapan her testin sonunda sayaçlar, açık kanalın işi, kişi başına mesaj sayısı ve izinler denetlenir.
 - **Kanıt:** Beş kritik koruma bir kez bilerek bozulur ve testin düştüğü görülür. Kabul kriteri, onu kanıtlayan testin adıyla işaretlenir.

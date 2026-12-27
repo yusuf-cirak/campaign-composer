@@ -388,14 +388,24 @@ func (s *stack) waitForBlockedSessions(n int) {
 	})
 }
 
+var nextPort atomic.Int32
+
+// freeAddr is an address for another process. The system gives ports of this range to nobody who asks for
+// any port, so no parallel test can take it before the process listens.
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	const first, last = 20000, 30000
+	for {
+		port := first + nextPort.Add(1)
+		if port > last {
+			t.Fatal("no free port")
+		}
+		addr := fmt.Sprintf("127.0.0.1:%d", port)
+		if listener, err := net.Listen("tcp", addr); err == nil {
+			_ = listener.Close()
+			return addr
+		}
 	}
-	defer func() { _ = listener.Close() }()
-	return listener.Addr().String()
 }
 
 func TestCrash_KilledAPIDoesNotStopTheGeneration(t *testing.T) {

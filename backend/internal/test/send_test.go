@@ -199,6 +199,11 @@ func TestSend_UnresolvedVariableNeverLeaves(t *testing.T) {
 // missedTurns counts the turns a worker gave up because it was late. A busy computer adds some.
 func (s *stack) missedTurns() int { return strings.Count(s.logged.String(), `"outcome":"not_sent"`) }
 
+// refusedTurns is not zero when the clock of the computer jumped: two turns then come too close together.
+func (s *stack) refusedTurns() int {
+	return strings.Count(s.logged.String(), `"outcome":"rate_limited"`)
+}
+
 func TestSend_LateWorkerGivesItsTurnUp(t *testing.T) {
 	t.Parallel()
 	s := sendStack(t)
@@ -471,9 +476,9 @@ func TestSend_BigCampaignsTakeTurns(t *testing.T) {
 		}
 		last = owners[p.to[0]]
 	}
-	// A missed turn repeats the other campaign at once, and the late one at the end, when it is alone.
-	if missed := s.missedTurns(); repeated > 2*missed {
-		t.Errorf("%d requests served the same campaign again, with %d missed turns", repeated, missed)
+	// A lost turn repeats the other campaign at once, and the late one at the end, when it is alone.
+	if missed := s.missedTurns() + s.refusedTurns(); repeated > 2*missed {
+		t.Errorf("%d requests served the same campaign again, with %d lost turns", repeated, missed)
 	}
 }
 

@@ -1,7 +1,6 @@
 package test
 
 import (
-	"net"
 	"net/http"
 	"os/exec"
 	"path/filepath"
@@ -37,12 +36,7 @@ func TestProcess_SIGTERMStopsCleanly(t *testing.T) {
 			if out, err := exec.Command("go", "build", "-o", binary, "../../cmd/"+name).CombinedOutput(); err != nil {
 				t.Fatalf("building: %v\n%s", err, out)
 			}
-			listener, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			addr := listener.Addr().String()
-			_ = listener.Close()
+			addr := freeAddr(t)
 			var output strings.Builder
 			process := exec.Command(binary)
 			process.Env = append([]string{"SCC_INTERNAL_ADDR=" + addr}, env...)

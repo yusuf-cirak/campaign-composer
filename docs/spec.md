@@ -621,7 +621,7 @@ Satırdan ilgili ize gidilir. Tempo araması varsayılan olarak 20 iz döner; sa
 | Use case | AI tekrarı, hata yolları, AI çağrı sayısı | AI ve saat taklidi; veritabanı gerekiyorsa gerçeği |
 | Entegrasyon | SQL, kilit, tekillik, River zinciri, SSE, webhook | Gerçek Postgres ve Valkey, mock provider |
 | Süreç | Öldürme, SIGTERM, 5 worker ile limit | Ayrı süreç olarak gerçek worker |
-| Uçtan uca (`make test-e2e`) | Oluşturma, başlatma, iptal, gerçek ayarla çökme | `docker compose`, HTTP ve SSE konuşan Go testi |
+| Uçtan uca (`make test-e2e`) | Oluşturma, başlatma, iptal, gerçek ayarla çökme, saat atlaması | `docker compose`, HTTP ve SSE konuşan Go testi |
 
 - **Veritabanı:** Paket başına bir Postgres container'ı; migration'lı ve seed'li iki şablon. Her test birinin kopyasını alır. Valkey'i kapatan test kendi container'ını açar.
 - **Yarış:** Test satırı kilitler, işleri başlatır, `pg_blocking_pids` ile hepsinin beklediğini görür ve kilidi bırakır. `time.Sleep` ile bekleme yoktur; koşul yoklanır.

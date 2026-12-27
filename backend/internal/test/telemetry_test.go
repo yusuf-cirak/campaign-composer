@@ -301,13 +301,20 @@ func TestTelemetry_StoryOfACampaign(t *testing.T) {
 	v.reaches(id, "completed")
 
 	want := []string{"created", "rule_ready", "content_ready", "launched", "recipients_prepared", "channel_completed", "completed"}
-	testkit.Eventually(t, testWait, "the whole story", func() bool { return len(o.story(id)) >= len(want) })
-	if got := o.story(id); !slices.Equal(got, want) {
+	isPause := func(event string) bool { return event == "channel_paused" } // a jump of the clock causes one
+	testkit.Eventually(t, testWait, "the whole story", func() bool { return slices.Contains(o.story(id), "completed") })
+	if got := slices.DeleteFunc(o.story(id), isPause); !slices.Equal(got, want) {
 		t.Errorf("events %v, want %v", got, want)
 	}
 
+	// The people of a turn that sent nothing get another batch.
+	sent := func() []span {
+		return slices.DeleteFunc(o.find(id, "delivery.batch"), func(s span) bool {
+			return s.attrs["outcome"] == string(domain.RateLimited) || s.attrs["outcome"] == string(domain.NotSent)
+		})
+	}
 	testkit.Eventually(t, testWait, "the spans", func() bool { // a process sends them once a second
-		return len(o.find(id, "ai.call")) >= 3 && len(o.find(id, "composer.create")) >= 1 && len(o.find(id, "delivery.batch")) >= 5
+		return len(o.find(id, "ai.call")) >= 3 && len(o.find(id, "composer.create")) >= 1 && len(sent()) >= 5
 	})
 	calls := o.find(id, "ai.call")
 	if len(calls) != 3 {
@@ -326,7 +333,7 @@ func TestTelemetry_StoryOfACampaign(t *testing.T) {
 
 	// One root span per batch, its trace is the batch, and the results point at it.
 	batches := testkit.Query[[]string](t, o.db, "SELECT array_agg(DISTINCT replace(batch_id::text, '-', '')) FROM deliveries WHERE campaign_id = $1", id)
-	spans := o.find(id, "delivery.batch")
+	spans := sent()
 	if len(batches) != 5 || len(spans) != 5 {
 		t.Fatalf("%d batches in the database, %d spans, want 5", len(batches), len(spans))
 	}
