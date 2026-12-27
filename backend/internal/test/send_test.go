@@ -3,6 +3,7 @@ package test
 import (
 	"context"
 	"html"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -42,23 +43,26 @@ func (s *stack) campaignOf() map[string]string {
 	return owners
 }
 
-// checkLimit looks at every window of one second that starts with a request.
-func checkLimit(t *testing.T, posts []post) {
+// checkLimit returns the accepted requests. The provider refuses whatever exceeds 100 a second. A delay on
+// the way may push a request into the second of the one before (D20), so a few refusals are fine. A
+// limiter that does not work gets one about every second time.
+func checkLimit(t *testing.T, posts []post) (accepted []post) {
 	t.Helper()
-	for i, first := range posts {
-		sum := 0
-		for _, p := range posts[i:] {
-			if p.channel == first.channel && p.at.Sub(first.at) < time.Second {
-				sum += len(p.to)
-			}
-		}
-		if sum > domain.TurnSize {
-			t.Errorf("%d %s messages in the second after request %d", sum, first.channel, i)
-		}
-		if first.status != 202 {
-			t.Errorf("request %d got %d", i, first.status)
+	for i, p := range posts {
+		switch p.status {
+		case http.StatusAccepted:
+			accepted = append(accepted, p)
+		case http.StatusTooManyRequests:
+		default:
+			t.Errorf("request %d got %d", i, p.status)
 		}
 	}
+	refused := len(posts) - len(accepted)
+	t.Logf("%d of %d requests were over the limit", refused, len(posts))
+	if refused*10 > len(posts) {
+		t.Errorf("%d of %d requests were over the limit", refused, len(posts))
+	}
+	return accepted
 }
 
 func TestSend_FiveThousandPeopleAndFiveWorkers(t *testing.T) {
@@ -85,21 +89,21 @@ func TestSend_FiveThousandPeopleAndFiveWorkers(t *testing.T) {
 	})
 	s.waitForStatus(big, domain.ProviderSent)
 
-	posts, owners := s.provider.requests(), s.campaignOf()
-	checkLimit(t, posts)
-	seen := map[string]int{}
-	for i, p := range posts {
+	accepted, owners := checkLimit(t, s.provider.requests()), s.campaignOf()
+	seen, times := map[string]int{}, map[string]int{}
+	for i, p := range accepted {
 		inRequest := map[string]bool{}
 		for _, id := range p.to {
 			seen[owners[id]]++
+			times[id]++
 			inRequest[owners[id]] = true
 		}
 		if len(inRequest) != 1 || len(p.batches) != 1 {
 			t.Errorf("request %d mixes %d campaigns and %d batches", i, len(inRequest), len(p.batches))
 		}
 	}
-	if len(owners) != 5050 || seen[big] != 5000 || seen[small] != 50 {
-		t.Errorf("the provider got %v for %d deliveries", seen, len(owners))
+	if len(owners) != 5050 || len(times) != 5050 || seen[big] != 5000 || seen[small] != 50 {
+		t.Errorf("the provider accepted %v, %d different people, for %d deliveries", seen, len(times), len(owners))
 	}
 }
 

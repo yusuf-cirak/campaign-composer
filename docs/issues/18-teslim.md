@@ -33,4 +33,4 @@ Projeyi ilk kez gören biri README'yi izleyerek birkaç dakikada çalıştırır
 ## Comments
 
 - **Kalan iş:** `ai-sessions/` için case'in istediği format kullanıcıdan alınmalı. Export commit'ten önce email, yerel yol ve anahtar için taranır.
-- **Bir kez kalan test:** `TestSend_FiveThousandPeopleAndFiveWorkers`, 27 Aralık 2026'da bilgisayarın belleği kritik düzeyde azken kaldı. Hata mesajı kaybolduğu için nedeni bilinmiyor. Süresi zaman aşımı olmadığını, sondaki kontrollerden birinin tutmadığını düşündürüyor. Sonraki beş koşuda geçti: tek başına, tam pakette ve 0,3, 0,6, 1 işlemciyle sınırlı. Tekrar ederse ilk bakılacak yer `checkLimit` ve D20'nin bilinen sınırıdır; çift mesaj da henüz dışlanmadı.
+- **Arada kalan test:** `TestSend_FiveThousandPeopleAndFiveWorkers` iki kez kaldı. Neden çift mesaj değildir: iki istek provider'a bir öncekinden sonraki saniye dolmadan vardı, 429 aldı ve reddedilen 200 kişiye yeniden gönderildi (D20'nin bilinen sınırı). Test hiç 429 olmamasını bekliyordu. Artık herkesin tam bir kez kabul edildiğini ve isteklerin en fazla %10'unun reddedildiğini sınar; limit bozulunca kaldığı denendi.
