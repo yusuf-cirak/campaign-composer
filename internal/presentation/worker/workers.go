@@ -4,6 +4,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/riverqueue/river"
@@ -18,6 +19,7 @@ type Options struct {
 	Cleanup   *delivery.Cleanup
 	Generator *composer.Generator
 	Preparer  *delivery.Preparer
+	Sender    *delivery.Sender
 }
 
 // New registers every job.
@@ -29,9 +31,25 @@ func New(o Options) *river.Workers {
 	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.WatchArgs]) error {
 		return errors.Join(o.Generator.ReleaseOrphans(ctx), o.Preparer.FailAbandoned(ctx))
 	}))
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.WakeArgs]) error {
+		return o.Sender.WakeChannels(ctx)
+	}))
+	river.AddWorker(workers, &send{sender: o.Sender})
 	river.AddWorker(workers, &generate{generator: o.Generator})
 	river.AddWorker(workers, &prepare{preparer: o.Preparer})
 	return workers
+}
+
+type send struct {
+	river.WorkerDefaults[jobs.SendArgs]
+	sender *delivery.Sender
+}
+
+func (*send) Timeout(*river.Job[jobs.SendArgs]) time.Duration { return jobs.SendTimeout }
+
+func (w *send) Work(ctx context.Context, job *river.Job[jobs.SendArgs]) error {
+	defer jobs.AwaitReplacement(ctx, job.JobRow)
+	return w.sender.SendTurn(ctx, delivery.Job{ID: job.ID, Attempt: job.Attempt}, job.Args.Channel)
 }
 
 type prepare struct {
@@ -57,11 +75,19 @@ func (w *generate) Work(ctx context.Context, job *river.Job[jobs.GenerateArgs]) 
 }
 
 // Periodic lists the jobs that start on a clock. River's leader inserts them once for all workers.
-func Periodic() []*river.PeriodicJob {
-	return []*river.PeriodicJob{
-		every(time.Hour, jobs.CleanupArgs{}),
-		every(time.Minute, jobs.WatchArgs{}),
+// The kinds in without stay off.
+func Periodic(without ...string) []*river.PeriodicJob {
+	const wakeEvery = 5 * time.Second
+	var list []*river.PeriodicJob
+	add := func(interval time.Duration, args river.JobArgs) {
+		if !slices.Contains(without, args.Kind()) {
+			list = append(list, every(interval, args))
+		}
 	}
+	add(time.Hour, jobs.CleanupArgs{})
+	add(time.Minute, jobs.WatchArgs{})
+	add(wakeEvery, jobs.WakeArgs{})
+	return list
 }
 
 func every(interval time.Duration, args river.JobArgs) *river.PeriodicJob {

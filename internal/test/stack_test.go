@@ -27,6 +27,7 @@ import (
 	"smart-campaign-composer/internal/domain"
 	"smart-campaign-composer/internal/infrastructure/llm"
 	"smart-campaign-composer/internal/infrastructure/postgres"
+	"smart-campaign-composer/internal/infrastructure/provider"
 	"smart-campaign-composer/internal/infrastructure/river"
 	"smart-campaign-composer/internal/infrastructure/valkey"
 	"smart-campaign-composer/internal/presentation/httpapi"
@@ -41,6 +42,7 @@ const (
 	valkeyEnv = "SCC_TEST_VALKEY"
 	aiEnv     = "SCC_TEST_AI"
 	addrEnv   = "SCC_TEST_ADDR"
+	sendEnv   = "SCC_TEST_PROVIDER"
 )
 
 func TestMain(m *testing.M) {
@@ -48,7 +50,10 @@ func TestMain(m *testing.M) {
 	case "":
 		os.Exit(m.Run())
 	case "worker":
-		must(runWorker(context.Background(), os.Getenv(dbEnv), os.Getenv(valkeyEnv), remoteAI{os.Getenv(aiEnv)}, zap.NewNop()))
+		must(runWorker(context.Background(), workerSetup{
+			db: os.Getenv(dbEnv), provider: os.Getenv(sendEnv),
+			stackOptions: stackOptions{cache: os.Getenv(valkeyEnv), ai: remoteAI{os.Getenv(aiEnv)}, log: zap.NewNop()},
+		}))
 	case "api":
 		app, _, err := newAPI(context.Background(), os.Getenv(dbEnv), os.Getenv(valkeyEnv), stackOptions{log: zap.NewNop()})
 		must(err)
@@ -93,12 +98,18 @@ func newAPI(ctx context.Context, url, cache string, o stackOptions) (*fiber.App,
 		Live:      campaign.NewLive(store, log, campaign.LiveTimings{Every: 100 * time.Millisecond, GiveUp: 2 * time.Second}),
 		Feed:      composer.NewFeed(valkey.NewDrafts(client), log),
 		Policy:    testPolicy,
-		ButtonURL: "https://magaza.example/sepet",
+		ButtonURL: testButtonURL,
 	}), stop, nil
 }
 
-func runWorker(ctx context.Context, url, cache string, ai composer.LLM, log *zap.Logger) error {
-	pool, err := postgres.Open(ctx, url)
+type workerSetup struct {
+	db, provider string
+	stackOptions
+}
+
+func runWorker(ctx context.Context, w workerSetup) error {
+	log := w.log
+	pool, err := postgres.Open(ctx, w.db)
 	if err != nil {
 		return err
 	}
@@ -107,7 +118,7 @@ func runWorker(ctx context.Context, url, cache string, ai composer.LLM, log *zap
 	if err != nil {
 		return err
 	}
-	client, err := valkey.Open(cache, log)
+	client, err := valkey.Open(w.cache, log)
 	if err != nil {
 		return err
 	}
@@ -116,10 +127,11 @@ func runWorker(ctx context.Context, url, cache string, ai composer.LLM, log *zap
 	runner, err := river.NewClient(pool, log, river.ClientOptions{
 		Workers: worker.New(worker.Options{
 			Cleanup:   delivery.NewCleanup(store),
-			Generator: composer.NewGenerator(store, valkey.NewDrafts(client), ai, testBudget, log),
+			Generator: composer.NewGenerator(store, valkey.NewDrafts(client), w.ai, testBudget, log),
 			Preparer:  delivery.NewPreparer(store, log),
+			Sender:    delivery.NewSender(store, provider.NewClient(w.provider, testProviderKey), testButtonURL, log),
 		}),
-		Periodic:     worker.Periodic(),
+		Periodic:     worker.Periodic(w.without...),
 		PollInterval: 100 * time.Millisecond,
 	})
 	if err != nil {
@@ -178,12 +190,14 @@ func toJSON(t testing.TB, v any) string {
 }
 
 type stackOptions struct {
-	template testkit.Template
-	ai       composer.LLM
-	log      *zap.Logger
-	isLive   bool
-	noWorker bool
-	cache    string // the shared Valkey unless set
+	template          testkit.Template
+	ai                composer.LLM
+	log               *zap.Logger
+	isLive            bool
+	noWorker          bool
+	cache             string   // the shared Valkey unless set
+	without           []string // periodic jobs that stay off
+	messagesPerPerson int      // accepted by the provider, one unless set
 	// AI requests per minute, unlimited unless set.
 	ownerLimit, ipLimit int
 }
@@ -195,12 +209,17 @@ type stack struct {
 	addr    string
 	options stackOptions
 	log     *zap.Logger
-	logged  *lockedBuffer // what api and worker of this process log, unless the test brings its own logger
+	// provider is the real mock provider. It accepts everything unless a test gives it a scenario.
+	provider *testProvider
+	logged   *lockedBuffer // what api and worker of this process log, unless the test brings its own logger
 }
 
 const (
 	testWait   = 60 * time.Second
 	testBudget = 5.0 // dollars a day
+
+	testProviderKey = "test-key"
+	testButtonURL   = "https://magaza.example/sepet"
 )
 
 // memoryLog keeps the log lines so a test can read them.
@@ -233,7 +252,8 @@ func newStack(t testing.TB, o stackOptions) *stack {
 	}
 	go func() { _ = app.Listener(listener, fiber.ListenConfig{DisableStartupMessage: true}) }()
 	t.Cleanup(func() { _ = app.ShutdownWithTimeout(time.Second) })
-	s := &stack{TB: t, db: db, addr: listener.Addr().String(), options: o, log: o.log, logged: logged}
+	s := &stack{TB: t, db: db, addr: listener.Addr().String(), options: o, log: o.log, logged: logged, provider: startProvider(t)}
+	t.Cleanup(s.checkSending)
 	if !o.noWorker {
 		s.work()
 	}
@@ -244,7 +264,9 @@ func newStack(t testing.TB, o stackOptions) *stack {
 func (s *stack) work() (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- runWorker(ctx, s.db.URL, s.options.cache, s.options.ai, s.log) }()
+	go func() {
+		done <- runWorker(ctx, workerSetup{db: s.db.URL, provider: s.provider.URL, stackOptions: s.options})
+	}()
 	stop = sync.OnceFunc(func() {
 		cancel()
 		if err := <-done; err != nil {

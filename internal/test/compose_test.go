@@ -369,7 +369,7 @@ func (ai *heldAI) waitForCall(t *testing.T) {
 }
 
 func (s *stack) startWorker(ai *heldAI) (stop func()) {
-	process := startSelf(s, "worker", dbEnv+"="+s.db.URL, valkeyEnv+"="+testkit.ValkeyAddr(s), aiEnv+"="+ai.URL)
+	process := startSelf(s, "worker", dbEnv+"="+s.db.URL, valkeyEnv+"="+testkit.ValkeyAddr(s), aiEnv+"="+ai.URL, sendEnv+"="+s.provider.URL)
 	return func() { kill(process) }
 }
 

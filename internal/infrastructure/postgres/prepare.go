@@ -49,6 +49,13 @@ func (db *DB) PrepareRecipients(ctx context.Context, id domain.CampaignID) ([]do
 		if isSaved, err := saveCampaign(ctx, tx, c); err != nil || !isSaved {
 			return errors.Join(err, errNoChange)
 		}
+		for _, channel := range channels {
+			if channel.IsOpen() {
+				if _, err := db.jobs.Wake(ctx, tx, river.SendArgs{Channel: channel.State().Channel}); err != nil {
+					return err
+				}
+			}
+		}
 		return nil
 	})
 	return channels, err

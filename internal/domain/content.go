@@ -247,3 +247,6 @@ func Variables(firstName, lastName string) map[string]string {
 func HasUnresolvedVariable(parts ...string) bool {
 	return slices.ContainsFunc(parts, func(p string) bool { return hasUnknownVariable(p, true) })
 }
+
+// HasVariable reports anything that looks like a variable, for texts that may hold none.
+func HasVariable(text string) bool { return hasUnknownVariable(text, false) }

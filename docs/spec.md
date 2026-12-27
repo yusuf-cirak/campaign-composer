@@ -269,9 +269,9 @@ Her kanalın kendi River kuyruğu ve aynı anda en fazla bir gönderim işi vard
    **Kabul kaydı:** Yanıt gelir gelmez ayrı bir goroutine `operationId` değerini tek komutla `send:{batch_id}` anahtarına yazar. Süre sınırı 100 ms, saklama süresi 24 saattir. Hata loglanır ve sayılır, gönderim beklemez. Düzgün kapanmada goroutine'in bitmesi beklenir.
 
 **Zincirin sonraki işi:**
-1. Sıra her zaman şudur: iş `JobCompleteTx` ile bitirilir, **sonra** ayrı bir sorguyla en yakın `next_attempt_at` ve `unknown` satırların en yakın `next_check_at` anı okunur, sonra sonraki iş `InsertTx` ile eklenir. Bekleyen varsa iş hemen veya o ana açılır, hiç yoksa zincir biter. Bakış bitirmeden önce yapılırsa o sırada eklenen kişi işsiz kalabilir.
+1. Sıra her zaman şudur: iş `JobCompleteTx` ile bitirilir, **sonra** ayrı bir sorguyla en yakın `next_attempt_at` ve `unknown` satırların en yakın `next_check_at` anı okunur, sonra sonraki iş `InsertTx` ile eklenir. Bekleyen varsa iş hemen veya o ana açılır, hiç yoksa zincir biter. Zamanı gelmiş iş saat verilmeden eklenir; saat farkı onu River'ın 5 saniyede bir çalışan zamanlayıcısına düşürürdü. Bakış bitirmeden önce yapılırsa o sırada eklenen kişi işsiz kalabilir.
 2. Zincir içinde ekleme "zaten var" diye atlanırsa hata sayılır ve rollback yapılır. Transaction hatası her zaman worker'dan döner.
-3. İş bitirilmeden önce River satırındaki `attempt` değerinin bu çalıştırmaya ait olduğu kontrol edilir. Değilse worker donmuş ve yerine başkası başlamıştır: mesaj sonuçları yazılır, zincire dokunulmaz.
+3. İş bitirilmeden önce River satırındaki `attempt` değerinin bu çalıştırmaya ait olduğu kontrol edilir. Değilse worker donmuş ve yerine başkası başlamıştır: mesaj sonuçları yazılır, zincire dokunulmaz. Donup uyanan iş, yerine başlayan iş bitene kadar dönmez; River onun bitişini de aynı iş satırına yazar.
 4. **Zinciri uyandır:** Hazırlama, yeni tekrar açan webhook ve 5 saniyelik periyodik iş aynı fonksiyonu kullanır. İş eklenir; atlandıysa ve bekleyen iş `scheduled` ise `JobRetryTx` onu öne çeker. `retryable` işe dokunulmaz.
 5. Periyodik iş yalnızca yedektir; bekleyeni olan ama işi olmayan kanalın zincirini yeniden başlatır.
 

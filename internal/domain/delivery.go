@@ -1,5 +1,7 @@
 package domain
 
+import "time"
+
 type DeliveryStatus string
 
 const (
@@ -15,6 +17,88 @@ const (
 
 // ReasonRetry marks a pending delivery that was tried before.
 const ReasonRetry = "retry"
+
+// SkipReason and FailReason are separate types, so a failure cannot carry a reason for skipping.
+type (
+	SkipReason string
+	FailReason string
+)
+
+const (
+	ConsentRevoked SkipReason = "consent_revoked"
+	RuleMismatch   SkipReason = "rule_mismatch"
+	AddressBlocked SkipReason = "address_blocked"
+	ChannelStopped SkipReason = "cancelled"
+
+	RecipientRejected  FailReason = "recipient_rejected"
+	UnresolvedVariable FailReason = "unresolved_variable"
+)
+
+// The provider is asked about a message without a result after these times.
+const (
+	smsFirstCheck     = 5 * time.Minute
+	emailFirstCheck   = 15 * time.Minute
+	unknownFirstCheck = 10 * time.Second
+)
+
+// Delivery is one message to one person. Methods return the next state and change nothing else.
+type Delivery struct {
+	ID                DeliveryID
+	CustomerID        CustomerID
+	Status            DeliveryStatus
+	Reason            string
+	Attempts          int // accepted by the provider
+	AmbiguousAttempts int // unanswered and not found at the provider
+	NextAttemptAt     *time.Time
+	BatchID           *BatchID
+	ProviderSentAt    *time.Time
+	NextCheckAt       *time.Time
+}
+
+func (d Delivery) become(status DeliveryStatus, reason string) Delivery {
+	d.Status, d.Reason, d.NextAttemptAt, d.NextCheckAt = status, reason, nil, nil
+	return d
+}
+
+func (d Delivery) Skipped(reason SkipReason) Delivery { return d.become(Skipped, string(reason)) }
+func (d Delivery) Failed(reason FailReason) Delivery  { return d.become(Failed, string(reason)) }
+
+func (d Delivery) claimed(batch BatchID) Delivery {
+	d = d.become(Sending, "")
+	d.BatchID = &batch
+	return d
+}
+
+func (d Delivery) accepted(channel Channel, now time.Time) Delivery {
+	d = d.become(ProviderSent, "")
+	wait := smsFirstCheck
+	if channel == Email {
+		wait = emailFirstCheck
+	}
+	d.Attempts++
+	d.ProviderSentAt, d.NextCheckAt = &now, new(now.Add(wait))
+	return d
+}
+
+func (d Delivery) unanswered(now time.Time) Delivery {
+	d = d.become(Unknown, "")
+	d.NextCheckAt = new(now.Add(unknownFirstCheck))
+	return d
+}
+
+// returned puts back a person whose message certainly did not go out. No attempt is used up. Nobody
+// waits on a channel that has stopped.
+func (d Delivery) returned(ch CampaignChannel, now time.Time) Delivery {
+	if !ch.IsSending() {
+		return d.Skipped(ChannelStopped)
+	}
+	if d.Attempts+d.AmbiguousAttempts == 0 {
+		return d.become(Pending, "")
+	}
+	d = d.become(Pending, ReasonRetry)
+	d.NextAttemptAt = &now
+	return d
+}
 
 // StatusCount is one counter of a campaign channel.
 type StatusCount struct {

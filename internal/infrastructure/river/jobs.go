@@ -204,18 +204,8 @@ func (j *Jobs) insert(
 
 // Current is the running job, passed to the transaction that completes it.
 type Current struct {
-	ID       int64
-	Attempt  int
-	complete func(ctx context.Context, tx pgx.Tx) error
-}
-
-func CurrentOf[T river.JobArgs](job *river.Job[T]) Current {
-	return Current{ID: job.ID, Attempt: job.Attempt, complete: func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job); err != nil {
-			return fmt.Errorf("completing job: %w", err)
-		}
-		return nil
-	}}
+	ID      int64
+	Attempt int
 }
 
 // Complete finishes the job inside tx. It reports false when this run froze and another worker has
@@ -233,5 +223,29 @@ func (c Current) Complete(ctx context.Context, tx pgx.Tx) (isOurs bool, err erro
 	if attempt != c.Attempt {
 		return false, nil
 	}
-	return true, c.complete(ctx, tx)
+	job := &river.Job[SendArgs]{JobRow: &rivertype.JobRow{ID: c.ID, State: rivertype.JobStateRunning}}
+	if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job); err != nil {
+		return false, fmt.Errorf("completing job: %w", err)
+	}
+	return true, nil
+}
+
+// AwaitReplacement keeps a run that froze and lost its job from returning while its replacement works.
+// River would book the return on the shared job row and end the replacement's job.
+func AwaitReplacement(ctx context.Context, job *rivertype.JobRow) {
+	const longest = 2 * SendRescueAfter
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), longest)
+	defer cancel()
+	client := river.ClientFromContext[pgx.Tx](ctx)
+	for {
+		now, err := client.JobGet(ctx, job.ID)
+		if err != nil || now.State != rivertype.JobStateRunning || now.Attempt == job.Attempt {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
 }

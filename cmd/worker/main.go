@@ -15,6 +15,7 @@ import (
 	"smart-campaign-composer/internal/infrastructure/bootstrap"
 	"smart-campaign-composer/internal/infrastructure/config"
 	"smart-campaign-composer/internal/infrastructure/llm"
+	"smart-campaign-composer/internal/infrastructure/provider"
 	"smart-campaign-composer/internal/infrastructure/river"
 	"smart-campaign-composer/internal/infrastructure/valkey"
 	"smart-campaign-composer/internal/presentation/worker"
@@ -65,6 +66,8 @@ func run() error {
 			Cleanup:   delivery.NewCleanup(shared.DB),
 			Generator: composer.NewGenerator(shared.DB, valkey.NewDrafts(shared.Valkey), ai, cfg.AIDailyBudget, shared.Log),
 			Preparer:  delivery.NewPreparer(shared.DB, shared.Log),
+			Sender: delivery.NewSender(shared.DB, provider.NewClient(cfg.ProviderURL, cfg.ProviderKey.Reveal()),
+				cfg.ButtonURL, shared.Log),
 		}),
 		Periodic: worker.Periodic(),
 	})

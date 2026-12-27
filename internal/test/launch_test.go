@@ -144,6 +144,7 @@ func TestPrepare_WritesTheAudienceOnceAWorkerIsThere(t *testing.T) {
 	if got := v.mustLaunch(draft); got.Status != "queued" || got.delivery(domain.SMS).Target != 0 {
 		t.Errorf("%+v", got)
 	}
+	s.pause(domain.Channels[:]...)
 	s.work()
 	got := v.reaches(draft.ID, "sending")
 	for _, channel := range domain.Channels {
@@ -237,6 +238,7 @@ func TestPrepare_KilledHalfwayLeavesNothingAndStartsAgain(t *testing.T) {
 	}
 	// Five minutes is the job's own time limit; River looks for stuck jobs every 30 seconds.
 	testkit.Exec(t, s.db, "UPDATE river.river_job SET attempted_at = now() - interval '5 minutes 1 second' WHERE state = 'running'")
+	s.pause(domain.Channels[:]...)
 	s.work()
 	got := v.reaches(draft.ID, "sending")
 	if got.delivery(domain.SMS).Target != draft.recipients(domain.SMS) || got.delivery(domain.Email).Target != draft.recipients(domain.Email) {
@@ -259,6 +261,7 @@ func TestPrepare_ChannelsWithoutPeopleAreComplete(t *testing.T) {
 			s, v, draft := draftStack(t)
 			v.mustLaunch(draft)
 			testkit.Exec(t, s.db, "UPDATE customer_consents SET allowed = false WHERE channel = ANY($1)", tt.leave)
+			s.pause(domain.Channels[:]...)
 			s.work()
 			got := v.reaches(draft.ID, tt.status)
 			for _, channel := range tt.leave {

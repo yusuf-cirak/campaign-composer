@@ -74,3 +74,42 @@ func (c CampaignChannel) State() CampaignChannelState { return c.state }
 func (c CampaignChannel) IsOpen() bool {
 	return c.state.Status == ChannelSending || c.state.Status == ChannelCancelling
 }
+
+// IsSending tells whether new messages may leave.
+func (c CampaignChannel) IsSending() bool { return c.state.Status == ChannelSending }
+
+// Cancel stops the channel. People already on the way still get their result.
+func (c *CampaignChannel) Cancel(reason CancelReason) {
+	if c.IsSending() {
+		c.state.Status, c.state.CancelReason = ChannelCancelling, &reason
+	}
+}
+
+// Close ends the channel once nothing is left to do and reports whether it did. A sent SMS may still
+// come back for a retry; an email may not, and neither may anything on a cancelled channel.
+func (c *CampaignChannel) Close(counts []StatusCount, now time.Time) bool {
+	if !c.IsOpen() {
+		return false
+	}
+	for _, count := range counts {
+		if count.Count == 0 {
+			continue
+		}
+		switch count.Status {
+		case Pending, Sending, Unknown:
+			return false
+		case ProviderSent:
+			if c.state.Channel == SMS && c.IsSending() {
+				return false
+			}
+		case Delivered, Failed, Skipped, Unconfirmed:
+		}
+	}
+	c.state.FinishedAt = &now
+	if c.IsSending() {
+		c.state.Status = ChannelCompleted
+	} else {
+		c.state.Status = ChannelCancelled
+	}
+	return true
+}
