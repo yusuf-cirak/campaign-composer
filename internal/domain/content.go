@@ -145,13 +145,14 @@ var (
 	hostPattern = regexp.MustCompile(`[\p{L}\p{M}\d_-]+(?:\.[\p{L}\p{M}\d_-]+)*\.\p{L}[\p{L}\p{M}\d-]+`)
 	ipPattern   = regexp.MustCompile(`\d{1,3}(?:\.\d{1,3}){3}`)
 	portPattern = regexp.MustCompile(`:\d*$`)
+	hostOnly    = regexp.MustCompile(`^[\p{L}\p{M}\d-]+(?:\.[\p{L}\p{M}\d-]+)*$`)
 )
 
 func hasForbiddenLink(value string, allowed []string) bool {
 	value = foldLookalikes(value)
 	isForbidden := func(host string) bool {
 		host = strings.ToLower(host)
-		return !slices.ContainsFunc(allowed, func(domain string) bool {
+		return !hostOnly.MatchString(host) || !slices.ContainsFunc(allowed, func(domain string) bool {
 			return host == domain || strings.HasSuffix(host, "."+domain)
 		})
 	}
@@ -180,11 +181,14 @@ func hasForbiddenLink(value string, allowed []string) bool {
 func foldLookalikes(value string) string {
 	const fullWidthFirst, fullWidthLast, distance = '\uFF01', '\uFF5E', 0xFEE0
 	return strings.Map(func(r rune) rune {
+		if r >= fullWidthFirst && r <= fullWidthLast {
+			r -= distance
+		}
 		switch {
+		case r == '\\': // browsers read it as a slash
+			return '/'
 		case r == '\u3002' || r == '\uFF61' || r == '\u2024':
 			return '.'
-		case r >= fullWidthFirst && r <= fullWidthLast:
-			return r - distance
 		case unicode.Is(unicode.Cf, r) || r == '\u00AD':
 			return -1
 		default:
