@@ -162,9 +162,7 @@ func TestResults_WebhookIsCheckedBeforeItIsStored(t *testing.T) {
 		return testkit.Query[bool](t, s.db, "SELECT bool_and(processed_at IS NOT NULL) FROM webhook_events")
 	})
 	for _, line := range []string{"webhook events were not usable", "webhook events name unknown deliveries"} {
-		if !strings.Contains(s.logged.String(), line) {
-			t.Errorf("not logged: %s", line)
-		}
+		testkit.Eventually(t, testWait, line, func() bool { return strings.Contains(s.logged.String(), line) })
 	}
 	stored := testkit.Query[string](t, s.db, "SELECT string_agg(e::text, ' ') FROM webhook_events e")
 	if strings.Contains(stored, "555111") || strings.Contains(s.logged.String(), "555111") {

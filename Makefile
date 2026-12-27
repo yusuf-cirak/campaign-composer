@@ -20,8 +20,11 @@ test:
 	@$(MAKE) --no-print-directory -j2 --output-sync=target test-go test-web
 
 PKG ?= ./cmd/... ./internal/...
+# Each test has its own database and sends in real time slots. A computer that runs too many of them at
+# once misses the slots, and the exact order that some tests check changes.
+PARALLEL ?= 12
 test-go:
-	$(GO_RUN) $(GO_IMAGE) go test -race $(ARGS) $(PKG)
+	$(GO_RUN) $(GO_IMAGE) go test -race -parallel $(PARALLEL) $(ARGS) $(PKG)
 
 test-web:
 	docker build -q --target test -t scc-web-test -f web/Dockerfile .

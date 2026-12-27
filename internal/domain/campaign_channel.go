@@ -85,6 +85,19 @@ func (c *CampaignChannel) Cancel(reason CancelReason) {
 	}
 }
 
+// CancelByUser stops the channel for good. Asking again changes nothing, and reports so.
+func (c *CampaignChannel) CancelByUser() (isChanged bool, err error) {
+	switch c.state.Status {
+	case ChannelSending:
+		c.Cancel(CancelledByUser)
+		return true, nil
+	case ChannelCancelling, ChannelCancelled:
+		return false, nil
+	case ChannelCompleted:
+	}
+	return false, ErrChannelStateChanged
+}
+
 // Close ends the channel once nothing is left to do and reports whether it did. A sent SMS may still
 // come back for a retry; an email may not, and neither may anything on a cancelled channel.
 func (c *CampaignChannel) Close(counts []StatusCount, now time.Time) bool {

@@ -14,6 +14,7 @@ var (
 	Webhooks           = counter("scc_webhook_requests", "Webhook requests by outcome")
 	WebhookEvents      = counter("scc_webhook_events", "Webhook events: new, duplicate, broken or without a delivery")
 	Expired            = counter("scc_deliveries_expired", "People not reached within a day after the launch")
+	Cancellations      = counter("scc_channels_cancelled", "Channels stopped for good, by channel and reason")
 	PossibleDuplicates = counter("scc_possible_duplicates", "People sent to again after an unclear answer; the first message may have arrived")
 	InterruptedBatches = counter("scc_interrupted_batches", "Batches of a run that ended halfway, by receipt")
 	LostReceipts       = counter("scc_receipts_lost", "Acceptance records that could not be written")

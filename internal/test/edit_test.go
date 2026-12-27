@@ -131,15 +131,20 @@ func TestEdit_SwitchesNeverCallTheAI(t *testing.T) {
 
 func TestEdit_BlockedAddressesCanBeIncluded(t *testing.T) {
 	t.Parallel()
-	s := newStack(t, stackOptions{template: testkit.Seeded})
+	ai := &scriptedAI{}
+	s := newStack(t, stackOptions{template: testkit.Seeded, ai: ai})
 	v := s.visitor()
 	was := v.create(composer.Examples[0].Prompt)
+	calls := len(ai.kinds())
 	testkit.Exec(t, s.db, `INSERT INTO address_blocks (customer_id, channel, address_hash, reason, provider_code, campaign_id, blocked_at)
 		SELECT id, 'sms', sha256(convert_to(phone, 'UTF8')), 'landline', 'x', $1, now() FROM customers`, was.ID)
 	closed := v.patch(was.ID, "/audience", fields{"version": was.Version, "include_blocked": false}, http.StatusOK)
 	open := v.patch(was.ID, "/audience", fields{"version": closed.Version, "include_blocked": true}, http.StatusOK)
 	if closed.recipients(domain.SMS) != 0 || open.recipients(domain.SMS) != was.recipients(domain.SMS) {
 		t.Errorf("sms: %d closed, %d included, %d before", closed.recipients(domain.SMS), open.recipients(domain.SMS), was.recipients(domain.SMS))
+	}
+	if n := len(ai.kinds()); n != calls {
+		t.Errorf("the switch made %d ai calls", n-calls)
 	}
 }
 

@@ -187,6 +187,8 @@ func (db *DB) applyResults(
 const currentAddress = `sha256(convert_to(CASE $2::text WHEN 'sms' THEN c.phone ELSE c.email END, 'UTF8'))`
 
 // writeAddresses closes addresses that failed for good and opens those that work (D45).
+// shortcut: two campaigns that fail with 30005 at the very same moment do not see each other, the next
+// failure closes the address then.
 func writeAddresses(ctx context.Context, tx pgx.Tx, all []channelResults) error {
 	for _, c := range all {
 		s := c.channel.State()
@@ -345,6 +347,30 @@ func (db *DB) Expire(ctx context.Context, launchedBefore time.Time) (int, error)
 		}
 	}
 	return total, nil
+}
+
+// CancelChannel implements delivery.CancelStore.
+func (db *DB) CancelChannel(ctx context.Context, id domain.CampaignID, channel domain.Channel) (isChanged bool, err error) {
+	err = db.inTx(ctx, func(tx pgx.Tx) error {
+		ch, err := lockChannel(ctx, tx, id, channel)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.ErrChannelStateChanged
+		}
+		if err != nil {
+			return err
+		}
+		if isChanged, err = ch.CancelByUser(); err != nil || !isChanged {
+			return err
+		}
+		if err := writeChannel(ctx, tx, ch); err != nil {
+			return err
+		}
+		if err := closeIfDone(ctx, tx, ch); err != nil {
+			return err
+		}
+		return db.jobs.Insert(ctx, tx, river.CancelArgs{CampaignID: id, Channel: channel})
+	})
+	return isChanged, err
 }
 
 // SkipWaiting implements delivery.CancelStore.

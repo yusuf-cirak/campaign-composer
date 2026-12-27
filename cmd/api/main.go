@@ -47,6 +47,7 @@ func run() error {
 		Campaigns: campaign.New(shared.DB, policy),
 		Live:      campaign.NewLive(shared.DB, shared.Log, campaign.DefaultLiveTimings),
 		Feed:      composer.NewFeed(valkey.NewDrafts(shared.Valkey), shared.Log),
+		Canceller: delivery.NewCanceller(shared.DB, shared.Log),
 		Inbox:     delivery.NewInbox(shared.DB, shared.Log), WebhookSecret: cfg.WebhookSecret.Reveal(),
 		Policy: policy, ButtonURL: cfg.ButtonURL,
 		OwnerLimit: cfg.OwnerRateLimit, IPLimit: cfg.IPRateLimit,

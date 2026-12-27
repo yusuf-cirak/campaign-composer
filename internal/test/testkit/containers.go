@@ -4,6 +4,8 @@ package testkit
 import (
 	"context"
 	"fmt"
+	"net"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -62,11 +64,21 @@ func startPostgres() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("starting postgres: %w", err)
 	}
-	endpoint, err := container.PortEndpoint(ctx, "5432/tcp", "")
+	endpoint, err := postgresEndpoint(ctx, container)
 	if err != nil {
 		return "", fmt.Errorf("finding postgres port: %w", err)
 	}
 	return "postgres://postgres:test@" + endpoint + "/", nil
+}
+
+// postgresEndpoint avoids the published port when the tests run in a container next to Postgres. Docker
+// Desktop drops some of the many new connections that go through its port forwarding.
+func postgresEndpoint(ctx context.Context, container testcontainers.Container) (string, error) {
+	if os.Getenv("TESTCONTAINERS_HOST_OVERRIDE") == "" {
+		return container.PortEndpoint(ctx, "5432/tcp", "")
+	}
+	ip, err := container.ContainerIP(ctx)
+	return net.JoinHostPort(ip, "5432"), err
 }
 
 func startValkey(ctx context.Context) (string, error) {

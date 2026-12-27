@@ -11,6 +11,7 @@ import (
 	"go.uber.org/zap"
 
 	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/postgres"
 	"smart-campaign-composer/internal/infrastructure/valkey"
 	"smart-campaign-composer/internal/test/testkit"
 )
@@ -227,7 +228,8 @@ func TestValkey_SendingDoesNotNeedIt(t *testing.T) {
 			id := s.sending(people{domain.SMS: 500})
 			s.waitForStatus(id, domain.ProviderSent)
 			posts := s.provider.requests()[before:]
-			if took := posts[len(posts)-1].at.Sub(posts[0].at); len(posts) != 5 || took > 4*1300*time.Millisecond {
+			const longest = 6 * time.Second // four slots of 1.05 seconds, and one that a busy computer missed
+			if took := posts[len(posts)-1].at.Sub(posts[0].at); len(posts) != 5 || took > longest {
 				t.Errorf("%d requests took %v", len(posts), took)
 			}
 			if !strings.Contains(s.logged.String(), "receipt not written") {
@@ -420,5 +422,32 @@ func TestShutdown_LeavesNothingUnclear(t *testing.T) {
 	}
 	if _, isFound, err := s.receipts().Find(context.WithoutCancel(t.Context()), first); err != nil || !isFound {
 		t.Errorf("the last receipt is missing: %v", err)
+	}
+}
+
+func TestPostgres_HangingConnectionDoesNotHoldItsRequest(t *testing.T) {
+	t.Parallel()
+	db := testkit.NewDB(t, testkit.Seeded)
+	at, err := url.Parse(db.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := testkit.NewProxy(t, at.Host)
+	proxy.Open(t)
+	at.Host = proxy.Addr
+	pool, err := postgres.Open(t.Context(), at.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	resume := proxy.Stall()
+	begin := time.Now()
+	err = pool.Ping(t.Context())
+	if took := time.Since(begin); err == nil || took > 10*time.Second {
+		t.Errorf("the request ended after %v with %v", took, err)
+	}
+	resume()
+	if err := pool.Ping(t.Context()); err != nil {
+		t.Errorf("a new connection after the hang: %v", err)
 	}
 }

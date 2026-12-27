@@ -367,6 +367,8 @@ Nedeni tanınmayan toplu hatada iptal etmez; kanal durur ve dakikada bir denenir
 
 **Neden:** Ulaşılamayan adrese her kampanyada yeniden yollamak boşa gönderimdir ve gerçek hayatta gönderenin itibarını düşürür. Twilio 30005 için yeniden deneyip doğrulamayı önerir.
 
+**Ölçüm:** 10.000 müşteride kapalı adres kontrolü kitle sayımını 9 ms'den 29 ms'ye çıkarır (p50). Sayım yalnızca kitle değişince yapılır, bu yüzden kabul edildi.
+
 ### D41. Yardımcı bellek Valkey'dir
 **Karar:** Canlı AI metni (D27) ve provider'ın kabul kaydı (D22) Valkey'de durur. Diske saniyede bir yazılır (AOF `everysec`). Gerçek kayıt her zaman Postgres'tedir.
 
@@ -524,6 +526,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 **Karar:** API'nin tek kaynağı [spec §8](docs/spec.md)'dir, OpenAPI yazılmaz. Yanıt örneklerini Go testi, istek örneklerini ekranın testi üretir; öteki taraf onları okur.
 
 - **Yanıt:** Kampanyayı değiştiren her başarılı istek 200 ve tam durumu döner.
+- **Bağlantı:** Postgres'e yeni bağlantı en fazla 5 saniye bekler. pgx'in kendi sınırı yoktur; takılan tek bir bağlantı isteği veya AI işini süresiz bekletiyordu (testlerde görüldü).
 - **Akış:** Postgres 10 saniye okunamazsa `api` akışı kapatır; ekran kopuk olduğunu gösterir. Okumayan istemci 10 saniyede kapanır. Kimlik başına en fazla 20 akış açılır.
 - **Limit:** İstek limiti yalnızca AI çağrısı başlatabilen isteklere uygulanır.
 - **Kimlik:** Cookie'yi `GET /api/meta` ve kampanya oluşturma verir. `Origin`, isteğin `Host` değeriyle karşılaştırılır.
@@ -597,6 +600,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 - **Ayrılık:** Her test, hazır bir şablon veritabanının kopyasını alır ve paralel koşar.
 - **Yarış:** Test satırı kilitler, iki işin de beklediğini Postgres'ten doğrular, sonra kilidi bırakır. Sabit süre beklemek yasaktır.
 - **Çökme:** Öldürme anını satır kilidi veya provider senaryosu belirler, koda test noktası konmaz. Süreç gerçekten öldürülür.
+- **Paralellik:** Aynı anda en fazla 12 test koşar. Gönderim gerçek saniyelik sıralar kullanır; daha fazlası bilgisayarı yavaşlatıp sıra kaçırtır. Kesin sıra bekleyen testler kaçan sıraları hesaba katar.
 - **Süreler** testte kısaltılır. Gerçek ayarla tek bir çökme testi `make test-e2e` içinde koşar.
 - **Uçtan uca** test ayrı komuttur: `make test-e2e`. `docker compose` ortamıyla HTTP ve SSE üzerinden konuşan Go testidir, tarayıcı kullanmaz. `make test` onu çalıştırmaz.
 - **Ortak kontrol:** Gönderim yapan her testin sonunda sayaçlar, açık kanalın işi, kişi başına mesaj sayısı ve izinler denetlenir.

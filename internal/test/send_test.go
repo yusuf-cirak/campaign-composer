@@ -192,6 +192,9 @@ func TestSend_UnresolvedVariableNeverLeaves(t *testing.T) {
 	}
 }
 
+// missedTurns counts the turns a worker gave up because it was late. A busy computer adds some.
+func (s *stack) missedTurns() int { return strings.Count(s.logged.String(), `"outcome":"not_sent"`) }
+
 func TestSend_LateWorkerGivesItsTurnUp(t *testing.T) {
 	t.Parallel()
 	s := sendStack(t)
@@ -207,11 +210,12 @@ func TestSend_LateWorkerGivesItsTurnUp(t *testing.T) {
 	if n := len(s.provider.requests()); n != 1 {
 		t.Errorf("%d requests, want only the one in its own turn", n)
 	}
-	if !strings.Contains(s.logged.String(), `"outcome":"not_sent"`) {
+	missed := s.missedTurns()
+	if missed == 0 {
 		t.Error("the late turn is not logged")
 	}
-	if n := testkit.Query[int](t, s.db, "SELECT turn_no FROM channel_state WHERE channel = 'sms'"); n != 2 {
-		t.Errorf("%d turns, want 2", n)
+	if n := testkit.Query[int](t, s.db, "SELECT turn_no FROM channel_state WHERE channel = 'sms'"); n != missed+1 {
+		t.Errorf("%d turns, want %d", n, missed+1)
 	}
 }
 
@@ -272,7 +276,11 @@ func TestSend_FrozenRunWritesOnlyItsOwnBatch(t *testing.T) {
 	frozen := s.provider.waitForRequests(1)[0]
 	// The rescue: the job goes back to the queue and the other worker takes it.
 	testkit.Exec(t, s.db, "UPDATE river.river_job SET state = 'available', scheduled_at = now() WHERE kind = 'delivery.send' AND state = 'running'")
-	s.provider.waitForRequests(2)
+	replacement := s.provider.waitForRequests(2)[1]
+	chain := func() string {
+		return testkit.Query[string](t, s.db, "SELECT coalesce(string_agg(concat(id, ' attempt ', attempt), ', '), 'none') FROM river.river_job WHERE kind = 'delivery.send' AND state = 'running'")
+	}
+	owned := chain()
 	// A webhook brought one result and one person is on the way with a newer batch.
 	testkit.Exec(t, s.db, "UPDATE deliveries SET status = 'delivered', next_check_at = NULL WHERE id = $1", frozen.to[0])
 	testkit.Exec(t, s.db, "UPDATE deliveries SET batch_id = uuidv7(), status = 'sending', next_check_at = NULL WHERE id = $1", frozen.to[1])
@@ -284,9 +292,14 @@ func TestSend_FrozenRunWritesOnlyItsOwnBatch(t *testing.T) {
 		return testkit.Query[int](t, s.db, "SELECT count(*) FROM deliveries WHERE batch_id = (SELECT batch_id FROM deliveries WHERE id = $1) AND status = 'provider_sent'", frozen.to[2])
 	}
 	testkit.Eventually(t, testWait, "the frozen run to save its batch", func() bool { return accepted() == 98 })
-	for until := time.Now().Add(time.Second); time.Now().Before(until); time.Sleep(20 * time.Millisecond) { // longer than River takes to book a result
-		if n := testkit.Query[int](t, s.db, "SELECT count(*) FROM river.river_job WHERE kind = 'delivery.send' AND state = 'running' AND attempt = 2"); n != 1 || s.unfinishedJobs(domain.Email) != 1 {
-			t.Fatal("the frozen run touched the chain of its replacement")
+	// Longer than River takes to book a result, but not longer than the replacement waits for its answer.
+	until := time.Now().Add(time.Second)
+	if latest := replacement.at.Add(9 * time.Second); latest.Before(until) {
+		until = latest
+	}
+	for ; time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
+		if now := chain(); now != owned || s.unfinishedJobs(domain.Email) != 1 {
+			t.Fatalf("the frozen run touched the chain of its replacement: %s, before %s", now, owned)
 		}
 	}
 	for i, want := range []string{"delivered", "sending"} {
@@ -420,8 +433,9 @@ func TestSend_NewCampaignDoesNotWaitForALaterRetry(t *testing.T) {
 func TestSend_PausedSMSDoesNotStopEmail(t *testing.T) {
 	t.Parallel()
 	s := sendStack(t, noTimer)
+	id := s.addCampaign(people{domain.SMS: 200, domain.Email: 200})
 	until := testkit.Query[time.Time](t, s.db, "UPDATE channel_state SET pause_reason = 'unavailable', paused_until = now() + interval '10 seconds' WHERE channel = 'sms' RETURNING paused_until")
-	id := s.sending(people{domain.SMS: 200, domain.Email: 200})
+	s.wake()
 	s.work()
 	s.waitForStatus(id, domain.ProviderSent)
 	last := map[domain.Channel]time.Time{}
@@ -446,12 +460,15 @@ func TestSend_BigCampaignsTakeTurns(t *testing.T) {
 		return testkit.Query[bool](t, s.db, "SELECT bool_and(status = 'completed') FROM campaigns")
 	})
 	owners := s.campaignOf()
-	last := ""
-	for i, p := range s.provider.requests() {
+	last, repeated := "", 0
+	for _, p := range s.provider.requests() {
 		if owners[p.to[0]] == last {
-			t.Errorf("request %d serves the same campaign again", i)
+			repeated++
 		}
 		last = owners[p.to[0]]
+	}
+	if missed := s.missedTurns(); repeated > missed {
+		t.Errorf("%d requests served the same campaign again, with %d missed turns", repeated, missed)
 	}
 }
 

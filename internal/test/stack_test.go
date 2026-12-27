@@ -103,6 +103,7 @@ func newAPI(ctx context.Context, url, cache string, o stackOptions) (*fiber.App,
 		Campaigns: campaign.New(store, testPolicy),
 		Live:      campaign.NewLive(store, log, campaign.LiveTimings{Every: 100 * time.Millisecond, GiveUp: 2 * time.Second}),
 		Feed:      composer.NewFeed(valkey.NewDrafts(client), log),
+		Canceller: delivery.NewCanceller(store, log),
 		Inbox:     delivery.NewInbox(store, log), WebhookSecret: testWebhookSecret,
 		Policy:    testPolicy,
 		ButtonURL: testButtonURL,
@@ -267,7 +268,32 @@ func newStack(t testing.TB, o stackOptions) *stack {
 		o.cache = testkit.ValkeyAddr(t)
 	}
 	db := testkit.NewDB(t, o.template)
-	app, closeStore, err := newAPI(t.Context(), db.URL, o.cache, o)
+	addr := startAPI(t, db.URL, o)
+	s := &stack{TB: t, db: db, addr: addr, options: o, log: o.log, logged: logged,
+		provider: startProvider(t, "http://"+addr+"/webhooks")}
+	t.Cleanup(s.checkSending)
+	t.Cleanup(s.explainFailure)
+	if !o.noWorker {
+		s.work()
+	}
+	return s
+}
+
+// explainFailure shows what the worker did last, because a test that waits for it only knows that it waited.
+func (s *stack) explainFailure() {
+	if !s.Failed() {
+		return
+	}
+	jobs := testkit.Query[string](s, s.db, `SELECT coalesce(string_agg(concat_ws(' ', id, kind, state, 'attempt', attempt,
+			'scheduled', scheduled_at, 'attempted', attempted_at, 'ended', finalized_at, errors::text), E'\n' ORDER BY id), 'none')
+		FROM (SELECT * FROM river.river_job ORDER BY id DESC LIMIT 12) latest`)
+	s.Logf("latest jobs:\n%s\nlog:\n%s", jobs, s.logged.String())
+}
+
+// startAPI serves in this process until the end of the test.
+func startAPI(t testing.TB, db string, o stackOptions) (addr string) {
+	t.Helper()
+	app, closeStore, err := newAPI(t.Context(), db, o.cache, o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,13 +304,7 @@ func newStack(t testing.TB, o stackOptions) *stack {
 	}
 	go func() { _ = app.Listener(listener, fiber.ListenConfig{DisableStartupMessage: true}) }()
 	t.Cleanup(func() { _ = app.ShutdownWithTimeout(time.Second) })
-	s := &stack{TB: t, db: db, addr: listener.Addr().String(), options: o, log: o.log, logged: logged,
-		provider: startProvider(t, "http://"+listener.Addr().String()+"/webhooks")}
-	t.Cleanup(s.checkSending)
-	if !o.noWorker {
-		s.work()
-	}
-	return s
+	return listener.Addr().String()
 }
 
 // work runs a worker in this process until stop or the end of the test.

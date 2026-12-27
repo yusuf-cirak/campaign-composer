@@ -28,6 +28,7 @@ const examples = "../../contract/testdata/api"
 // one side knows.
 func TestContract_RequestExamples(t *testing.T) {
 	known := map[string]func([]byte) (any, error){
+		"cancel":                  reads[cancelRequest],
 		"create":                  reads[createRequest],
 		"acknowledge-unsupported": reads[versionRequest],
 		"content-generate":        reads[versionRequest],
@@ -47,9 +48,9 @@ func TestContract_RequestExamples(t *testing.T) {
 	for _, file := range files {
 		name := strings.TrimSuffix(filepath.Base(file), ".json")
 		t.Run(name, func(t *testing.T) {
-			read, ok := known[name]
-			if !ok {
-				t.Skip("the route comes with a later ticket")
+			read, isKnown := known[name]
+			if !isKnown {
+				t.Fatal("no route reads this example")
 			}
 			raw, err := os.ReadFile(file)
 			if err != nil {

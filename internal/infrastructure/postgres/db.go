@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/exaring/otelpgx"
 	"github.com/jackc/pgx/v5"
@@ -31,6 +32,9 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 	}
 	const maxConns = 20
 	cfg.MaxConns = maxConns
+	// pgx has no limit of its own: one connection that hangs while it opens would hold its request for ever.
+	const connectTimeout = 5 * time.Second
+	cfg.ConnConfig.ConnectTimeout = connectTimeout
 	cfg.ConnConfig.Tracer = otelpgx.NewTracer(
 		otelpgx.WithDisableConnectionDetailsInAttributes(),
 	)

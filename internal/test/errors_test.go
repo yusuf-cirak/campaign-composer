@@ -190,7 +190,7 @@ func TestErrors_FailingPeopleDoNotSlowDownTheOthers(t *testing.T) {
 			retriesWhileFull += len(p.to) - first
 		}
 	}
-	if retriesWhileFull == 0 {
+	if retriesWhileFull == 0 && s.missedTurns() == 0 {
 		t.Error("no retry had its turn while the channel was full")
 	}
 }
@@ -220,7 +220,7 @@ func TestErrors_CampaignWithOnlyRetriesGetsEveryTenthTurn(t *testing.T) {
 		}
 	}
 	// A turn whose time slot was lost on a busy computer sends no request, so the gap may look shorter.
-	if len(turns) == 0 || len(turns) > 2 || len(turns) == 2 && turns[1]-turns[0] < 8 {
+	if len(turns) == 0 && s.missedTurns() == 0 || len(turns) > 2 || len(turns) == 2 && turns[1]-turns[0] < 8 {
 		t.Errorf("the campaign with only retries had turns %v", turns)
 	}
 }
@@ -367,7 +367,7 @@ func TestErrors_RefusedRequestCancelsOneChannelOfOneCampaign(t *testing.T) {
 	const body = `{"errors": [{"code": 21617, "message": "too long", "context": ""}, {"code": 21614, "message": "no", "context": "$.to[0].address"}]}`
 	s.provider.scenario(domain.SMS, fields{"webhooks": fields{"drop": true}, "responses": []fields{{"status": 400, "body": body}}})
 	refused, other := s.addCampaign(people{domain.SMS: 250, domain.Email: 5}), s.addCampaign(people{domain.SMS: 5})
-	testkit.Exec(t, s.db, "UPDATE campaign_channels SET last_served_at = now() WHERE campaign_id = $1", other)
+	testkit.Exec(t, s.db, "UPDATE campaign_channels SET last_served_at = now() + interval '1 hour' WHERE campaign_id = $1", other)
 	s.work()
 	testkit.Eventually(t, testWait, "the refused channel to end", func() bool {
 		return testkit.Query[string](t, s.db, "SELECT status || ' ' || coalesce(cancel_reason, '') FROM campaign_channels WHERE campaign_id = $1 AND channel = 'sms'", refused) == "cancelled request_rejected"

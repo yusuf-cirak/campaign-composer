@@ -38,6 +38,7 @@ type Options struct {
 	Campaigns  *campaign.Service
 	Live       *campaign.Live
 	Feed       *composer.Feed
+	Canceller  *delivery.Canceller
 	Inbox      *delivery.Inbox
 	Policy     domain.ContentPolicy
 	ButtonURL  string

@@ -38,6 +38,7 @@ func (s *server) routeEdits(api fiber.Router) {
 	api.Patch("/campaigns/:id/channels", s.selectChannels)
 	api.Patch("/campaigns/:id/audience", s.includeBlocked)
 	api.Post("/campaigns/:id/launch", s.launch)
+	api.Post("/campaigns/:id/channels/:channel/cancel", s.cancelChannel)
 }
 
 // edit runs a change of the campaign in the address and answers with the new state.
@@ -123,4 +124,25 @@ func (s *server) launch(c fiber.Ctx) error {
 		return err
 	}
 	return s.edit(c, body.Version, s.Campaigns.Launch)
+}
+
+type cancelRequest struct{}
+
+// cancelChannel needs no version: whatever changed meanwhile, stopping is still what the marketer wants.
+func (s *server) cancelChannel(c fiber.Ctx) error {
+	channel, err := domain.ParseChannel(c.Params("channel"))
+	if err != nil {
+		return err
+	}
+	if _, err := decode[cancelRequest](c); err != nil {
+		return err
+	}
+	visitor, id, err := target(c)
+	if err != nil {
+		return err
+	}
+	if err := s.Canceller.Cancel(c.Context(), visitor, id, channel); err != nil {
+		return err
+	}
+	return s.answer(c, visitor, id)
 }
