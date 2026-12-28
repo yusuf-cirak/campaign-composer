@@ -1,7 +1,7 @@
 # Otomatik testler
 
 Type: grilling
-Status: open
+Status: resolved
 Blocked by: 04, 05, 08, 09
 
 ## Question
@@ -22,3 +22,28 @@ Aynı senaryo tanımı ekrandan ve `make test-e2e` ile nasıl çalışır?
 
 - Her sözün bir bozma testi vardır: sağlam kanıt tek yerinden bozulur, yalnızca o söz ✗ olur. Bozma testi olmayan sözün eklenmesini ne engeller?
 - Son izin kontrolü ve provider'a sorma adımı birer kez elle kaldırılıp gerçek koşunun ✗ verdiği görülür. Bu kalıcı test değildir; yukarıdaki "bilerek bozulan sistem" sorusunu yanıtlar.
+
+## Answer
+
+Kullanıcı 29 Aralık 2026'da onayladı.
+
+1. **`make test-e2e` üç koşu çalıştırır:**
+
+   | Koşu | Kanıtladığı yol |
+   |---|---|
+   | Kesintide ölen worker (503 ve 2 `worker`) | Provider planı, Docker kapısı, 2,5 dakika sözü |
+   | `api` ölümü, 30 sn | `api` yokken koşunun ve ekran akışının sürmesi |
+   | Bozuk AI yanıtı | Sahte AI ve gerçek AI istemcisi |
+
+   Tahmini toplam 9-10 dakika, hedef üst sınır 12 dakikadır. Go testinin sınırı 15 dakikaya çıkar; bugün ayar yok, Go 10 dakikada keser. Kalan senaryolar ekrandaki "Hepsini çalıştır"dadır. `README.md`'deki süre güncellenir.
+2. **Ortak tanım yöneticinin kodundadır.** Test, ekranla aynı yoldan (`/api/scenario/`) senaryonun kimliğini yollar ve sonucu okur. Beklenen ✓'dir; ✗ ve "denenmedi" testi düşürür, nedeni yazılır. Kendiliğinden tekrar yoktur, çünkü tekrar gerçek bir hatayı gizleyebilir.
+3. **Eski çökme testleri:** `TestCrash_ChannelsGoOnWithinTwoMinutes` ve kendi Docker kodu silinir, yerini ilk koşu alır. `make test` içindeki çökme testleri kalır: tam anı satır kilidiyle yakalarlar ve kısadırlar.
+4. **Yöneticinin ölmesi:** `make test-e2e`'nin ilk koşusunda yönetici gerçekten öldürülür, koşu yine ✓ ile biter. `make test` içinde "yapılacak" yazılıp "yapıldı" yazılmadan ölme her adım türü için denenir; arıza ikinci kez verilmez.
+5. **Docker kapısı** `make test` içinde gerçek Docker ve geçici container'larla sınanır: listede olmayan ad ve süre reddedilir, başka Compose projesine dokunulmaz, ölüp dönen kapı kapalı servisi açar. Kapalı servis varken `docker compose down` bir kez elle denenir, sonucu uygulama ticket'ına yazılır.
+6. **Bozma testi zorunluluğu:** Test, koddaki söz listesini dolaşır; bozma örneği olmayan sözde düşer. Bozulan kanıtta yalnızca o sözün ✗ olduğunu da denetler. Son izin kontrolü ve provider'a sorma adımının kaldırılması elle bir kez yapılır.
+7. **Kalanlar `make test` içindedir:**
+   - **Provider planı:** Süresi dolan arıza ve plan biter, aynı plan ikinci kez etki etmez, bağlantısı kopan bekletilmiş istek kaydedilmez. Gerçek container ölümünde bağlantının koptuğu ilk koşuda görülür.
+   - **Güvenlik:** Yabancı `Origin` ve `Host` reddedilir; `make test-e2e` içinde nginx üzerinden de bir kez denenir.
+   - **Ekran:** jsdom. Go testinin ürettiği örnek yanıtlar aynı Zod şemasından geçer. Kurulum, süren koşu, `api` ölü, Docker yok ve dört sonuç ayrı denenir.
+
+**Belgelere yazılırken netleşecek:** "Kesintide ölen worker" birleşiminde ölüm anı. 503 dönen kanalda hiçbir istek kabul edilmez, bu yüzden varsayılan üçüncü an ("provider kabul etti, yanıt gelmedi") orada yakalanamaz ve koşu "denenmedi" olur. Öneri: 503 SMS'te sürer, `worker` email gönderirken üçüncü anda ölür. Aynı kural ekranda da gerekir: bir kanalda kabulü engelleyen arıza sürerken o kanalda 3. ve 4. an seçilemez.
