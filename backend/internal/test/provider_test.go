@@ -39,6 +39,8 @@ type testProvider struct {
 	posts     []post
 	questions int
 	gate      chan struct{}
+	// beforeAnswer runs after the provider took a request and before the caller hears about it.
+	beforeAnswer func()
 }
 
 func startProvider(t testing.TB, webhookURL string) *testProvider {
@@ -122,7 +124,7 @@ func (p *testProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		next.batches[to.Tags["batch_id"]] = true
 	}
 	p.mu.Lock()
-	n, gate := len(p.posts), p.gate
+	n, gate, beforeAnswer := len(p.posts), p.gate, p.beforeAnswer
 	p.posts = append(p.posts, next)
 	p.mu.Unlock()
 	if gate != nil {
@@ -134,6 +136,9 @@ func (p *testProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	p.handler().ServeHTTP(&statusWriter{ResponseWriter: w, note: func(status int) {
+		if beforeAnswer != nil {
+			beforeAnswer()
+		}
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		p.posts[n].status = status

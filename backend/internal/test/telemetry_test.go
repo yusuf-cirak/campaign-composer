@@ -373,6 +373,36 @@ func TestTelemetry_StoryOfACampaign(t *testing.T) {
 	}
 }
 
+// The results of a quick provider can be stored before the answer that accepted the people.
+func TestTelemetry_ResultBeforeTheAnswerCountsAsAccepted(t *testing.T) {
+	t.Parallel()
+	o := observe(t, testkit.Seeded, "")
+	o.reach(100, domain.SMS)
+	o.provider.scenario(domain.SMS, fields{})
+	v := o.visitor
+	id := newKey()
+	delivered := func() int {
+		return testkit.Query[int](t, o.db, "SELECT count(*) FROM deliveries WHERE campaign_id = $1 AND status = 'delivered'", id)
+	}
+	o.provider.mu.Lock()
+	o.provider.beforeAnswer = func() {
+		for wait := time.Now().Add(5 * time.Second); delivered() < 100 && time.Now().Before(wait); {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	o.provider.mu.Unlock()
+	v.post("/campaigns", id, prompt(secretPrompt), http.StatusOK)
+	v.mustLaunch(v.settled(id))
+	v.reaches(id, "completed")
+	accepted := func() []span {
+		return slices.DeleteFunc(o.find(id, "delivery.batch"), func(s span) bool { return s.attrs["outcome"] != string(domain.Accepted) })
+	}
+	testkit.Eventually(t, testWait, "the span of the batch", func() bool { return len(accepted()) == 1 })
+	if got := accepted()[0].attrs; got["accepted"] != "100" || got["skipped"] != "0" {
+		t.Errorf("accepted %s and skipped %s people, want 100 and 0", got["accepted"], got["skipped"])
+	}
+}
+
 func total(spans []span, attribute string) (sum int) {
 	for _, s := range spans {
 		n, _ := strconv.Atoi(s.attrs[attribute])

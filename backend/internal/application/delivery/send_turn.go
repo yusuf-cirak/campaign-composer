@@ -99,7 +99,11 @@ func (s *Sender) SendTurn(ctx context.Context, job Job, channel domain.Channel) 
 		outcome, took = s.send(ctx, message)
 	}
 	rows, err := s.SaveTurn(ctx, job, *turn, batch, outcome)
-	s.report(ctx, turn.Channel, outcome, took, checked, rows)
+	early := 0
+	if err == nil && outcome.Kind == domain.Accepted {
+		early = len(message.To) - len(rows)
+	}
+	s.report(ctx, turn.Channel, outcome, took, turnCounts{checked: checked, sent: len(message.To), early: early}, rows)
 	return err
 }
 

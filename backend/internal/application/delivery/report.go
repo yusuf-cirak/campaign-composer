@@ -118,15 +118,26 @@ func reportBatch(
 	log.Info("results applied", fields...)
 }
 
+// turnCounts holds the numbers of a batch that its saved rows do not show.
+type turnCounts struct {
+	checked int // people looked at
+	sent    int // people in the request
+	early   int // accepted people whose result was stored before the turn, so the turn left their rows alone
+}
+
 // report describes a batch in its span, in one log line and in the counters. rows is empty when the
 // result could not be saved.
 func (s *Sender) report(
-	ctx context.Context, channel domain.Channel, o domain.Outcome, took time.Duration, checked int, rows []domain.Delivery,
+	ctx context.Context, channel domain.Channel, o domain.Outcome, took time.Duration, n turnCounts, rows []domain.Delivery,
 ) {
 	counts := map[domain.DeliveryStatus]int{}
 	for _, d := range rows {
 		counts[d.Status]++
 		obs.Count(ctx, obs.Turns, 1, "channel", string(channel), "status", string(d.Status), "reason", d.Reason)
+	}
+	if n.early > 0 {
+		counts[domain.ProviderSent] += n.early
+		obs.Count(ctx, obs.Turns, n.early, "channel", string(channel), "status", string(domain.ProviderSent), "reason", "")
 	}
 	obs.Count(ctx, obs.Retries, counts[domain.Pending], "channel", string(channel), "cause", string(o.Kind))
 	fields := []zap.Field{obs.Ctx(ctx), zap.String("outcome", string(o.Kind)),
@@ -137,7 +148,7 @@ func (s *Sender) report(
 		name string
 		n    int
 	}{
-		{"selected", checked}, {"skipped", checked - len(rows) + counts[domain.Skipped]},
+		{"selected", n.checked}, {"skipped", n.checked - n.sent + counts[domain.Skipped]},
 		{"accepted", counts[domain.ProviderSent]}, {"refused", counts[domain.Failed]},
 		{"returned", counts[domain.Pending]}, {"unclear", counts[domain.Unknown]},
 	} {
