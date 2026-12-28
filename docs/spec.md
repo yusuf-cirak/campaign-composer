@@ -31,7 +31,7 @@ Kararlar [DECISIONS.md](../DECISIONS.md) dosyasında, elenen seçenekler [adr/](
 
 `.env` içinde `AI_API_KEY` varsa canlı mod, yoksa test modu (mock LLM) çalışır. `GET /api/meta` modu ve örnekleri döner, key'i asla dönmez; arayüz modu rozet olarak gösterir. `.env` git'e girmez, `.env.example` girer.
 
-**Ayarlar (D57):** `AI_API_KEY` dışındaki adlar `SCC_` ile başlar. Key yalnızca `worker`'a verilir. `SCC_AI_PROVIDER` key'in sahibini söyler: `anthropic` (varsayılan), `openai` veya `openrouter`; `SCC_AI_MODEL` boşsa o provider'ın varsayılan modeli kullanılır (D29). Compose `api`'ye key'in var olup olmadığını `SCC_LIVE_MODE` ile bildirir. Boş değer verilmemiş sayılır. Bilinmeyen `SCC_*` adı veya hatalı değer varsa süreç açılmaz ve bütün hataları birlikte yazar.
+**Ayarlar (D57):** `AI_API_KEY` dışındaki adlar `SCC_` ile başlar. Key yalnızca `worker`'a verilir. `SCC_AI_PROVIDER` key'in sahibini söyler: `anthropic` (varsayılan), `openai`, `qwencloud` veya `openrouter`; `SCC_AI_MODEL` boşsa o provider'ın varsayılan modeli kullanılır (D29). Compose `api`'ye key'in var olup olmadığını `SCC_LIVE_MODE` ile bildirir. Boş değer verilmemiş sayılır. Bilinmeyen `SCC_*` adı veya hatalı değer varsa süreç açılmaz ve bütün hataları birlikte yazar.
 
 **Düzgün kapanma:** Servis kapanma sinyali alınca hazır olmadığını bildirir. `worker` yeni iş almaz ve süren 100 kişilik işi bitirir; zincirin sonraki işini başka worker alır. Süren AI üretimini de bitirir. `api` açık istekleri 10 saniye, River süren işleri 130 saniye bekler; `worker` için Compose bekleme süresi 150 saniyedir, çünkü AI üretimi 2 dakika sürebilir. Sıra: hazır değil bilgisi, HTTP veya River, arka plan yazmaları, Valkey, Postgres, telemetry.
 

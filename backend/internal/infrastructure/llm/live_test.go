@@ -44,9 +44,10 @@ func TestCheckModel(t *testing.T) {
 		{"", "", ""},
 		{"anthropic", "claude-haiku-5-5", ""},
 		{"openai", "", ""},
+		{"qwencloud", "", ""},
 		{"openrouter", "", ""},
 		{"openrouter", "nvidia/nemotron-3.5-super-vl:free", ""},
-		{"anthrophic", "", "anthropic, openai, openrouter"},
+		{"anthrophic", "", "anthropic, openai, openrouter, qwencloud"},
 		{"", "claude-new-9", "claude-opus-5-6"},
 		{"openai", "claude-opus-5-6", "gpt-6.2-sol"}, // the model of another provider
 	} {
@@ -114,8 +115,12 @@ func TestLive_EveryOutcomeIsOneRequest(t *testing.T) {
 }
 
 // They share a format unlike Anthropic's: another path, another key header and the usage after the end.
-func TestLive_CallsOpenAIAndOpenRouter(t *testing.T) {
+func TestLive_CallsProvidersWithOpenAIFormat(t *testing.T) {
 	t.Parallel()
+	t.Run("qwencloud", func(t *testing.T) {
+		t.Parallel()
+		checkOpenAIFormat(t, "qwencloud", "qwen4-max", (1000*1.5+100*4.5)/1e6)
+	})
 	t.Run("openai", func(t *testing.T) { t.Parallel(); checkOpenAIFormat(t, "openai", "gpt-6.2-sol", (1000*2.5+100*10)/1e6) })
 	t.Run("openrouter", func(t *testing.T) {
 		t.Parallel()

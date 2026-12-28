@@ -53,6 +53,15 @@ var providers = map[string]provider{
 			"gpt-6-luna":    {0.125, 0.50},
 		},
 	},
+	// Speaks OpenAI's format. The address is Singapore's: only keys made there work, and only they have free tokens.
+	"qwencloud": {
+		name: schemas.OpenAI, baseURL: "https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode", defaultModel: "qwen4-max",
+		models: map[string]price{
+			"qwen4-max":     {1.50, 4.50},
+			"qwen3.8-max":   {2, 6},
+			"qwen3.8-flash": {0.15, 0.47},
+		},
+	},
 	"openrouter": {
 		name: schemas.OpenRouter, baseURL: "https://openrouter.ai/api", defaultModel: "anthropic/claude-opus-5.6",
 		models: map[string]price{
