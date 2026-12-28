@@ -429,11 +429,13 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Çökmeden sonra sıra:** Postgres'te ham yanıt varsa oradan, yoksa Valkey'de tamamlanmış yanıt varsa oradan devam edilir. İkisi de yoksa AI otomatik olarak en fazla bir kez daha çağrılır.
 
+**Yarıda kalmış sayma:** Son çağrı başlayalı 2,5 dakika geçmeden üretim "yarıda kaldı" diye bitirilmez. River, bağlantısı kopan worker'ın geç yazdığı sonucu işin yeni denemesine işleyebilir; iş bitmiş veya hatalı görünürken AI çağrısı sürüyor olabilir. Bedeli: ikinci çağrısı da gerçekten çöken üretimin bittiği en çok 2,5-3,5 dakika sonra anlaşılır.
+
 **Tekrar dene:** Başarısız üretimi aynı satırla yeniden kuyruğa koyar. Yanıt kayıtlıysa ve sorun yanıtta değilse AI çağrılmaz (düzeltme çağrısı kullanıldıysa yanıt her durumda silinir, çünkü kayıttaki bozuk ilk yanıt olabilir). Çalıştırma numarası hiç sıfırlanmaz; önceki denemenin Valkey'deki yanıtı yeni denemede kullanılmaz.
 
 **Valkey kapalıysa:** Üretim durmaz. Canlı metin görünmez, sonuç bitince Postgres'ten gelir.
 
-**Bilinen sınır:** `worker`, AI yazarken çökerse yarım yanıt kullanılamaz ve ikinci çağrının parası ödenir. Claude'un kopan akışına [yeniden bağlanma yolu bulunamadı](https://platform.claude.com/docs/en/build-with-claude/streaming).
+**Bilinen sınır:** `worker`, AI yazarken çökerse yarım yanıt kullanılamaz ve ikinci çağrının parası ödenir. Geç yazılan hata çağrıdan önceki bir kopmadan gelirse iki çağrı aynı anda sürer; toplam yine ikiyi aşmaz. Claude'un kopan akışına [yeniden bağlanma yolu bulunamadı](https://platform.claude.com/docs/en/build-with-claude/streaming).
 
 **Elenen seçenekler:** [ADR 0015](docs/adr/0015-ai-uretimi-river-valkey.md)
 

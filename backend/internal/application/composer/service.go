@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -18,7 +19,7 @@ import (
 // results are false when the row is no longer in the state it was read in; then nothing was written.
 type Store interface {
 	Campaign(ctx context.Context, id domain.CampaignID) (domain.Campaign, error)
-	Generation(ctx context.Context, id domain.GenerationID) (domain.Generation, error)
+	Generation(ctx context.Context, id domain.GenerationID) (domain.Generation, time.Time, error)
 	LatestGeneration(ctx context.Context, id domain.CampaignID) (domain.Generation, error)
 
 	// CreateCampaign reports false when the ID is taken.
@@ -113,7 +114,7 @@ func (s *Service) start(
 
 // isStarted tells whether the key already opened this very generation.
 func (s *Service) isStarted(ctx context.Context, r Request, kind domain.GenerationKind) (bool, error) {
-	g, err := s.store.Generation(ctx, r.Key)
+	g, _, err := s.store.Generation(ctx, r.Key)
 	if errors.Is(err, domain.ErrNotFound) {
 		return false, nil
 	}

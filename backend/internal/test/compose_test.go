@@ -376,6 +376,7 @@ func (s *stack) startWorker(ai *heldAI) (stop func()) {
 // passTime makes jobs of a killed worker old enough to be rescued.
 func (s *stack) passTime() {
 	testkit.Exec(s, s.db, "UPDATE river.river_job SET attempted_at = attempted_at - interval '10 minutes' WHERE state = 'running'")
+	testkit.Exec(s, s.db, "UPDATE ai_calls SET run_started_at = run_started_at - interval '10 minutes' WHERE status = 'running'")
 }
 
 // waitForBlocked waits until a session of this database stops at a lock.
@@ -468,6 +469,37 @@ func TestCrash_StoredAnswerIsUsedAgain(t *testing.T) {
 	}
 	if n := ai.calls.Load(); n != 1 {
 		t.Errorf("%d ai calls, want 1", n)
+	}
+}
+
+// A worker that lost Postgres may book its error late, on the attempt that replaced it. River then starts
+// another attempt beside the last allowed call. That call is still paid for, so its answer must count.
+func TestCrash_LateErrorDoesNotEndARunningCall(t *testing.T) {
+	t.Parallel()
+	ai := newHeldAI(t)
+	s := newStack(t, stackOptions{template: testkit.Empty, noWorker: true})
+	stop := s.startWorker(ai)
+	v, id := s.visitor(), newKey()
+	v.post("/campaigns", id, prompt(composer.Examples[0].Prompt), http.StatusOK)
+	ai.waitForCall(t)
+	stop()
+	s.passTime()
+	s.startWorker(ai)
+	ai.waitForCall(t)
+
+	testkit.Exec(t, s.db, "UPDATE river.river_job SET state = 'available', scheduled_at = now() WHERE kind = 'ai.generate' AND state = 'running'")
+	testkit.Eventually(t, testWait, "the extra attempt to end", func() bool {
+		return testkit.Query[bool](t, s.db, "SELECT state NOT IN ('available', 'running') FROM river.river_job WHERE kind = 'ai.generate'")
+	})
+	if got := v.campaign(id); got.Generation.Status != "running" {
+		t.Fatalf("the extra attempt ended the call: %+v", got.Generation)
+	}
+	ai.answer <- struct{}{}
+	if got := v.settled(id); got.Status != "ready" {
+		t.Errorf("%+v", got)
+	}
+	if n := ai.calls.Load(); n != 2 {
+		t.Errorf("%d ai calls, want 2", n)
 	}
 }
 

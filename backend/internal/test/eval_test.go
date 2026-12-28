@@ -16,6 +16,7 @@ import (
 	"text/tabwriter"
 
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest"
 
 	"smart-campaign-composer/internal/application/composer"
 	"smart-campaign-composer/internal/domain"
@@ -59,7 +60,7 @@ func TestEval_RealAI(t *testing.T) {
 
 func newEvalAI(t *testing.T, model, key, url string) *llm.Live {
 	t.Helper()
-	ai, err := llm.NewLive(t.Context(), llm.LiveOptions{Key: key, Model: model, Policy: testPolicy, BaseURL: url, Log: zap.NewNop()})
+	ai, err := llm.NewLive(t.Context(), llm.LiveOptions{Key: key, Model: model, Policy: testPolicy, BaseURL: url, Log: zaptest.NewLogger(t, zaptest.Level(zap.WarnLevel))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,10 +152,10 @@ func generate(ctx context.Context, store *postgres.DB, ai composer.LLM, c evalCa
 		if state.GenerationID == nil || (state.Rule != nil && !c.needsTexts()) {
 			return campaign, nil
 		}
-		if err := generator.Generate(ctx, *state.GenerationID); err != nil {
+		if _, err := generator.Generate(ctx, *state.GenerationID); err != nil {
 			return campaign, err
 		}
-		done, err := store.Generation(ctx, *state.GenerationID)
+		done, _, err := store.Generation(ctx, *state.GenerationID)
 		if err != nil {
 			return campaign, err
 		}

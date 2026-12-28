@@ -3,6 +3,7 @@ package river
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -139,8 +140,8 @@ func (m *errorLog) Work(ctx context.Context, job *rivertype.JobRow, next func(co
 		obs.Count(ctx, obs.RescuedJobs, 1, "kind", job.Kind)
 	}
 	err := next(ctx)
-	if err == nil {
-		return nil
+	if err == nil || errors.Is(err, &rivertype.JobSnoozeError{}) {
+		return err
 	}
 	level := zapcore.WarnLevel
 	if job.Attempt >= job.MaxAttempts {

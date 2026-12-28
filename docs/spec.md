@@ -64,7 +64,7 @@ Kampanyanın durumu, onu değiştiren transaction'da koşullu olarak yazılır; 
 | `deliveries` | `id`, `campaign_id`, `customer_id`, `channel`, `status`, `reason`, `attempts`, `ambiguous_attempts`, `not_found_answers`, `next_attempt_at`, `batch_id`, `provider_sent_at`, `next_check_at`. Unique: `campaign_id + customer_id + channel` |
 | `webhook_events` | `event_id` (PK), `delivery_id`, `batch_id`, `status`, `error_code`, `occurred_at`, `received_at`, `processed_at`. Telefon, email ve ham gövde saklanmaz |
 | `channel_state` | `channel`, `next_send_at`, `turn_no`, `paused_until`, `pause_reason`, `consecutive_failures` |
-| `ai_calls` | `id`, `campaign_id`, `kind`, `instruction`, `model`, `status` (`queued`, `running`, `succeeded`, `failed`), `runs`, `retry_base`, `raw_response`, `corrected`, `error`, token sayıları, `cost_usd`. Bir satır bir üretimdir; otomatik düzeltme ve retry aynı satıra eklenir |
+| `ai_calls` | `id`, `campaign_id`, `kind`, `instruction`, `model`, `status` (`queued`, `running`, `succeeded`, `failed`), `runs`, `run_started_at`, `retry_base`, `raw_response`, `corrected`, `error`, token sayıları, `cost_usd`. Bir satır bir üretimdir; otomatik düzeltme ve retry aynı satıra eklenir |
 | `ai_budget` | `day`, `reserved_usd`, `spent_usd` |
 
 - `campaigns.channels` seçili kanalları tutar; kapatılan kanalın metni silinmez. `email_content` konu, başlık, paragraflar ve buton yazısını ayrı alanlar olarak saklar (D30).
@@ -226,12 +226,12 @@ Ekran key'i niyet başına üretir. Bağlantı hatasında aynı key ile tekrar d
 `ai.generate` işi ayrı bir River kuyruğundadır. İşin içinde yalnızca üretim ID'si bulunur. Zaman aşımı 2 dakikadır.
 
 1. **Kayıtlı yanıt:** `raw_response` doluysa 5. adıma geçilir. Boşsa ve Valkey'de bu üretimin `retry_base`'den büyük numaralı bir çalıştırmasının `done` kaydı varsa oradaki yanıt Postgres'e yazılır ve 5. adıma geçilir.
-2. **Çağrı hakkı:** Koşullu `UPDATE` ile `runs` artırılır. `runs - retry_base` 2'yi aşacaksa üretim `failed` olur. `runs` hiç sıfırlanmaz. Bu sayı River'ın deneme sayısından bağımsızdır.
+2. **Çağrı hakkı:** Koşullu `UPDATE` ile `runs` artırılır. Aynı yazmada `run_started_at`, Postgres saatiyle çalıştırmanın başlangıcı olur. `runs - retry_base` 2'yi aşacaksa: son çalıştırma başlayalı 150 saniye geçmediyse iş kalan süre kadar ertelenir, geçtiyse üretim `failed` olur. `runs` hiç sıfırlanmaz. Bu sayı River'ın deneme sayısından bağımsızdır.
 3. **Akış:** AI çağrılır. Gelen JSON'dan ayıklanan metin parçaları 50 ms'de bir birleştirilip `gen:{id}:{run}` Valkey Stream'ine yazılır. Yanıt tamamlanınca ham hali `done` kaydı olarak eklenir. Stream 1 saat sonra silinir.
 4. **Ham yanıt** doğrulanmadan önce Postgres'e yazılır.
 5. **Sonuç** doğrulanır. Kampanya, üretim satırı ve kilit tek transaction'da güncellenir. İçerik üretimi gerekiyorsa sonraki `ai.generate` işi aynı transaction'da eklenir ve kilit korunur.
 
-Sonuç yalnızca `generation_id` ve `runs` hâlâ bu çalıştırmaya aitse yazılır; takılıp sonradan uyanan iş bir şey değiştirmez. AI'ın döndürdüğü hatalar River tekrarı başlatmaz, işin içinde ele alınır.
+Sonuç yalnızca `generation_id` ve `runs` hâlâ bu çalıştırmaya aitse yazılır; takılıp sonradan uyanan iş bir şey değiştirmez. Dakikalık kontrol, işi kalmamış üretimi `interrupted` ile bitirir; son çalıştırması 150 saniyeden yeniyse dokunmaz (D27). AI'ın döndürdüğü hatalar River tekrarı başlatmaz, işin içinde ele alınır.
 
 **Ekran:** `api` stream'i okuyup SSE ile iletir (§8, SSE olayları). `api` ayrıca üretimin durumunu saniyede bir Postgres'ten okur; bitişi ve son metni oradan alır.
 

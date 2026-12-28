@@ -17,7 +17,8 @@ import (
 // GeneratorStore is what the queued AI work needs. Its boolean results mean the same as those of Store.
 type GeneratorStore interface {
 	Campaign(ctx context.Context, id domain.CampaignID) (domain.Campaign, error)
-	Generation(ctx context.Context, id domain.GenerationID) (domain.Generation, error)
+	// Generation also returns the database's time, because the clocks of the workers may differ.
+	Generation(ctx context.Context, id domain.GenerationID) (domain.Generation, time.Time, error)
 
 	// SaveProgress stores a running generation and adds what the call has used.
 	SaveProgress(ctx context.Context, before, after domain.Generation, spent Spent) (bool, error)
@@ -40,6 +41,7 @@ type GeneratorStore interface {
 type Held struct {
 	Campaign   domain.Campaign
 	Generation domain.Generation
+	ReadAt     time.Time
 }
 
 // Drafts holds the live text while the AI writes. It only helps: every failure is survivable.
@@ -71,27 +73,34 @@ var errNotOurs = errors.New("composer: generation belongs to another run")
 
 // Generate works on one generation until it has a result. It may be called again after a crash: a stored
 // answer is used before the AI is asked once more. Only unfinished work returns an error; a refusal by
-// the AI is a result.
-func (w *Generator) Generate(ctx context.Context, id domain.GenerationID) (err error) {
-	g, err := w.store.Generation(ctx, id)
+// the AI is a result. A positive again asks for another call after that time: the last allowed run may
+// still answer, or may have died.
+func (w *Generator) Generate(ctx context.Context, id domain.GenerationID) (again time.Duration, err error) {
+	g, now, err := w.store.Generation(ctx, id)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	ctx, span := obs.Start(ctx, "composer.generate", obs.Campaign(g.CampaignID()), obs.Generation(id))
 	defer func() { obs.End(span, err) }()
 	c, err := w.store.Campaign(ctx, g.CampaignID())
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if !g.IsActive() || !c.IsLockedBy(id) {
-		return nil
+		return 0, nil
 	}
-	job := &generation{Generator: w, campaign: c, row: g, deadline: time.Now().Add(callTime)}
-	if err := job.run(ctx); !errors.Is(err, errNotOurs) {
-		return err
+	job := &generation{Generator: w, campaign: c, row: g, readAt: now, deadline: time.Now().Add(callTime)}
+	switch err := job.run(ctx); {
+	case errors.Is(err, domain.ErrStillRunning):
+		again = g.RunLeft(now)
+		w.log.Warn("ai run may still answer", obs.Ctx(ctx), zap.Duration("again_in", again))
+		return again, nil
+	case errors.Is(err, errNotOurs):
+		w.log.Warn("late ai result dropped", obs.Ctx(ctx))
+		return 0, nil
+	default:
+		return 0, err
 	}
-	w.log.Warn("late ai result dropped", obs.Ctx(ctx))
-	return nil
 }
 
 // generation is the state of one run of Generate.
@@ -99,6 +108,7 @@ type generation struct {
 	*Generator
 	campaign domain.Campaign
 	row      domain.Generation
+	readAt   time.Time
 	deadline time.Time
 	attempts int
 }
@@ -143,7 +153,9 @@ func (j *generation) ensureAnswer(ctx context.Context) (domain.GenerationError, 
 		}
 	}
 	started := j.row
-	if err := started.StartRun(); err != nil {
+	if err := started.StartRun(j.readAt); errors.Is(err, domain.ErrStillRunning) {
+		return "", err
+	} else if err != nil {
 		return domain.AIInterrupted, nil //nolint:nilerr // the failure code is the result
 	}
 	if err := j.save(ctx, Spent{}, func(g *domain.Generation) { *g = started }); err != nil {

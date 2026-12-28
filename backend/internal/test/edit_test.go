@@ -315,7 +315,8 @@ func TestRevise_LocksEverythingElse(t *testing.T) {
 		t.Errorf("%d ai calls, want 3", n)
 	}
 
-	// The job disappears while the AI still writes: the lock opens and the late text is dropped.
+	// The job disappears while the AI still writes. The lock opens once no answer can come any more, and a
+	// text that comes even later is dropped.
 	testkit.Exec(t, s.db, "UPDATE river.river_job SET state = 'cancelled', finalized_at = now() WHERE kind = 'ai.generate' AND finalized_at IS NULL")
 	store, stop, err := openStore(t.Context(), s.db.URL)
 	if err != nil {
@@ -323,6 +324,13 @@ func TestRevise_LocksEverythingElse(t *testing.T) {
 	}
 	defer stop()
 	generator := composer.NewGenerator(store, nil, nil, 0, s.log)
+	if err := generator.ReleaseOrphans(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if now := v.campaign(was.ID); now.Generation.Status != "running" {
+		t.Fatalf("a call that may still answer was ended: %+v", now.Generation)
+	}
+	s.passTime()
 	if err := generator.ReleaseOrphans(t.Context()); err != nil {
 		t.Fatal(err)
 	}

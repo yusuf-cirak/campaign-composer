@@ -12,6 +12,14 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D26, D27.
 - Valkey pub/sub: aynı nedenle elendi. Valkey Stream geçmişi tuttuğu için ekran son aldığı parçadan devam eder.
 - Yanıtı yalnızca Valkey'de saklamak: Valkey yeniden başlarsa parası ödenmiş sonuç kaybolur.
 
+## Geç yazılan iş sonucu
+
+River sonucu yazarken işin kaçıncı deneme olduğuna bakmaz. Bir worker Postgres'i 60 saniyeden uzun göremezse geç yazdığı hata, başka worker'da süren AI çağrısını bitiriyor ve ödenmiş yanıt atılıyordu (28 Aralık 2026'da gerçek bağlantı kopmasıyla üretildi, 5/5). Üretimin başlangıç saatine bakmak seçildi (D27). Elenenler:
+
+- Kabul edip yazmak: nadirdir, ama pazarlamacı başarısız kampanya görür ve iki çağrının parası gider.
+- Bütün işlerde deneme numarasını kontrol etmek veya `river_job` üzerine trigger yazmak: gönderim ve webhook zaten toparlanıyor; kazancı az, her River sürümünde yeniden denenmesi gerekir.
+- Fazladan denemenin işi hatasız bitirmesi: ikinci worker da çökerse kaydedilmiş yanıta bakacak iş kalmaz. Bunun yerine iş, süre dolunca yeniden çalışmak üzere ertelenir.
+
 ## Başkaları nasıl yapıyor
 
 - [OpenAI background mode](https://developers.openai.com/api/docs/guides/background): üretim bağlantıdan bağımsız sürer, istemci son sıra numarasından devam eder.

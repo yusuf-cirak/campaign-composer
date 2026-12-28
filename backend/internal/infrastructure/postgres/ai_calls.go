@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -14,12 +15,14 @@ import (
 )
 
 const generationColumns = `id, campaign_id, kind, coalesce(instruction, ''), status, runs, retry_base, raw_response,
-	corrected, coalesce(error, '')`
+	corrected, coalesce(error, ''), run_started_at`
 
-func scanGeneration(row pgx.Row) (domain.Generation, error) {
+func scanGeneration(row pgx.Row, more ...any) (domain.Generation, error) {
 	var s domain.GenerationState
-	err := row.Scan(&s.ID, &s.CampaignID, &s.Kind, &s.Instruction, &s.Status, &s.Runs, &s.RetryBase, &s.RawResponse,
-		&s.IsCorrected, &s.Failure)
+	err := row.Scan(append([]any{
+		&s.ID, &s.CampaignID, &s.Kind, &s.Instruction, &s.Status, &s.Runs, &s.RetryBase, &s.RawResponse,
+		&s.IsCorrected, &s.Failure, &s.RunStarted,
+	}, more...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.Generation{}, domain.ErrNotFound
 	}
@@ -29,8 +32,10 @@ func scanGeneration(row pgx.Row) (domain.Generation, error) {
 	return domain.RestoreGeneration(s)
 }
 
-func (db *DB) Generation(ctx context.Context, id domain.GenerationID) (domain.Generation, error) {
-	return scanGeneration(db.pool.QueryRow(ctx, "SELECT "+generationColumns+" FROM ai_calls WHERE id = $1", id))
+func (db *DB) Generation(ctx context.Context, id domain.GenerationID) (g domain.Generation, now time.Time, err error) {
+	g, err = scanGeneration(db.pool.QueryRow(ctx,
+		"SELECT "+generationColumns+", statement_timestamp() FROM ai_calls WHERE id = $1", id), &now)
+	return g, now, err
 }
 
 // LatestGeneration is the one the screen shows: the running one, or else the last one.
@@ -96,10 +101,11 @@ func saveGeneration(ctx context.Context, tx *transaction, before, after domain.G
 	was, s := before.State(), after.State()
 	tag, err := tx.Exec(ctx, `UPDATE ai_calls SET status = $5, runs = $6, retry_base = $7, raw_response = $8,
 		corrected = $9, error = nullif($10, ''), model = coalesce(nullif($11, ''), model),
-		input_tokens = input_tokens + $12, output_tokens = output_tokens + $13, cost_usd = cost_usd + $14::float8::numeric
+		input_tokens = input_tokens + $12, output_tokens = output_tokens + $13, cost_usd = cost_usd + $14::float8::numeric,
+		run_started_at = $15
 		WHERE id = $1 AND runs = $2 AND status = $3 AND corrected = $4`,
 		s.ID, was.Runs, was.Status, was.IsCorrected, s.Status, s.Runs, s.RetryBase, s.RawResponse,
-		s.IsCorrected, s.Failure, used.Model, used.InputTokens, used.OutputTokens, used.CostUSD)
+		s.IsCorrected, s.Failure, used.Model, used.InputTokens, used.OutputTokens, used.CostUSD, s.RunStarted)
 	if err != nil {
 		return false, fmt.Errorf("saving generation: %w", err)
 	}
@@ -165,12 +171,15 @@ func (db *DB) OrphanGenerations(ctx context.Context) ([]composer.Held, error) {
 	if err != nil || len(campaigns) == 0 {
 		return nil, err
 	}
-	rows, err := db.pool.Query(ctx, "SELECT "+generationColumns+" FROM ai_calls WHERE id = ANY($1)",
+	rows, err := db.pool.Query(ctx, "SELECT "+generationColumns+", statement_timestamp() FROM ai_calls WHERE id = ANY($1)",
 		column(campaigns, func(c domain.Campaign) *domain.GenerationID { return c.State().GenerationID }))
 	if err != nil {
 		return nil, fmt.Errorf("reading orphan generations: %w", err)
 	}
-	generations, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.Generation, error) { return scanGeneration(row) })
+	var readAt time.Time
+	generations, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.Generation, error) {
+		return scanGeneration(row, &readAt)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("reading orphan generations: %w", err)
 	}
@@ -178,7 +187,7 @@ func (db *DB) OrphanGenerations(ctx context.Context) ([]composer.Held, error) {
 	for _, c := range campaigns {
 		for _, g := range generations {
 			if c.IsLockedBy(g.ID()) {
-				held = append(held, composer.Held{Campaign: c, Generation: g})
+				held = append(held, composer.Held{Campaign: c, Generation: g, ReadAt: readAt})
 			}
 		}
 	}

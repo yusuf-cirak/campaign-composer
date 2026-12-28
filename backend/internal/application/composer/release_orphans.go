@@ -10,7 +10,8 @@ import (
 	"smart-campaign-composer/internal/obs"
 )
 
-// ReleaseOrphans fails the generations whose job is gone, for example after its last attempt crashed.
+// ReleaseOrphans fails the generations whose job is gone, for example after its last attempt crashed. A run
+// that may still answer is left alone, because River can close the job of a run that is still going.
 // Otherwise the campaign would stay locked for ever. If one of them ends on its own meanwhile, all wait
 // for the next run.
 func (w *Generator) ReleaseOrphans(ctx context.Context) (err error) {
@@ -18,7 +19,7 @@ func (w *Generator) ReleaseOrphans(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	held = slices.DeleteFunc(held, func(h Held) bool { return !h.Generation.IsActive() })
+	held = slices.DeleteFunc(held, func(h Held) bool { return !h.Generation.IsActive() || h.Generation.RunLeft(h.ReadAt) > 0 })
 	if len(held) == 0 {
 		return nil
 	}

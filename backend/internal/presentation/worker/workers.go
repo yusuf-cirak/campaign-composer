@@ -89,7 +89,11 @@ type generate struct {
 func (*generate) Timeout(*river.Job[jobs.GenerateArgs]) time.Duration { return jobs.GenerateTimeout }
 
 func (w *generate) Work(ctx context.Context, job *river.Job[jobs.GenerateArgs]) error {
-	return w.generator.Generate(ctx, job.Args.GenerationID)
+	again, err := w.generator.Generate(ctx, job.Args.GenerationID)
+	if err != nil || again == 0 {
+		return err
+	}
+	return river.JobSnooze(again)
 }
 
 // Periodic lists the jobs that start on a clock. River's leader inserts them once for all workers.

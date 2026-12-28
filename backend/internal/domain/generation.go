@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // GenerationKind tells what one AI generation produces.
@@ -49,6 +50,9 @@ func (e GenerationError) NeedsNewAnswer() bool {
 // maxRunsPerTry allows one more AI call after a crash.
 const maxRunsPerTry = 2
 
+// LongestRun is how long after its start a run may still save an answer. Until then nobody treats it as lost.
+const LongestRun = 150 * time.Second
+
 // Generation is one row of ai_calls. Its state changes only through methods.
 type Generation struct {
 	id          GenerationID
@@ -61,6 +65,7 @@ type Generation struct {
 	rawResponse *string
 	isCorrected bool
 	failure     GenerationError
+	runStarted  *time.Time
 }
 
 // GenerationState is the stored form of a Generation.
@@ -75,6 +80,7 @@ type GenerationState struct {
 	RawResponse *string
 	IsCorrected bool // the single correction call of this try was used
 	Failure     GenerationError
+	RunStarted  *time.Time // when the last run began, by the database's clock
 }
 
 func NewGeneration(id GenerationID, campaign CampaignID, kind GenerationKind, instruction string) Generation {
@@ -91,7 +97,7 @@ func RestoreGeneration(s GenerationState) (Generation, error) {
 	return Generation{
 		id: s.ID, campaignID: s.CampaignID, kind: s.Kind, instruction: s.Instruction, status: s.Status,
 		runs: s.Runs, retryBase: s.RetryBase, rawResponse: s.RawResponse,
-		isCorrected: s.IsCorrected, failure: s.Failure,
+		isCorrected: s.IsCorrected, failure: s.Failure, runStarted: s.RunStarted,
 	}, nil
 }
 
@@ -99,7 +105,7 @@ func (g Generation) State() GenerationState {
 	return GenerationState{
 		ID: g.id, CampaignID: g.campaignID, Kind: g.kind, Instruction: g.instruction, Status: g.status,
 		Runs: g.runs, RetryBase: g.retryBase, RawResponse: g.rawResponse,
-		IsCorrected: g.isCorrected, Failure: g.failure,
+		IsCorrected: g.isCorrected, Failure: g.failure, RunStarted: g.runStarted,
 	}
 }
 
@@ -119,18 +125,35 @@ func (g Generation) IsActive() bool {
 // WasRestarted tells the screen that writing started over after a crash.
 func (g Generation) WasRestarted() bool { return g.runs-g.retryBase > 1 }
 
-// ErrNoRunsLeft means both runs of this try were cut off.
-var ErrNoRunsLeft = errors.New("domain: no ai runs left")
+// RunLeft is how long the last run may still save an answer, or 0. A clock that went back does not give it
+// more than the usual time.
+func (g Generation) RunLeft(now time.Time) time.Duration {
+	if g.status != GenerationRunning || g.runStarted == nil {
+		return 0
+	}
+	return max(LongestRun-now.Sub(*g.runStarted).Abs(), 0)
+}
+
+var (
+	// ErrNoRunsLeft means both runs of this try were cut off.
+	ErrNoRunsLeft = errors.New("domain: no ai runs left")
+	// ErrStillRunning means the last allowed run may still answer.
+	ErrStillRunning = errors.New("domain: last ai run may still answer")
+)
 
 // StartRun claims the right to call the AI once.
-func (g *Generation) StartRun() error {
+func (g *Generation) StartRun(now time.Time) error {
 	if !g.IsActive() {
 		return ErrNotEditable
 	}
 	if g.runs-g.retryBase >= maxRunsPerTry {
+		if g.RunLeft(now) > 0 {
+			return ErrStillRunning
+		}
 		return ErrNoRunsLeft
 	}
 	g.runs++
+	g.runStarted = &now
 	g.status = GenerationRunning
 	return nil
 }

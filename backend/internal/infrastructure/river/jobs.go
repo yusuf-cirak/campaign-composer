@@ -31,7 +31,7 @@ func SendQueue(channel domain.Channel) string { return "send_" + string(channel)
 const (
 	SendTimeout        = 30 * time.Second
 	SendRescueAfter    = time.Minute
-	GenerateTimeout    = 2 * time.Minute
+	GenerateTimeout    = domain.LongestRun - 30*time.Second // a run is over before anybody treats it as lost
 	PrepareTimeout     = 5 * time.Minute
 	PrepareMaxAttempts = 5
 	defaultTimeout     = time.Minute
