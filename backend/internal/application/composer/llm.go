@@ -28,6 +28,8 @@ type Call struct {
 	SMS         *domain.SMSContent
 	Email       *domain.EmailContent
 	Correction  *Correction
+	// IsScenario marks the campaign of a scenario run, which must never cost money.
+	IsScenario bool
 }
 
 // Correction asks for a better answer after an invalid one.

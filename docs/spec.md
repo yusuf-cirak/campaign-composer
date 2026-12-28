@@ -767,15 +767,16 @@ Provider koşu sürerken yeniden başlarsa (açılış kimliği değişir) koşu
 - **Kişi kişi:** Provider'ın son durumu `deliveries` satırıyla `delivery_id` üzerinden eşleşir; `failed` nedeni hata koduna uyar.
 - **Sayılar:** `campaign_stats` = `deliveries` sayımı = `api`'nin döndürdüğü.
 - **Çift mesaj:** Aynı adres ve kanalda ikinci kabul, yalnızca önceki "telefona ulaşılamadı" ile bittiyse geçerlidir.
-- **İzin:** İzin değiştirici açık kalır. `runner` değişen izinleri saniyede bir okuyup saklar; okuma 2 dakikadan uzun kesilirse söz "denenmedi" olur. Sınır `batch_id` içindeki saattir (D66).
+- **İzin:** İzin değiştirici açık kalır. `runner` değişen izinleri saniyede bir okuyup saklar; okuma 2 dakikadan uzun kesilirse söz "denenmedi" olur. Sınır `batch_id` içindeki saattir, 1 saniyelik commit payıyla (D66).
 - **Süre:** "Sürdü" anı, provider'ın o kanalda sonradan kabul ettiği ilk mesajdır; başka kampanyanın mesajı da sayılır. Kanalda gönderilecek kimse kalmadıysa "denenmedi" olur.
 - **İlk soru:** `runner`, sistemin yazdığı saati kanıt olarak saklar, sonra kendi `provider_sent` satırlarında `next_check_at`'i 20 saniyeye çeker. Kurala uymayan gerçek süre ✗ olur.
 - **AI çağrıları:** Tanık sahte AI'dır. Yazmaya başlanan veya askıda kalan çağrı "ücretli" sayılır, 529 sayılmaz.
+- **Sonuç** `kept`, `known_limit`, `untested` veya `broken` olur. Hüküm temizlikten önce bir kez verilir ve koşu dosyasına yazılır.
 - Söz başına en fazla 20 örnek `delivery` kimliği ve toplam sayı saklanır.
 
 ### Sahte AI
 
-`runner` içinde, Claude'un akış biçimini konuşur. `worker` yalnızca koşunun sabit metninden açılan kampanyayı ona yollar: ayrı `llm.Live` istemcisi, uydurma anahtar, sıfır fiyat. Adresini Compose verir. Diğer kampanyalar etkilenmez.
+`runner` içinde, Claude'un akış biçimini konuşur. AI yazarken ölüp yeniden açılan `runner`, düşen üretimi normal API ile tekrar dener. `worker` yalnızca koşunun sabit metninden açılan kampanyayı ona yollar: ayrı `llm.Live` istemcisi, uydurma anahtar, sıfır fiyat. Adresini Compose verir. Diğer kampanyalar etkilenmez.
 
 ### `gate`
 
@@ -805,7 +806,7 @@ nginx `/api/scenario/` yolunu `runner`'a verir (`events` için buffering kapalı
 | GET | `/api/scenario/runs/:id/events` | SSE: her bağlantıda ve her değişiklikte `state`, 15 saniyede bir `ping` |
 | POST | `/api/scenario/runs/:id/stop` | Durdurur |
 
-- Başka koşu veya kampanya sürüyorsa 409, izin verilmeyen arıza, süre veya birleşim 422 döner.
+- Başka koşu (`run_active`) veya kampanya (`campaign_active`) sürüyorsa 409, bitmiş koşuyu durdurmak 409 (`run_not_active`), izin verilmeyen arıza, süre veya birleşim 422 döner.
 - Bütün koşuları her tarayıcı görür; kampanya bağlantısı yalnızca koşuyu başlatan kimliğe döner.
 
 ### Olaylar

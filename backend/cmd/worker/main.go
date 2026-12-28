@@ -88,17 +88,33 @@ func run() error {
 	return bootstrap.Run(ctx, func(ctx context.Context) error { return river.Run(ctx, client, drain) })
 }
 
-// newAI picks the real AI when there is a key, and the ready-made answers otherwise.
-func newAI(ctx context.Context, cfg config.Worker, log *zap.Logger) (composer.LLM, func(), error) {
-	if !cfg.AIKey.IsSet() {
-		return llm.Mock{Pace: mockPace}, func() {}, nil
+// newAI picks the real AI when there is a key, and the ready-made answers otherwise. Scenario runs never
+// reach the real one.
+func newAI(ctx context.Context, cfg config.Worker, log *zap.Logger) (_ composer.LLM, closeAll func(), err error) {
+	policy := domain.ContentPolicy{AllowedDomains: cfg.AllowedDomains}
+	router := llm.Router{Usual: llm.Mock{Pace: mockPace}, Scenario: llm.Mock{Pace: mockPace}}
+	var open []*llm.Live
+	closeAll = func() {
+		for _, live := range open {
+			live.Close()
+		}
 	}
-	live, err := llm.NewLive(ctx, llm.LiveOptions{
-		Key: cfg.AIKey.Reveal(), Provider: cfg.AIProvider, Model: cfg.AIModel, Log: log,
-		Policy: domain.ContentPolicy{AllowedDomains: cfg.AllowedDomains},
-	})
-	if err != nil {
-		return nil, nil, err
+	if cfg.AIKey.IsSet() {
+		live, err := llm.NewLive(ctx, llm.LiveOptions{
+			Key: cfg.AIKey.Reveal(), Provider: cfg.AIProvider, Model: cfg.AIModel, Log: log, Policy: policy,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		open, router.Usual = append(open, live), live
 	}
-	return live, live.Close, nil
+	if cfg.ScenarioAIURL != "" {
+		live, err := llm.NewScenario(ctx, cfg.ScenarioAIURL, policy, log)
+		if err != nil {
+			closeAll()
+			return nil, nil, err
+		}
+		open, router.Scenario = append(open, live), live
+	}
+	return router, closeAll, nil
 }

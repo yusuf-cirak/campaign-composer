@@ -33,6 +33,7 @@ type Claude struct {
 	URL    string
 	mu     sync.Mutex
 	bodies []string
+	keys   []string
 }
 
 // NewClaude answers the nth request (from 1) with reply.
@@ -43,6 +44,7 @@ func NewClaude(t testing.TB, reply func(n int, body string) ClaudeReply) *Claude
 		raw, _ := io.ReadAll(r.Body)
 		c.mu.Lock()
 		c.bodies = append(c.bodies, string(raw))
+		c.keys = append(c.keys, r.Header.Get("X-Api-Key"))
 		n := len(c.bodies)
 		c.mu.Unlock()
 		reply(n, string(raw)).write(w, r)
@@ -57,6 +59,13 @@ func (c *Claude) Requests() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]string(nil), c.bodies...)
+}
+
+// Keys returns the keys the requests came with.
+func (c *Claude) Keys() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.keys...)
 }
 
 func (a ClaudeReply) write(w http.ResponseWriter, r *http.Request) {

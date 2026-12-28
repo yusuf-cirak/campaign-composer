@@ -232,9 +232,43 @@ var Examples = []Example{
 	},
 }
 
+// Scenario is the campaign of a scenario run. Its text is not in Examples, so no screen offers it, but
+// test mode accepts it. The worker sends its AI calls to the free AI of the scenario runner.
+var Scenario = Example{
+	Title: "Senaryo koşusu",
+	Prompt: "Senaryo koşusu: Son 90 günde alışveriş yapan müşterilere hem SMS hem email ile " +
+		"%10 indirim duyur.",
+	Answer: RuleAnswer{
+		IsCampaign: true,
+		Channels:   []domain.Channel{domain.SMS, domain.Email},
+		Rule:       every(behavior("purchase", 90, domain.OpGte, 1)),
+		Brief: domain.Brief{
+			Offer: "Senaryo koşusu: %10 indirim", DiscountPercent: percent(10),
+			Tone: "sade", Goal: "Gönderimin arızalar altında denenmesi",
+		},
+	},
+	SMS: "Bir sonraki alışverişinde %10 indirim seni bekliyor.",
+	Email: domain.EmailContent{
+		Subject:    "%10 indirimin hazır",
+		Heading:    "Bir sonraki alışverişinde %10 indirim",
+		Paragraphs: []string{"Merhaba {{first_name}}, %10 indirimin seni bekliyor."},
+		ButtonText: "İndirimi kullan",
+	},
+	SMS2: "%10 indirim seni bekliyor.",
+	Email2: domain.EmailContent{
+		Subject:    "%10 indirim seni bekliyor",
+		Heading:    "%10 indirimin hazır",
+		Paragraphs: []string{"Merhaba {{first_name}}, %10 indirimini kullanabilirsin."},
+		ButtonText: "İndirimi kullan",
+	},
+}
+
 // FindExample matches the text exactly, except for surrounding space.
 func FindExample(prompt string) (Example, bool) {
 	prompt = strings.TrimSpace(prompt)
+	if prompt == Scenario.Prompt {
+		return Scenario, true
+	}
 	i := slices.IndexFunc(Examples, func(e Example) bool { return e.Prompt == prompt })
 	if i < 0 {
 		return Example{}, false

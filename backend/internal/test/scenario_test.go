@@ -1,0 +1,632 @@
+package test
+
+import (
+	"bufio"
+	"context"
+	"encoding/json/v2"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/bootstrap"
+	"smart-campaign-composer/internal/infrastructure/config"
+	"smart-campaign-composer/internal/infrastructure/llm"
+	"smart-campaign-composer/internal/scenario"
+	"smart-campaign-composer/internal/test/testkit"
+
+	"go.uber.org/zap"
+)
+
+// runnerEnv holds the runner's settings when it is a process of its own.
+const runnerEnv = "SCC_TEST_RUNNER"
+
+type runnerSettings struct {
+	Addr, AI, DB, API, Provider, Gate, Dir string
+	Settle                                 int // seconds
+}
+
+func runRunner(ctx context.Context, s runnerSettings, log *zap.Logger) error {
+	r, err := scenario.New(ctx, config.Runner{
+		HTTPAddr: s.Addr, AIAddr: s.AI, DatabaseURL: config.NewSecret(s.DB), APIURL: s.API,
+		ProviderURL: s.Provider, GateURL: s.Gate, GrafanaPort: 3300, RunsDir: s.Dir, SettleTime: time.Duration(s.Settle) * time.Second,
+	}, log)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	return bootstrap.Run(ctx, r.Serve, r.ServeAI, r.Play)
+}
+
+// fakeGate stands in for Docker. It notes what it was asked for.
+type fakeGate struct {
+	URL   string
+	mu    sync.Mutex
+	asked []string
+}
+
+func startFakeGate(t testing.TB) *fakeGate {
+	g := &fakeGate{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if r.Method == http.MethodPost {
+			g.asked = append(g.asked, r.URL.Path)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		_, _ = w.Write([]byte(`{"is_docker_available":true,"containers":[]}`))
+	}))
+	t.Cleanup(server.Close)
+	g.URL = server.URL
+	return g
+}
+
+func (g *fakeGate) requests() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.asked)
+}
+
+// scenarioStack is the application with a runner next to it.
+type scenarioStack struct {
+	*stack
+	gate     *fakeGate
+	settings runnerSettings
+}
+
+func newScenarioStack(t *testing.T, o stackOptions) *scenarioStack {
+	t.Helper()
+	ai := freeAddr(t)
+	free, err := llm.NewScenario(t.Context(), "http://"+ai, testPolicy, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(free.Close)
+	usual := o.ai
+	if usual == nil {
+		usual = llm.Mock{}
+	}
+	o.template, o.ai = testkit.Seeded, llm.Router{Usual: usual, Scenario: free}
+	s := &scenarioStack{stack: newStack(t, o), gate: startFakeGate(t)}
+	for _, channel := range domain.Channels {
+		s.provider.scenario(channel, fields{"webhooks": fields{"delay_ms": 10}})
+	}
+	s.settings = runnerSettings{
+		Addr: freeAddr(t), AI: ai, DB: s.db.URL, API: "http://" + s.addr, Provider: s.provider.URL,
+		Gate: s.gate.URL, Dir: t.TempDir(), Settle: 480,
+	}
+	return s
+}
+
+// shrink leaves so few people with consent that a run takes seconds.
+func (s *scenarioStack) shrink() {
+	s.Helper()
+	testkit.Exec(s, s.db, `UPDATE customer_consents SET allowed = false WHERE (customer_id, channel) NOT IN (
+		SELECT customer_id, channel FROM (SELECT k.customer_id, k.channel, row_number() OVER (PARTITION BY k.channel ORDER BY k.customer_id) AS n
+			FROM customer_consents k WHERE k.allowed AND EXISTS (SELECT 1 FROM customer_behaviors b WHERE b.customer_id = k.customer_id
+				AND b.behavior_type = 'purchase' AND b.occurred_at > now() - interval '80 days')) few WHERE n <= 150)`)
+}
+
+// startRunner runs it in this process until the end of the test.
+func (s *scenarioStack) startRunner() (stop func()) {
+	s.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- runRunner(ctx, s.settings, s.log) }()
+	stop = sync.OnceFunc(func() {
+		cancel()
+		if err := <-done; err != nil {
+			s.Error(err)
+		}
+	})
+	s.Cleanup(stop)
+	s.waitForRunner()
+	return stop
+}
+
+func (s *scenarioStack) waitForRunner() {
+	s.Helper()
+	testkit.Eventually(s, testWait, "the runner", func() bool {
+		response, err := http.Get("http://" + s.settings.Addr + "/api/scenario/runs")
+		if err != nil {
+			return false
+		}
+		_ = response.Body.Close()
+		return response.StatusCode == http.StatusOK
+	})
+}
+
+// at lets the same browser talk to the runner.
+func (s *scenarioStack) at(v *visitor) *visitor {
+	return &visitor{TB: v.TB, client: v.client, base: "http://" + s.settings.Addr + "/api/scenario"}
+}
+
+type runState struct {
+	ID         string  `json:"id"`
+	Status     string  `json:"status"`
+	Reason     string  `json:"reason"`
+	Result     string  `json:"result"`
+	WaitingFor string  `json:"waiting_for"`
+	CampaignID *string `json:"campaign_id"`
+	Numbers    *struct {
+		Channels []struct {
+			Channel domain.Channel
+			Status  string
+			Target  int64
+			Counts  map[string]int64
+		}
+	}
+	Events   []struct{ Source, Kind, Channel string }
+	Promises []struct {
+		Promise, Result, Reason    string
+		Checked, Broken, Undecided int
+		Samples                    []string
+	}
+}
+
+// keptAll reports every promise that the run did not prove.
+func (r runState) keptAll(t testing.TB) {
+	t.Helper()
+	if r.Status != "finished" || r.Reason != "" || r.Result != "kept" || len(r.Promises) < 5 {
+		t.Errorf("the run is %s %s %s", r.Status, r.Reason, r.Result)
+	}
+	for _, p := range r.Promises {
+		if p.Result != "kept" {
+			t.Errorf("%s", toJSON(t, p))
+		}
+	}
+}
+
+func parseRun(t testing.TB, body string) runState {
+	t.Helper()
+	var s runState
+	if err := json.Unmarshal([]byte(body), &s, json.MatchCaseInsensitiveNames(true)); err != nil {
+		t.Fatalf("%v: %s", err, body)
+	}
+	return s
+}
+
+func (r runState) has(kind string) (n int) {
+	for _, e := range r.Events {
+		if e.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *scenarioStack) begin(v *visitor) string {
+	s.Helper()
+	id := newKey()
+	s.at(v).post("/runs", "", fields{"id": id}, http.StatusOK)
+	return id
+}
+
+func (s *scenarioStack) run(v *visitor, id string) runState {
+	s.Helper()
+	return parseRun(s, s.at(v).get("/runs/"+id, http.StatusOK))
+}
+
+func (s *scenarioStack) ended(v *visitor, id string, within time.Duration) (last runState) {
+	s.Helper()
+	testkit.Eventually(s, within, "the run to end", func() bool {
+		last = s.run(v, id)
+		return last.Status != "running"
+	})
+	return last
+}
+
+func TestScenario_RunSendsItsCampaignInLiveMode(t *testing.T) {
+	t.Parallel()
+	real, server := liveAI(t, zap.NewNop(), ruleOrTexts(t, composer.Examples[0]))
+	s := newScenarioStack(t, stackOptions{isLive: true, ai: real})
+	stop := s.startRunner()
+	v := s.visitor()
+	id := s.begin(v)
+	got := s.ended(v, id, 4*time.Minute)
+	if got.Status != "finished" || got.Reason != "" || got.CampaignID == nil {
+		t.Fatalf("%s", toJSON(t, got))
+	}
+	got.keptAll(t)
+	for _, c := range got.Numbers.Channels {
+		want := map[domain.Channel]int64{domain.SMS: 3000, domain.Email: 5000}[c.Channel]
+		if c.Target != want || c.Counts["delivered"] != want {
+			t.Errorf("%s: %s", c.Channel, toJSON(t, c))
+		}
+	}
+	for kind, want := range map[string]int{"run_started": 1, "campaign_ready": 1, "launched": 1, "channel_ended": 2,
+		"promises_checked": 1, "run_ended": 1} {
+		if n := got.has(kind); n != want {
+			t.Errorf("%d events %s, want %d", n, kind, want)
+		}
+	}
+	if reserved, spent := s.budget(); len(server.Requests()) != 0 || reserved != 0 || spent != 0 {
+		t.Errorf("%d requests to the real ai, %v reserved, %v spent", len(server.Requests()), reserved, spent)
+	}
+	if list := v.get("/campaigns", http.StatusOK); !strings.Contains(list, *got.CampaignID) {
+		t.Error("the campaign is not in the list of the browser that started the run")
+	}
+	if other := s.run(s.visitor(), id); other.Status != "finished" || other.CampaignID != nil {
+		t.Errorf("another browser sees %s", toJSON(t, other))
+	}
+
+	s.checkRunFile(id)
+	stop()
+	s.startRunner()
+	if again := s.run(v, id); toJSON(t, again) != toJSON(t, got) {
+		t.Errorf("after a restart: %s", toJSON(t, again))
+	}
+}
+
+// checkRunFile looks for everything that a run must not keep.
+func (s *scenarioStack) checkRunFile(id string) {
+	s.Helper()
+	raw, err := os.ReadFile(filepath.Join(s.settings.Dir, id+".jsonl"))
+	if err != nil {
+		s.Fatal(err)
+	}
+	secrets := testkit.Query[[]string](s, s.db, `SELECT array_agg(DISTINCT v) FROM customers,
+		LATERAL unnest(ARRAY[phone, email, '"' || first_name || '"', '"' || last_name || '"']) v WHERE length(v) > 4`)
+	secrets = append(secrets, testkit.Query[string](s, s.db, "SELECT owner_id::text FROM campaigns LIMIT 1"))
+	for _, secret := range secrets {
+		if strings.Contains(string(raw), secret) {
+			s.Errorf("the file of the run holds %q", secret)
+		}
+		if strings.Contains(s.logged.String(), secret) {
+			s.Errorf("the log holds %q", secret)
+			break
+		}
+	}
+}
+
+func TestScenario_RefusesForeignPages(t *testing.T) {
+	t.Parallel()
+	s := newScenarioStack(t, stackOptions{noWorker: true})
+	s.startRunner()
+	_, port, _ := strings.Cut(s.settings.Addr, ":")
+	for name, tt := range map[string]struct {
+		host, origin string
+		status       int
+	}{
+		"own page":                     {"localhost:" + port, "http://localhost:" + port, http.StatusNotFound},
+		"no page":                      {"web", "", http.StatusNotFound},
+		"foreign origin":               {"localhost:" + port, "https://evil.example", http.StatusForbidden},
+		"other port":                   {"localhost:" + port, "http://localhost:1", http.StatusForbidden},
+		"sandboxed page":               {"localhost:" + port, "null", http.StatusForbidden},
+		"foreign host with own origin": {"evil.example:" + port, "http://evil.example:" + port, http.StatusForbidden},
+	} {
+		for _, method := range []string{http.MethodPost, http.MethodGet} {
+			path := "/api/scenario/runs/" + newKey()
+			if method == http.MethodPost {
+				path += "/stop"
+			}
+			request, err := http.NewRequest(method, "http://"+s.settings.Addr+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Host = tt.host
+			if tt.origin != "" {
+				request.Header.Set("Origin", tt.origin)
+			}
+			response, err := http.DefaultClient.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = response.Body.Close()
+			if response.StatusCode != tt.status {
+				t.Errorf("%s, %s: %d, want %d", name, method, response.StatusCode, tt.status)
+			}
+		}
+	}
+}
+
+func TestScenario_OneRunAtATime(t *testing.T) {
+	t.Parallel()
+	s := newScenarioStack(t, stackOptions{})
+	s.shrink()
+	// The oldest of these has to make room.
+	for i := range 100 {
+		old := newKey()
+		line := toJSON(t, fields{"at": time.Now().Add(time.Duration(i-200) * time.Hour), "start": fields{"run": old, "campaign": newKey(), "preset": ""}})
+		end := toJSON(t, fields{"at": time.Now(), "end": fields{"status": "finished"}})
+		if err := os.WriteFile(filepath.Join(s.settings.Dir, old+".jsonl"), []byte(line+"\n"+end+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.startRunner()
+	v := s.visitor()
+	runner := s.at(v)
+	runner.post("/runs", "", fields{"id": "x"}, http.StatusBadRequest)
+	stranger := &visitor{TB: t, client: http.DefaultClient, base: runner.base}
+	stranger.post("/runs", "", fields{"id": newKey()}, http.StatusBadRequest)
+
+	busy := s.addCampaign(people{domain.SMS: 5})
+	if body := runner.post("/runs", "", fields{"id": newKey()}, http.StatusConflict); !strings.Contains(body, "campaign_active") {
+		t.Error(body)
+	}
+	if meta := runner.get("/meta", http.StatusOK); !strings.Contains(meta, `"blocker":"campaign_active"`) {
+		t.Error(meta)
+	}
+	// The email of a completed campaign may still wait for its results.
+	testkit.Exec(t, s.db, "UPDATE deliveries SET status = 'provider_sent', batch_id = uuidv7(), provider_sent_at = now(), next_check_at = now() + interval '1 hour' WHERE campaign_id = $1", busy)
+	testkit.Exec(t, s.db, "UPDATE campaign_stats SET status = 'provider_sent' WHERE campaign_id = $1", busy)
+	testkit.Exec(t, s.db, "UPDATE campaign_channels SET status = 'completed', finished_at = now() WHERE campaign_id = $1", busy)
+	testkit.Exec(t, s.db, "UPDATE campaigns SET status = 'completed', finished_at = now() WHERE id = $1", busy)
+
+	id := newKey()
+	var wg sync.WaitGroup
+	for range 5 { // a double click
+		wg.Go(func() {
+			if r := runner.send(http.MethodPost, "/runs", "", fields{"id": id}); r.status != http.StatusOK {
+				t.Errorf("%d %s", r.status, r.body)
+			}
+		})
+	}
+	wg.Wait()
+	if body := runner.post("/runs", "", fields{"id": newKey()}, http.StatusConflict); !strings.Contains(body, "run_active") {
+		t.Error(body)
+	}
+	if got := s.ended(v, id, 2*testWait); got.Status != "finished" || got.Reason != "" {
+		t.Errorf("%s", toJSON(t, got))
+	}
+	if n := testkit.Query[int](t, s.db, "SELECT count(*) FROM campaigns WHERE prompt = $1", composer.Scenario.Prompt); n != 1 {
+		t.Errorf("%d campaigns", n)
+	}
+	runner.post("/runs", "", fields{"id": id}, http.StatusOK)
+	runner.post("/runs/"+id+"/stop", "", fields{}, http.StatusConflict)
+	files, err := os.ReadDir(s.settings.Dir)
+	if err != nil || len(files) != 100 {
+		t.Errorf("%d files are kept, %v", len(files), err)
+	}
+}
+
+func TestScenario_StopCleansUp(t *testing.T) {
+	t.Parallel()
+	s := newScenarioStack(t, stackOptions{})
+	s.startRunner()
+	v := s.visitor()
+	id := s.begin(v)
+	testkit.Eventually(t, testWait, "the sending to begin", func() bool { return len(s.provider.requests()) > 0 })
+	s.at(v).post("/runs/"+id+"/stop", "", fields{}, http.StatusOK)
+	got := s.ended(v, id, testWait)
+	if got.Status != "stopped" || got.Result != "" || len(got.Promises) != 0 || !slices.Equal(s.gate.requests(), []string{"/open"}) {
+		t.Errorf("%s, the gate was asked %v", toJSON(t, got), s.gate.requests())
+	}
+	testkit.Eventually(t, testWait, "the cancelled campaign to end", func() bool { return s.visitorStatus(*got.CampaignID) == "completed" })
+	if n := testkit.Query[int](t, s.db, "SELECT count(*) FROM campaign_channels WHERE status = 'cancelled' AND cancel_reason = 'user'"); n != 2 {
+		t.Errorf("%d channels cancelled", n)
+	}
+	if plan := s.plan(); strings.Contains(plan, `"is_running":true`) {
+		t.Errorf("the plan still runs: %s", plan)
+	}
+}
+
+// A run that does not come to rest is judged with what is missing, and then cleaned up.
+func TestScenario_LostPatienceBreaksPromises(t *testing.T) {
+	t.Parallel()
+	s := newScenarioStack(t, stackOptions{})
+	s.shrink()
+	s.settings.Settle = 10
+	s.startRunner()
+	v := s.visitor()
+	s.pause(domain.Email)
+	id := s.begin(v)
+	got := s.ended(v, id, testWait)
+	results := map[string]string{}
+	for _, p := range got.Promises {
+		results[p.Promise] = p.Result
+		if p.Promise == "nobody_lost" && (p.Broken < 100 || len(p.Samples) != 20) {
+			t.Errorf("%s", toJSON(t, p))
+		}
+	}
+	want := map[string]string{
+		"nobody_lost": "broken", "no_second_message": "kept", "numbers_match": "kept", "consent_respected": "kept",
+		"completes_itself": "broken",
+	}
+	if got.Status != "finished" || got.Reason != "time_limit" || got.Result != "broken" || !maps.Equal(results, want) {
+		t.Errorf("%s", toJSON(t, got))
+	}
+	if !slices.Equal(s.gate.requests(), []string{"/open"}) || strings.Contains(s.plan(), `"is_running":true`) {
+		t.Errorf("the gate was asked %v, the plan is %s", s.gate.requests(), s.plan())
+	}
+	testkit.Eventually(t, testWait, "the cancelled campaign to end", func() bool { return s.visitorStatus(*got.CampaignID) == "completed" })
+}
+
+func (s *scenarioStack) plan() string {
+	s.Helper()
+	answer := httptest.NewRecorder()
+	s.provider.handler().ServeHTTP(answer, httptest.NewRequest(http.MethodGet, "/admin/plan", nil))
+	return answer.Body.String()
+}
+
+// killer forwards to a service, except that the first request of each step kills the runner: either before
+// the service hears of it, or after the service answered.
+type killer struct {
+	mu     sync.Mutex
+	kill   func()
+	isLate bool
+	killed []string
+}
+
+func (k *killer) before(t testing.TB, target string) string {
+	address, err := url.Parse(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(address)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		step := r.Method + " " + filepath.Base(r.URL.Path)
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		if r.Method == http.MethodGet || slices.Contains(k.killed, step) {
+			proxy.ServeHTTP(w, r)
+			return
+		}
+		k.killed = append(k.killed, step)
+		if k.isLate {
+			proxy.ServeHTTP(httptest.NewRecorder(), r)
+		}
+		k.kill()
+		panic(http.ErrAbortHandler)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+// The runner dies at each of its own steps, before and after the step took effect. The next one finishes
+// the same run and does no step twice.
+func TestScenario_KilledRunnerFinishesTheRun(t *testing.T) {
+	t.Parallel()
+	for name, isLate := range map[string]bool{"before the effect": false, "after the effect": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newScenarioStack(t, stackOptions{})
+			s.shrink()
+			v := s.visitor()
+			deaths := &killer{isLate: isLate}
+			s.settings.API, s.settings.Provider = deaths.before(t, s.settings.API), deaths.before(t, s.settings.Provider)
+			dead := make(chan struct{}, 10)
+			process := startSelf(t, "runner", runnerEnv+"="+toJSON(t, s.settings))
+			deaths.kill = func() { kill(process); dead <- struct{}{} }
+			done := make(chan struct{})
+			t.Cleanup(func() { close(done) })
+			go func() { // Docker starts it again
+				for {
+					select {
+					case <-done:
+						return
+					case <-dead:
+						deaths.mu.Lock()
+						process = startSelf(t, "runner", runnerEnv+"="+toJSON(t, s.settings))
+						deaths.mu.Unlock()
+					}
+				}
+			}()
+			s.waitForRunner()
+			id := newKey()
+			// The screen repeats a request that got no answer.
+			testkit.Eventually(t, 2*testWait, "the run to end", func() bool {
+				r := s.at(v).send(http.MethodPost, "/runs", "", fields{"id": id})
+				return r.err == nil && r.status == http.StatusOK && parseRun(t, r.body).Status != "running"
+			})
+			got := s.run(v, id)
+			if got.Status != "finished" || got.Reason != "" {
+				t.Fatalf("%s", toJSON(t, got))
+			}
+			got.keptAll(t)
+			// Whether the AI was already asked when the runner died is a matter of time.
+			deaths.killed = slices.DeleteFunc(deaths.killed, func(step string) bool { return step == "POST retry" })
+			if want := []string{"POST campaigns", "PUT plan", "POST launch", "DELETE plan"}; !slices.Equal(deaths.killed, want) {
+				t.Errorf("died at %v, want %v", deaths.killed, want)
+			}
+			if n := testkit.Query[int](t, s.db, "SELECT count(*) FROM campaigns"); n != 1 {
+				t.Errorf("%d campaigns", n)
+			}
+
+			// The cancelling of a stopped run.
+			s.pause(domain.SMS, domain.Email)
+			id = s.begin(v)
+			testkit.Eventually(t, testWait, "the launch", func() bool { return s.run(v, id).has("launched") == 1 })
+			s.at(v).post("/runs/"+id+"/stop", "", fields{}, http.StatusOK)
+			testkit.Eventually(t, 2*testWait, "the stopped run to end", func() bool {
+				r := s.at(v).send(http.MethodGet, "/runs/"+id, "", fields{})
+				return r.err == nil && r.status == http.StatusOK && parseRun(t, r.body).Status == "stopped"
+			})
+			if !slices.Contains(deaths.killed, "POST cancel") {
+				t.Errorf("died at %v", deaths.killed)
+			}
+			if n := testkit.Query[int](t, s.db, "SELECT count(*) FROM campaign_channels WHERE cancel_reason = 'user'"); n != 2 {
+				t.Errorf("%d channels cancelled", n)
+			}
+		})
+	}
+}
+
+func TestScenario_StreamSurvivesTheServices(t *testing.T) {
+	t.Parallel()
+	s := newScenarioStack(t, stackOptions{})
+	db, api := testkit.NewProxy(t, s.addrOf(s.settings.DB)), testkit.NewProxy(t, s.addr)
+	db.Open(t)
+	api.Open(t)
+	address, err := url.Parse(s.settings.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address.Host = db.Addr
+	s.settings.DB, s.settings.API = address.String(), "http://"+api.Addr
+	s.startRunner()
+	v := s.visitor()
+	id := s.begin(v)
+	testkit.Eventually(t, testWait, "the first numbers", func() bool { return s.run(v, id).Numbers != nil })
+
+	first := s.listen(v, id)
+	if got := first(); got.ID != id || len(got.Events) == 0 {
+		t.Fatalf("the stream starts with %s", toJSON(t, got))
+	}
+	db.Close()
+	api.Close()
+	for range 5 { // changes go on arriving: the gate is still read
+		if got := first(); got.Status != "running" {
+			t.Fatalf("%s", toJSON(t, got))
+		}
+	}
+	if got := s.listen(v, id)(); got.ID != id || got.Numbers == nil || got.has("launched") != 1 {
+		t.Errorf("a new connection starts with %s", toJSON(t, got))
+	}
+	db.Open(t)
+	api.Open(t)
+	s.at(v).post("/runs/"+id+"/stop", "", fields{}, http.StatusOK)
+	s.ended(v, id, testWait)
+}
+
+func (s *scenarioStack) addrOf(raw string) string {
+	s.Helper()
+	address, err := url.Parse(raw)
+	if err != nil {
+		s.Fatal(err)
+	}
+	return address.Host
+}
+
+// listen opens a live stream. Every call of next waits for the next state.
+func (s *scenarioStack) listen(v *visitor, id string) (next func() runState) {
+	s.Helper()
+	ctx, cancel := context.WithTimeout(s.Context(), testWait)
+	s.Cleanup(cancel)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, s.at(v).base+"/runs/"+id+"/events", nil)
+	if err != nil {
+		s.Fatal(err)
+	}
+	response, err := (&http.Client{Jar: v.client.Jar}).Do(request)
+	if err != nil {
+		s.Fatal(err)
+	}
+	s.Cleanup(func() { _ = response.Body.Close() })
+	lines := bufio.NewScanner(response.Body)
+	lines.Buffer(nil, 1<<20)
+	return func() runState {
+		s.Helper()
+		isState := false
+		for lines.Scan() {
+			if name, ok := strings.CutPrefix(lines.Text(), "event: "); ok {
+				isState = name == "state"
+			}
+			if data, ok := strings.CutPrefix(lines.Text(), "data: "); ok && isState {
+				return parseRun(s, data)
+			}
+		}
+		s.Fatalf("the stream ended: %v", lines.Err())
+		return runState{}
+	}
+}

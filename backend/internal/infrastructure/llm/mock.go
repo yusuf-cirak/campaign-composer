@@ -43,16 +43,19 @@ func (m Mock) Write(ctx context.Context, call composer.Call, onText func(string)
 }
 
 func mockAnswer(call composer.Call) (any, error) {
-	i := slices.IndexFunc(composer.Examples, func(e composer.Example) bool {
-		if call.Kind.WritesRule() {
-			return e.Prompt == call.Prompt
+	example, isFound := composer.Scenario, call.IsScenario
+	if !isFound {
+		i := slices.IndexFunc(composer.Examples, func(e composer.Example) bool {
+			if call.Kind.WritesRule() {
+				return e.Prompt == call.Prompt
+			}
+			return call.Brief != nil && e.Answer.Brief.Offer == call.Brief.Offer
+		})
+		if i < 0 {
+			return nil, &composer.LLMError{Code: domain.AIRefused}
 		}
-		return call.Brief != nil && e.Answer.Brief.Offer == call.Brief.Offer
-	})
-	if i < 0 {
-		return nil, &composer.LLMError{Code: domain.AIRefused}
+		example = composer.Examples[i]
 	}
-	example := composer.Examples[i]
 	switch call.Kind {
 	case domain.RuleGeneration:
 		return example.Answer, nil

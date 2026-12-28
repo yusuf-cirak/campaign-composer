@@ -183,7 +183,10 @@ func (j *generation) save(ctx context.Context, spent Spent, change func(*domain.
 
 func (j *generation) call() Call {
 	state := j.campaign.State()
-	call := Call{Kind: j.row.Kind(), Instruction: j.row.Instruction(), Brief: state.Brief}
+	call := Call{
+		Kind: j.row.Kind(), Instruction: j.row.Instruction(), Brief: state.Brief,
+		IsScenario: state.Prompt == Scenario.Prompt,
+	}
 	switch call.Kind {
 	case domain.RuleGeneration:
 		call.Prompt = state.Prompt

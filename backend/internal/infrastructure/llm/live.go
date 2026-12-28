@@ -105,6 +105,17 @@ type Live struct {
 	log      *zap.Logger
 }
 
+// scenarioModel is what the calls of a scenario run are recorded under.
+const scenarioModel = "scenario"
+
+// NewScenario builds the client of a scenario run's own AI. It speaks Claude's format, so a run tests
+// the client of the live mode, but it is free. The key is invented: the real one never leaves for there.
+func NewScenario(ctx context.Context, url string, policy domain.ContentPolicy, log *zap.Logger) (*Live, error) {
+	return connect(ctx, provider{name: schemas.Anthropic, baseURL: url}, scenarioModel, account{
+		key: "scenario-run", provider: schemas.Anthropic, baseURL: url, isTest: true,
+	}, policy, log)
+}
+
 // CheckModel refuses an unknown provider and a model whose price is unknown.
 func CheckModel(providerName, model string) error {
 	_, _, err := choose(providerName, model)
@@ -136,16 +147,19 @@ func NewLive(ctx context.Context, o LiveOptions) (*Live, error) {
 	if err != nil {
 		return nil, err
 	}
-	client, err := bifrost.Init(ctx, schemas.BifrostConfig{
-		Account: account{
-			key: o.Key, provider: p.name, baseURL: cmp.Or(o.TestURL, p.baseURL), isTest: o.TestURL != "",
-		},
-		Logger: silent{}, InitialPoolSize: concurrency,
-	})
+	return connect(ctx, p, model, account{
+		key: o.Key, provider: p.name, baseURL: cmp.Or(o.TestURL, p.baseURL), isTest: o.TestURL != "",
+	}, o.Policy, o.Log)
+}
+
+func connect(
+	ctx context.Context, p provider, model string, a account, policy domain.ContentPolicy, log *zap.Logger,
+) (*Live, error) {
+	client, err := bifrost.Init(ctx, schemas.BifrostConfig{Account: a, Logger: silent{}, InitialPoolSize: concurrency})
 	if err != nil {
 		return nil, fmt.Errorf("starting the ai client: %w", err)
 	}
-	return &Live{client: client, provider: p.name, model: model, price: p.models[model], policy: o.Policy, log: o.Log}, nil
+	return &Live{client: client, provider: p.name, model: model, price: p.models[model], policy: policy, log: log}, nil
 }
 
 // Model is the model in use, after the defaults.

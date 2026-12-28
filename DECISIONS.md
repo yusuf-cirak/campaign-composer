@@ -781,7 +781,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 **Karar:** Koşu, her şey susunca veya son arızadan 8 dakika sonra biter. Provider'ın kaydı `deliveries` ile kişi kişi, sayaçlar satırlarla, ekranın sayıları sayaçlarla karşılaştırılır. Gereksiz her ikinci kabul, teslim edilmese de ✗ olur.
 
 - **Hüküm** kanıtı alıp sonuç dönen saf bir fonksiyondur. Her sözün, sağlam kanıtı tek yerinden bozan bir testi vardır; bozma örneği olmayan söz `make test`'i düşürür.
-- **İzin:** Mesajın `batch_id` değerindeki saatten önce kapanmış izne mesaj gittiyse ✗ olur. Sonra kapandıysa hüküm verilmez, sayısı yazılır.
+- **İzin:** Mesajın `batch_id` değerindeki saatten önce kapanmış izne mesaj gittiyse ✗ olur. Sonra kapandıysa hüküm verilmez, sayısı yazılır. Bu saatten önceki son 1 saniye de "sonra" sayılır: değişikliğin damgası commit'ten öncedir, kontrol onu henüz göremez.
 
 **Neden:** Yalnızca toplamlara bakmak, birine iki mesaj gidip öbürüne hiç gitmemesini göstermez. Hiç ✗ vermeyen denetim de yeşil görünür.
 

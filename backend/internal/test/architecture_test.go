@@ -50,9 +50,14 @@ var layers = []struct {
 	{"internal/gate", append([]string{
 		"internal/obs", "internal/infrastructure/telemetry", "internal/infrastructure/config",
 	}, telemetryAPI...)},
+	// It judges the application from outside: it writes its own SQL and asks the provider's records.
+	{"internal/scenario", []string{
+		external, "internal/domain", "internal/obs", "internal/application/composer",
+		"internal/infrastructure/telemetry", "internal/infrastructure/config",
+	}},
 	{"internal/test", []string{external, "internal"}},
 	{"cmd", []string{external, "internal/application", "internal/domain", "internal/gate", "internal/infrastructure",
-		"internal/mockprovider", "internal/obs", "internal/presentation"}},
+		"internal/mockprovider", "internal/obs", "internal/presentation", "internal/scenario"}},
 }
 
 func under(path, prefix string) bool { return path == prefix || strings.HasPrefix(path, prefix+"/") }
@@ -138,6 +143,11 @@ func TestArchitecture_RuleCatchesForbiddenImports(t *testing.T) {
 		{"internal/mockprovider", module + "internal/infrastructure/provider", false},
 		{"internal/gate", module + "internal/domain", false},
 		{"internal/presentation/httpapi", module + "internal/gate", false},
+		{"internal/scenario", module + "internal/application/composer", true},
+		{"internal/scenario", module + "internal/application/delivery", false},
+		{"internal/scenario", module + "internal/infrastructure/postgres", false},
+		{"internal/scenario", module + "internal/gate", false},
+		{"internal/scenario", module + "internal/mockprovider", false},
 		{"cmd/api", module + "internal/test/testkit", false},
 		{"internal/newlayer", module + "internal/domain", false},
 	} {

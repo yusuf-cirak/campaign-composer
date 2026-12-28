@@ -1,6 +1,6 @@
 # 34: Koşu yöneticisi ve ilk koşu
 
-Status: ready-for-agent
+Status: done
 
 **Kaynak:** D63, D64, D65, D67; spec §14; [ADR 0036](../adr/0036-senaryo-modu.md)
 
@@ -23,14 +23,19 @@ Status: ready-for-agent
 
 ## Kabul kriterleri
 
-- [ ] Koşunun kampanyası 3.000 SMS ve 5.000 email ile tamamlanır ve koşuyu başlatanın listesinde görünür
-- [ ] Canlı modda da koşu gerçek AI'a istek yollamaz, bütçeden para ayırmaz; gerçek anahtar sahte AI'a gitmez
-- [ ] Koşunun metni `GET /api/meta` yanıtında yoktur, test modunda kabul edilir
-- [ ] Diğer kampanyaların AI yolu değişmez (test ve canlı mod)
-- [ ] Yabancı `Origin` ve yabancı `Host` reddedilir
-- [ ] Süren kampanya veya koşu varken başlatma 409 döner ve nedenini yazar; sonuç bekleyen tamamlanmış kampanya engel olmaz
-- [ ] Aynı kimlikle gelen ikinci istek ikinci koşu açmaz
-- [ ] Kampanya açma, başlatma, plan yollama ve iptal adımlarında "yapılacak" yazılıp ölen `runner` işi bir kez yapar ve koşuyu bitirir
-- [ ] Durdurma planı siler, servisleri açar, kampanyayı iptal eder
-- [ ] Akış her bağlantıda tam durumla başlar; `api`, Valkey veya Postgres yokken kesilmez
-- [ ] Son 100 koşu saklanır; dosyada telefon, email, isim ve cookie değeri bulunmaz
+- [x] Koşunun kampanyası 3.000 SMS ve 5.000 email ile tamamlanır ve koşuyu başlatanın listesinde görünür
+- [x] Canlı modda da koşu gerçek AI'a istek yollamaz, bütçeden para ayırmaz; gerçek anahtar sahte AI'a gitmez
+- [x] Koşunun metni `GET /api/meta` yanıtında yoktur, test modunda kabul edilir
+- [x] Diğer kampanyaların AI yolu değişmez (test ve canlı mod)
+- [x] Yabancı `Origin` ve yabancı `Host` reddedilir
+- [x] Süren kampanya veya koşu varken başlatma 409 döner ve nedenini yazar; sonuç bekleyen tamamlanmış kampanya engel olmaz
+- [x] Aynı kimlikle gelen ikinci istek ikinci koşu açmaz
+- [x] Kampanya açma, başlatma, plan yollama ve iptal adımlarında "yapılacak" yazılıp ölen `runner` işi bir kez yapar ve koşuyu bitirir
+- [x] Durdurma planı siler, servisleri açar, kampanyayı iptal eder
+- [x] Akış her bağlantıda tam durumla başlar; `api`, Valkey veya Postgres yokken kesilmez
+- [x] Son 100 koşu saklanır; dosyada telefon, email, isim ve cookie değeri bulunmaz
+
+## Sonuç
+
+- İki AI istemcisi aynı süreçte çalışıyor (`TestScenarioAI*`).
+- Sahte AI `runner`'ın içindedir: AI yazarken ölen `runner` üretimi de düşürür. Yeniden açılan `runner` bunu normal API'nin **Tekrar dene** adımıyla düzeltir ve olaylara yazar.

@@ -66,6 +66,10 @@ func TestMain(m *testing.M) {
 			db: os.Getenv(dbEnv), provider: os.Getenv(sendEnv),
 			stackOptions: stackOptions{cache: os.Getenv(valkeyEnv), ai: remoteAI{os.Getenv(aiEnv)}, log: observedLog("worker"), isToggling: os.Getenv(toggleEnv) != ""},
 		}))
+	case "runner":
+		var settings runnerSettings
+		must(json.Unmarshal([]byte(os.Getenv(runnerEnv)), &settings))
+		must(runRunner(context.Background(), settings, zap.NewNop()))
 	case "api":
 		log := observedLog("api")
 		app, _, err := newAPI(context.Background(), os.Getenv(dbEnv), os.Getenv(valkeyEnv), stackOptions{log: log, isLive: true})

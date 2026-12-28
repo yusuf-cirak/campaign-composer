@@ -51,6 +51,8 @@ services:
       SCC_PROVIDER_KEY: ${SCC_PROVIDER_KEY:-local-provider-key}
       SCC_RETRY_WAITS: ${SCC_RETRY_WAITS:-}
       SCC_CONSENT_TOGGLER: ${SCC_CONSENT_TOGGLER:-}
+      # Only campaigns of scenario runs go there. It is free, and the real key never reaches it.
+      SCC_SCENARIO_AI_URL: http://runner:8060
     # An AI generation may take two minutes, and the worker finishes it before leaving.
     stop_grace_period: 150s
     deploy: { replicas: 3 }
@@ -69,6 +71,18 @@ services:
       SCC_WEBHOOK_FAULT_RATE: ${SCC_WEBHOOK_FAULT_RATE:-}
       SCC_WEBHOOK_DELAY: ${SCC_WEBHOOK_DELAY:-}
       SCC_RANDOM_SEED: ${SCC_RANDOM_SEED:-}
+
+  # Runs the scenario mode. It takes requests from the browser, so it has no access to Docker itself.
+  runner:
+    <<: *app
+    command: runner
+    environment:
+      SCC_DATABASE_URL: postgres://scc:scc@postgres:5432/scc?sslmode=disable
+      SCC_OTLP_ENDPOINT: http://otel-lgtm:4318
+      SCC_GRAFANA_PORT: ${GRAFANA_PORT:-3300}
+    volumes: ["runs:/runs"]
+    networks: [default, gate]
+    depends_on: [gate, mock-provider]
 
   # The only service that sees the Docker socket, which gives full control of the computer. It kills and
   # reopens the services on its fixed list. Its network is private, so nothing else can ask it.
@@ -122,3 +136,4 @@ networks:
 volumes:
   postgres:
   valkey:
+  runs:

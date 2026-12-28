@@ -20,12 +20,17 @@ Koşu bitince kanıt toplanır ve beş ortak söz ✓, ✗, "denenmedi" veya "bi
 
 ## Kabul kriterleri
 
-- [ ] Kimse kaybolmaz: hedef, son durumların toplamına ve provider'ın kaydına kişi kişi uyar
-- [ ] Kimseye aynı kanaldan iki mesaj gitmez: gereksiz ikinci kabul, teslim edilmese de ✗ olur; "telefona ulaşılamadı" sonrası tekrar geçerlidir
-- [ ] `api`'nin sayıları, `campaign_stats` ve `deliveries` aynıdır
-- [ ] Son kontrolden önce kapanmış izne giden mesaj ✗ olur; sonra kapananların sayısı "ayırt edilemeyen" diye yazar
-- [ ] Kampanya kendiliğinden tamamlanır; 8 dakikalık sınır dolunca eksik sözler ✗ olur, plan silinir, servisler açılır, kampanya iptal edilir
-- [ ] Test, koddaki söz listesini dolaşır: her sözün sağlam kanıtı tek yerinden bozulur ve yalnızca o söz ✗ olur; bozma örneği olmayan söz testi düşürür
-- [ ] Koşunun sonucu en kötü sözünkidir: ✗, "denenmedi", "bilinen sınır", ✓
-- [ ] Arızasız gerçek koşu ✓ verir; süresi ölçülüp buraya yazılır
+- [x] Kimse kaybolmaz: hedef, son durumların toplamına ve provider'ın kaydına kişi kişi uyar
+- [x] Kimseye aynı kanaldan iki mesaj gitmez: gereksiz ikinci kabul, teslim edilmese de ✗ olur; "telefona ulaşılamadı" sonrası tekrar geçerlidir
+- [x] `api`'nin sayıları, `campaign_stats` ve `deliveries` aynıdır
+- [x] Son kontrolden önce kapanmış izne giden mesaj ✗ olur; sonra kapananların sayısı "ayırt edilemeyen" diye yazar
+- [x] Kampanya kendiliğinden tamamlanır; 8 dakikalık sınır dolunca eksik sözler ✗ olur, plan silinir, servisler açılır, kampanya iptal edilir
+- [x] Test, koddaki söz listesini dolaşır: her sözün sağlam kanıtı tek yerinden bozulur ve yalnızca o söz ✗ olur; bozma örneği olmayan söz testi düşürür
+- [x] Koşunun sonucu en kötü sözünkidir: ✗, "denenmedi", "bilinen sınır", ✓
+- [x] Arızasız gerçek koşu ✓ verir; süresi ölçülüp buraya yazılır
 - [ ] Son izin kontrolü ve provider'a sorma adımı birer kez elle kaldırılır, gerçek koşunun ✗ verdiği buraya yazılır
+
+## Ölçümler (29 Aralık 2026)
+
+- **Arızasız koşu:** 57 ve 60 saniye (3.000 SMS, 5.000 email), beş söz de ✓. SMS yaklaşık 35, email 52 saniyede bitiyor.
+- **Son izin kontrolü kaldırılınca:** Gerçek koşu izin sözünü ✗ verdi: 7.990 mesajda 22 ihlal, 1 ayırt edilemeyen. Diğer dört söz ✓ kaldı.

@@ -100,6 +100,8 @@ type Worker struct {
 	ProviderKey    Secret          `koanf:"provider_key"`
 	RetryWaits     []time.Duration `koanf:"retry_waits"`
 	ConsentToggler bool            `koanf:"consent_toggler"`
+	// The free AI of scenario runs. Without it their campaigns get the ready answers of test mode.
+	ScenarioAIURL string `koanf:"scenario_ai_url"`
 }
 
 func LoadWorker(environ []string) (Worker, error) {
@@ -185,6 +187,35 @@ func LoadGate(environ []string) (Gate, error) {
 	problems := load(environ, &c)
 	if c.Project == "" {
 		problems = append(problems, errors.New("SCC_COMPOSE_PROJECT is required"))
+	}
+	return c, errors.Join(problems...)
+}
+
+// Runner holds the settings of cmd/runner.
+type Runner struct {
+	HTTPAddr     string `koanf:"http_addr"`
+	AIAddr       string `koanf:"ai_addr"` // the free AI of the runs, for the worker only
+	InternalAddr string `koanf:"internal_addr"`
+	OTLPEndpoint string `koanf:"otlp_endpoint"`
+	DatabaseURL  Secret `koanf:"database_url"`
+	APIURL       string `koanf:"api_url"`
+	ProviderURL  string `koanf:"provider_admin_url"`
+	GateURL      string `koanf:"gate_url"`
+	GrafanaPort  int    `koanf:"grafana_port"` // on the visitor's computer
+	RunsDir      string `koanf:"runs_dir"`
+	// SettleTime is how long after its last fault a run may take. Then the missing proof counts against it.
+	SettleTime time.Duration `koanf:"settle_time"`
+}
+
+func LoadRunner(environ []string) (Runner, error) {
+	c := Runner{
+		HTTPAddr: ":8080", AIAddr: ":8060", InternalAddr: ":9090", APIURL: "http://api:8080",
+		ProviderURL: "http://mock-provider:8091", GateURL: "http://gate:8070", GrafanaPort: 3300, RunsDir: "/runs",
+		SettleTime: 8 * time.Minute,
+	}
+	problems := load(environ, &c)
+	if !c.DatabaseURL.IsSet() {
+		problems = append(problems, errors.New("SCC_DATABASE_URL is required"))
 	}
 	return c, errors.Join(problems...)
 }
