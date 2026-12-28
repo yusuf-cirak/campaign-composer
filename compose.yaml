@@ -70,6 +70,20 @@ services:
       SCC_WEBHOOK_DELAY: ${SCC_WEBHOOK_DELAY:-}
       SCC_RANDOM_SEED: ${SCC_RANDOM_SEED:-}
 
+  # The only service that sees the Docker socket, which gives full control of the computer. It kills and
+  # reopens the services on its fixed list. Its network is private, so nothing else can ask it.
+  gate:
+    <<: *app
+    command: gate
+    # The socket belongs to root.
+    user: root
+    environment:
+      SCC_COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME}
+    volumes: ["${SCC_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock"]
+    networks: [gate]
+    # `docker compose down` stops it first, so it cannot reopen what is being removed.
+    depends_on: [api, worker, postgres, valkey]
+
   postgres:
     image: postgres:18.7-alpine
     restart: unless-stopped
@@ -100,6 +114,10 @@ services:
     volumes:
       - ./deploy/grafana/provider.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/scc.yaml:ro
       - ./deploy/grafana/dashboards:/otel-lgtm/scc-dashboards:ro
+
+networks:
+  gate:
+    internal: true
 
 volumes:
   postgres:

@@ -170,6 +170,23 @@ func LoadMockProvider(environ []string) (MockProvider, error) {
 	return c, errors.Join(problems...)
 }
 
+// Gate holds the settings of cmd/gate. It exports no telemetry, because its network has no way out.
+type Gate struct {
+	HTTPAddr     string `koanf:"http_addr"`
+	InternalAddr string `koanf:"internal_addr"`
+	// Containers of other Compose projects are out of reach.
+	Project string `koanf:"compose_project"`
+}
+
+func LoadGate(environ []string) (Gate, error) {
+	c := Gate{HTTPAddr: ":8070", InternalAddr: ":9090"}
+	problems := load(environ, &c)
+	if c.Project == "" {
+		problems = append(problems, errors.New("SCC_COMPOSE_PROJECT is required"))
+	}
+	return c, errors.Join(problems...)
+}
+
 func positive(name string, n int) error {
 	if n <= 0 {
 		return fmt.Errorf("%s must be positive", name)

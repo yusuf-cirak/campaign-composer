@@ -47,8 +47,11 @@ var layers = []struct {
 	{"internal/mockprovider", []string{
 		external, "internal/obs", "internal/infrastructure/telemetry", "internal/infrastructure/config",
 	}},
+	{"internal/gate", append([]string{
+		"internal/obs", "internal/infrastructure/telemetry", "internal/infrastructure/config",
+	}, telemetryAPI...)},
 	{"internal/test", []string{external, "internal"}},
-	{"cmd", []string{external, "internal/application", "internal/domain", "internal/infrastructure",
+	{"cmd", []string{external, "internal/application", "internal/domain", "internal/gate", "internal/infrastructure",
 		"internal/mockprovider", "internal/obs", "internal/presentation"}},
 }
 
@@ -133,6 +136,8 @@ func TestArchitecture_RuleCatchesForbiddenImports(t *testing.T) {
 		{"internal/infrastructure/llm", module + "internal/infrastructure/valkey", false},
 		{"internal/infrastructure/postgres", module + "internal/infrastructure/river", true},
 		{"internal/mockprovider", module + "internal/infrastructure/provider", false},
+		{"internal/gate", module + "internal/domain", false},
+		{"internal/presentation/httpapi", module + "internal/gate", false},
 		{"cmd/api", module + "internal/test/testkit", false},
 		{"internal/newlayer", module + "internal/domain", false},
 	} {

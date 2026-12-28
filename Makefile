@@ -9,7 +9,7 @@ export MSYS_NO_PATHCONV := 1
 
 # Tests start their own Postgres and Valkey through the Docker socket. Testcontainers' reaper removes
 # them, even when the run is interrupted.
-GO_RUN := docker run --rm --init -v "$(CURDIR)/backend:/src" -w /src \
+GO_RUN := docker run --rm --init -v "$(CURDIR)/backend:/src" -v "$(CURDIR)/compose.yaml:/compose.yaml:ro" -w /src \
 	-e GOCACHE=/src/.cache/build -e GOMODCACHE=/src/.cache/mod -e GOFLAGS=-buildvcs=false \
 	-v /var/run/docker.sock:/var/run/docker.sock \
 	--add-host=host.docker.internal:host-gateway -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal

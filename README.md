@@ -21,6 +21,8 @@ Postgres, Valkey, worker ve sahte servis dışarıya açılmaz. Port doluysa `.e
 
 Windows'ta derleme `additional privileges requested` hatası verirse kabuk klasöre küçük harfle (`c:\`) girmiştir; `cd C:\...` ile büyük harfle gir.
 
+**Docker yetkisi:** `gate` servisi Docker soketini görür; bu, bilgisayarda tam yetki demektir. Yalnızca bu projedeki `api`, `worker`, Postgres ve Valkey'i kısa süre kapatıp açar, dışarıdan erişilemez. İstemiyorsan veya soket bağlanamıyorsa `.env` dosyasına `SCC_DOCKER_SOCKET=/dev/null` yaz; uygulamanın kalanı aynı çalışır.
+
 ### Test modu ve canlı mod
 
 Anahtar yoksa uygulama **test modunda** açılır: yalnızca hazır örnekler çalışır, yanıtlar önceden yazılmıştır, para harcanmaz. Kitle sayıları ve gönderim yine gerçektir.

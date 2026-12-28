@@ -54,5 +54,6 @@ ADR 0013'teki "ek servis yok" kararıyla çelişmez: orada aynı iş ek servis o
 | Uzun provider kesintisi bitince ilk kabul | En uzun 73,2 saniye |
 | 300 ve 900 saniyelik 500 kesintisi | `failed` yok, 68.000 kişinin hepsi tek mesaj aldı |
 | Grafana'ya parolasız işaret ekleme, bitişini yazma, etiketle arama | Çalıştı; aynı istek iki kez gidince iki işaret oluştu |
+| `postgres` ve iki `worker` kapalıyken `docker compose down` (29 Aralık) | 18 saniye sürdü, hiçbir container geri gelmedi |
 
-**Denenmedi:** Koşu sırasında `docker compose down`, aynı `worker`'da iki AI istemcisi, işaretlerin repodan yüklenen dashboard'da görünmesi, Mac ve Linux. Koşu süreleri tahmindir.
+**Denenmedi:** Aynı `worker`'da iki AI istemcisi, işaretlerin repodan yüklenen dashboard'da görünmesi, Mac ve Linux. Koşu süreleri tahmindir.
