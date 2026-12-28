@@ -17,3 +17,8 @@ Aynı senaryo tanımı ekrandan ve `make test-e2e` ile nasıl çalışır?
 "Provider arızalarının birleştirilmesi" kararından gelenler:
 
 - Kanıtlanacaklar: süresi dolan arıza ve plan kendiliğinden biter; aynı plan ikinci kez etki etmez; bekletilen istek bağlantı kopunca kaydedilmez; gerçek container ölümünde bağlantının koptuğu görülür.
+
+"Sözlerin denetlenmesi ve kanıt" kararından gelenler:
+
+- Her sözün bir bozma testi vardır: sağlam kanıt tek yerinden bozulur, yalnızca o söz ✗ olur. Bozma testi olmayan sözün eklenmesini ne engeller?
+- Son izin kontrolü ve provider'a sorma adımı birer kez elle kaldırılıp gerçek koşunun ✗ verdiği görülür. Bu kalıcı test değildir; yukarıdaki "bilerek bozulan sistem" sorusunu yanıtlar.

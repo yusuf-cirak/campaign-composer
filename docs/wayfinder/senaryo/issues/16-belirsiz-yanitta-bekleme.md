@@ -21,4 +21,6 @@ Kararlaşan kısım (28 Aralık 2026, [30](../../../issues/30-bekleme-ve-devre-k
 - Kanal dururken belirsiz mesajlar sorulmaya devam eder.
 - D22 aynen kalır: iki sorguda bulunamayan mesaj yeniden gönderilir.
 
-Kalan: birkaç dakikalık 500 kesintisinde kaç kişinin `failed` olduğunu ölçmek ve senaryonun sözünü bu sayıya göre yazmak.
+Ölçüm (28 Aralık 2026, `docker compose` ortamı, 3 worker, her süre için bir koşu): 300 ve 900 saniyelik 500 kesintisinde `failed` olan yok; ikisinde de 68.000 kişinin hepsi tek mesaj aldı ve teslim edildi. Kesinti bitince ilk kabul 38,7-58,2 saniyede geldi. Provider 500 dönerken isteği kabul etmiyordu; kabul edip 500 dönmesi denenmedi.
+
+Kalan: senaryonun sözünü yazmak. Öneri: "Kimse bu yüzden `failed` olmaz."

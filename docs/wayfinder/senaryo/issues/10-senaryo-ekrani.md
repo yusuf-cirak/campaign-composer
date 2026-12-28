@@ -24,3 +24,9 @@ Senaryo ekranı nasıl görünür ve nasıl çalışır? Gerçek yığınla, sah
 
 - "Sırasız" webhook yalnızca email'de seçilir.
 - Uyarı, arızaların o sırada gönderilen diğer kampanyaları da etkilediğini yazar.
+
+"Sözlerin denetlenmesi ve kanıt" kararından gelenler:
+
+- Dört sonuç vardır: ✗, "denenmedi", "bilinen sınır", ✓. Koşunun genel sonucu en kötüsüdür.
+- "Denenmedi" nedenini, izin sözü "ayırt edilemeyen" kişi sayısını yazar.
+- Gönderim bittikten sonra koşu bir süre daha sonuç bekler; ekran neyin beklendiğini ve 8 dakikalık sınırı gösterir.

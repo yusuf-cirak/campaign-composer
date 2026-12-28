@@ -38,6 +38,7 @@ Test eden kişinin gerçek çalışan sistemde ekrandan arıza seçip "sistem s�
 - [Koşunun kaydı ve olay akışı](issues/06-kosu-kaydi.md): her koşu yöneticinin diskinde, olayları ve kanıtı içeren tek dosyadır; ekran bütün verisini yöneticiden, D52'nin akış biçimiyle alır; son 100 koşu saklanır.
 - [Provider arızalarının birleştirilmesi](issues/07-provider-arizalari.md): yönetici süreli arızaları tek planda yollar, süreyi provider sayar ve sonunda kendiliğinden rastgele akışa döner; "ulaşılamama"da süreç açık kalır, bağlantıyı reddeder.
 - [Uzun beklemelerin kısaltılması](issues/08-kisa-sureler.md): yalnızca provider'a ilk soru öne çekilir (20 saniye); sistem gerçek süreyi kendisi hesaplar, yönetici saati kendi kampanyasında değiştirir.
+- [Sözlerin denetlenmesi ve kanıt](issues/09-sozlerin-denetimi.md): tanık provider'ın kaydıdır, kişi kişi karşılaştırılır; koşu her şey susunca, en geç son arızadan 8 dakika sonra biter; kanıtlanmış ihlal her zaman ✗, eksik kanıt "denenmedi" olur.
 - [Eski worker'ın geç yazdığı sonuç](issues/15-gec-sonuc.md): olabiliyor; gönderim ve webhook kendini toparlar, AI üretimi başarısız olur ve ödenmiş yanıt atılır.
 - [Geç gelen iş sonucunun AI üretimini bozması](issues/19-gec-sonuc-cozumu.md): AI üretimi dayanıklı yapılır; son çağrı 2,5 dakikadan yeniyse üretim yarıda kalmış sayılmaz.
 - [Öldürülen servise asılı kalan bağlantılar](issues/18-asili-baglantilar.md): Postgres, Valkey ve `api` sözleri tutuyor; provider'ın 90 saniyesi uzun kesintide kanıtlanmadı.

@@ -160,6 +160,13 @@ Sistemin arızaya rağmen tutması gereken, koşunun sonunda kanıtla denetlenen
 **Bilinen sınır** (`known limit`):
 Sistemin önceden yazılmış ve kabul edilmiş, sözün dışında kalan davranışı. Koşuda ✓ veya ✗ yerine kendi işaretiyle ve sayısıyla görünür.
 
+**Denenmedi** (`not exercised`):
+Arızanın etki etmediği veya kanıtın eksik kaldığı sözün sonucu. Ne tutulmuş ne bozulmuş sayılır.
+_Kullanma_: geçti, atlandı
+
+**Tanık** (`witness`):
+Uygulamadan bağımsız olarak hangi mesajın kabul edildiğini ve ulaştığını bilen provider kaydı. Sözler ona karşı denetlenir.
+
 **Koşu yöneticisi** (`runner`):
 Koşuyu başlatan, yürüten, sözleri denetleyen ve bitiren parça. Hiçbir servisi kendisi öldüremez.
 

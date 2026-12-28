@@ -39,7 +39,7 @@ Kullanıcı 28 Aralık 2026'da onayladı.
 
    `web` ve Grafana ölmez: ilki gönderimi etkilemez, ikincisi koşunun izini siler.
 2. **Ortak sözler:** Kimse kaybolmaz (herkes tek son duruma ulaşır, toplam hedefe eşittir). Kimseye aynı kanaldan iki mesaj teslim edilmez. Ekrandaki teslim sayısı provider'ın kaydıyla aynıdır. Son kontrolde izni kapalı olan kişiye mesaj gitmez. Kampanya kendiliğinden tamamlanır.
-3. **Çift mesaj sözü kesindir.** Tek istisna "isteği çok geç işleme" arızasıdır (D22).
+3. **Çift mesaj sözü kesindir.** Tek istisna "isteği çok geç işleme" arızasıdır (D22). Tanımı "Sözlerin denetlenmesi ve kanıt" ticket'ında sıkılaştı: gereksiz ikinci kabul, teslim edilmese de ✗ olur.
 4. **Üçüncü işaret "bilinen sınır"dır.** Yalnızca önceden yazılmış sınır için, sayısıyla çıkar. Sınır aşılırsa sonuç ✗ olur.
 5. **Worker ölümü:** Kanal, son worker ölümünden veya dönüşünden sonra en geç 2,5 dakikada sürer. D19'un süre cümlesi buna göre düzeltilir. Ölçülen en uzun süre 119,7 saniye, hesaplanan üst sınır yaklaşık 125 saniyedir.
 6. **Provider kesintisinde** provider aldığı mesajları hatırlar; süreci ölmez, ona ulaşım kesilir. Kayıtları bellekte olduğu için ölseydi kanıt da silinirdi. Yöntemi "Provider arızalarının birleştirilmesi" ticket'ı seçer.
