@@ -21,7 +21,7 @@ func liveAI(t *testing.T, log *zap.Logger, reply func(n int, body string) testki
 	t.Helper()
 	server := testkit.NewClaude(t, reply)
 	ai, err := llm.NewLive(context.Background(), llm.LiveOptions{
-		Key: "test-key", Model: "claude-opus-5-6", BaseURL: server.URL, Log: log,
+		Key: "test-key", TestURL: server.URL, Log: log,
 		Policy: domain.ContentPolicy{AllowedDomains: []string{"magaza.example"}},
 	})
 	if err != nil {

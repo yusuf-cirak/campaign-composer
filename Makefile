@@ -30,9 +30,9 @@ test-web:
 	docker build -q --target test -t scc-web-test -f web/Dockerfile .
 	docker run --rm --init scc-web-test
 
-# AI_API_KEY is emptied, so the run never spends money.
+# The AI settings of .env are emptied, so the run never spends money and does not depend on them.
 test-e2e:
-	@export AI_API_KEY= WEB_PORT=0 GRAFANA_PORT=0; \
+	@export AI_API_KEY= SCC_AI_PROVIDER= SCC_AI_MODEL= WEB_PORT=0 GRAFANA_PORT=0; \
 	cleanup() { docker compose -p $(E2E) down -v --remove-orphans; }; \
 	trap cleanup EXIT; trap 'exit 130' INT TERM; \
 	docker compose -p $(E2E) up -d --build --wait && \
@@ -41,8 +41,8 @@ test-e2e:
 		$(GO_IMAGE) go test -count=1 -v ./internal/test/e2e
 
 # Costs money: shows the estimate first and goes on only after "e". ONAY=e answers in advance.
-# MODEL chooses the model. The key comes from the environment or from .env.
-EVAL := $(GO_RUN) $(if $(wildcard .env),--env-file .env) $(if $(AI_API_KEY),-e AI_API_KEY) $(if $(MODEL),-e SCC_AI_MODEL=$(MODEL))
+# PROVIDER and MODEL choose the service and the model. The key comes from the environment or from .env.
+EVAL := $(GO_RUN) $(if $(wildcard .env),--env-file .env) $(if $(AI_API_KEY),-e AI_API_KEY) $(if $(PROVIDER),-e SCC_AI_PROVIDER=$(PROVIDER)) $(if $(MODEL),-e SCC_AI_MODEL=$(MODEL))
 EVAL_TEST := $(GO_IMAGE) go test -count=1 -timeout 60m -v -run TestEval_RealAI ./internal/test
 eval:
 	@$(EVAL) -e SCC_EVAL=estimate $(EVAL_TEST)

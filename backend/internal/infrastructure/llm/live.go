@@ -1,9 +1,12 @@
 package llm
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,25 +19,50 @@ import (
 	"smart-campaign-composer/internal/obs"
 )
 
-// model says where a model is served and what it costs in dollars per million tokens. Prices are those
-// for prompts below 100,000 tokens, which ours never reach.
-type model struct {
-	provider      schemas.ModelProvider
-	input, output float64
+// price is in dollars per million tokens, for prompts below 100,000 tokens, which ours never exceed.
+type price struct{ input, output float64 }
+
+// provider is a service that answers with the models listed here.
+type provider struct {
+	name         schemas.ModelProvider
+	baseURL      string
+	defaultModel string
+	models       map[string]price
 }
 
-// models is the list of usable models. A model without a known price would look free, so it is refused.
-var models = map[string]model{
-	"claude-opus-5-6":   {schemas.Anthropic, 4, 20},
-	"claude-sonnet-5-6": {schemas.Anthropic, 2, 10},
-	"claude-haiku-5-5":  {schemas.Anthropic, 0.10, 0.50},
+// defaultProvider is used when the settings name none.
+const defaultProvider = "anthropic"
 
-	// The same models with a key of OpenRouter, under the names it gives them.
-	"anthropic/claude-opus-5.6":   {schemas.OpenRouter, 4, 20},
-	"anthropic/claude-sonnet-5.6": {schemas.OpenRouter, 2, 10},
-	"anthropic/claude-haiku-5.5":  {schemas.OpenRouter, 0.10, 0.50},
-	// Free, for trying the live mode without credit. Slow, and OpenRouter limits its requests per day.
-	"nvidia/nemotron-3.5-super-vl:free": {schemas.OpenRouter, 0, 0},
+// providers are the choices of SCC_AI_PROVIDER. Their models carry the names the provider gives them.
+// A model without a known price would look free, so it is refused.
+var providers = map[string]provider{
+	defaultProvider: {
+		name: schemas.Anthropic, baseURL: "https://api.anthropic.com", defaultModel: "claude-opus-5-6",
+		models: map[string]price{
+			"claude-opus-5-6":   {4, 20},
+			"claude-sonnet-5-6": {2, 10},
+			"claude-haiku-5-5":  {0.10, 0.50},
+		},
+	},
+	"openai": {
+		name: schemas.OpenAI, baseURL: "https://api.openai.com", defaultModel: "gpt-6.2-sol",
+		// OpenAI may bill input as a cache write, at 1.25 times the usual price. The budget counts that much.
+		models: map[string]price{
+			"gpt-6.3-astra": {10, 40},
+			"gpt-6.2-sol":   {2.50, 10},
+			"gpt-6-luna":    {0.125, 0.50},
+		},
+	},
+	"openrouter": {
+		name: schemas.OpenRouter, baseURL: "https://openrouter.ai/api", defaultModel: "anthropic/claude-opus-5.6",
+		models: map[string]price{
+			"anthropic/claude-opus-5.6":   {4, 20},
+			"anthropic/claude-sonnet-5.6": {2, 10},
+			"anthropic/claude-haiku-5.5":  {0.10, 0.50},
+			// Free, for trying the live mode without credit. Slow, and OpenRouter limits its requests per day.
+			"nvidia/nemotron-3.5-super-vl:free": {0, 0},
+		},
+	},
 }
 
 const (
@@ -49,50 +77,75 @@ const (
 
 // LiveOptions configure the real AI.
 type LiveOptions struct {
-	Key    string
-	Model  string
-	Policy domain.ContentPolicy
-	// BaseURL replaces the provider's address in tests.
-	BaseURL string
+	Key      string
+	Provider string // empty means defaultProvider
+	Model    string // empty means the provider's default
+	Policy   domain.ContentPolicy
+	// TestURL replaces the provider's address in tests.
+	TestURL string
 	Log     *zap.Logger
 }
 
 // Live calls the real AI through Bifrost. Bifrost's own retries are off: the use case decides about them.
 type Live struct {
-	client *bifrost.Bifrost
-	name   string
-	model  model
-	policy domain.ContentPolicy
-	log    *zap.Logger
+	client   *bifrost.Bifrost
+	provider schemas.ModelProvider
+	model    string
+	price    price
+	policy   domain.ContentPolicy
+	log      *zap.Logger
 }
 
-// CheckModel refuses a model whose price is unknown.
-func CheckModel(name string) error {
-	if _, ok := models[name]; !ok {
-		return fmt.Errorf("the price of ai model %q is unknown", name)
+// CheckModel refuses an unknown provider and a model whose price is unknown.
+func CheckModel(providerName, model string) error {
+	_, _, err := choose(providerName, model)
+	return err
+}
+
+// choose fills in what the settings leave empty.
+func choose(providerName, model string) (provider, string, error) {
+	providerName = cmp.Or(providerName, defaultProvider)
+	p, ok := providers[providerName]
+	if !ok {
+		return provider{}, "", fmt.Errorf("ai provider %q is unknown, use one of: %s", providerName, names(providers))
 	}
-	return nil
+	model = cmp.Or(model, p.defaultModel)
+	if _, ok := p.models[model]; !ok {
+		return provider{}, "", fmt.Errorf("the price of ai model %q at %s is unknown, use one of: %s",
+			model, providerName, names(p.models))
+	}
+	return p, model, nil
 }
 
-// NewLive fails for a model whose price is unknown.
+func names[V any](m map[string]V) string {
+	return strings.Join(slices.Sorted(maps.Keys(m)), ", ")
+}
+
+// NewLive fails for the settings that CheckModel refuses.
 func NewLive(ctx context.Context, o LiveOptions) (*Live, error) {
-	if err := CheckModel(o.Model); err != nil {
+	p, model, err := choose(o.Provider, o.Model)
+	if err != nil {
 		return nil, err
 	}
-	m := models[o.Model]
 	client, err := bifrost.Init(ctx, schemas.BifrostConfig{
-		Account: account{key: o.Key, baseURL: o.BaseURL, provider: m.provider}, Logger: silent{}, InitialPoolSize: concurrency,
+		Account: account{
+			key: o.Key, provider: p.name, baseURL: cmp.Or(o.TestURL, p.baseURL), isTest: o.TestURL != "",
+		},
+		Logger: silent{}, InitialPoolSize: concurrency,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("starting the ai client: %w", err)
 	}
-	return &Live{client: client, name: o.Model, model: m, policy: o.Policy, log: o.Log}, nil
+	return &Live{client: client, provider: p.name, model: model, price: p.models[model], policy: o.Policy, log: o.Log}, nil
 }
+
+// Model is the model in use, after the defaults.
+func (l *Live) Model() string { return l.model }
 
 func (l *Live) Close() { l.client.Shutdown() }
 
 func (l *Live) cost(inputTokens, outputTokens int) float64 {
-	return (float64(inputTokens)*l.model.input + float64(outputTokens)*l.model.output) / perMillion
+	return (float64(inputTokens)*l.price.input + float64(outputTokens)*l.price.output) / perMillion
 }
 
 // MostUSD assumes one token per byte, which no tokenizer exceeds, and the longest allowed answer.
@@ -115,7 +168,7 @@ func (l *Live) Write(ctx context.Context, call composer.Call, onText func(string
 	}()
 
 	// Until the final usage arrives, the call may have cost anything up to the most.
-	answer := composer.Answer{Usage: composer.Usage{Model: l.name, CostUSD: l.MostUSD(call)}}
+	answer := composer.Answer{Usage: composer.Usage{Model: l.model, CostUSD: l.MostUSD(call)}}
 	var text strings.Builder
 	var finish string
 	for chunk := range stream {
@@ -172,17 +225,17 @@ func finishError(reason string) domain.GenerationError {
 // free; after a timeout or a lost connection the provider may still have worked.
 func (l *Live) refused(ctx context.Context, failure *schemas.BifrostError, most float64) (composer.Answer, error) {
 	if err := ctx.Err(); err != nil {
-		return composer.Answer{Usage: composer.Usage{Model: l.name, CostUSD: most}}, err
+		return composer.Answer{Usage: composer.Usage{Model: l.model, CostUSD: most}}, err
 	}
 	l.logFailure(ctx, failure)
 	result := &composer.LLMError{Code: domain.AIUnavailable}
 	if !hasAnswered(failure) {
-		return composer.Answer{Usage: composer.Usage{Model: l.name, CostUSD: most}}, result
+		return composer.Answer{Usage: composer.Usage{Model: l.model, CostUSD: most}}, result
 	}
 	const tooMany, serverError = 429, 500
 	result.IsTemporary = *failure.StatusCode == tooMany || *failure.StatusCode >= serverError
 	result.RetryAfter = time.Duration(failure.ExtraFields.RetryAfter) * time.Millisecond
-	return composer.Answer{Usage: composer.Usage{Model: l.name}}, result
+	return composer.Answer{Usage: composer.Usage{Model: l.model}}, result
 }
 
 // hasAnswered tells a status sent by the provider from one that Bifrost made up for a dead connection.
@@ -213,7 +266,7 @@ func (l *Live) request(p prompt) *schemas.BifrostChatRequest {
 	}
 	var format any = json.RawMessage(`{"type":"json_schema","json_schema":{"name":"answer","strict":true,"schema":` + p.schema + `}}`)
 	return &schemas.BifrostChatRequest{
-		Provider: l.model.provider, Model: l.name,
+		Provider: l.provider, Model: l.model,
 		Input: []schemas.ChatMessage{
 			message(schemas.ChatMessageRoleSystem, p.system), message(schemas.ChatMessageRoleUser, p.user),
 		},
@@ -228,6 +281,7 @@ func (l *Live) request(p prompt) *schemas.BifrostChatRequest {
 type account struct {
 	key, baseURL string
 	provider     schemas.ModelProvider
+	isTest       bool
 }
 
 func (a account) GetConfiguredProviders() ([]schemas.ModelProvider, error) {
@@ -244,7 +298,7 @@ func (a account) GetConfigForProvider(schemas.ModelProvider) (*schemas.ProviderC
 	const timeoutSeconds = 120 // longer than the use case waits
 	return &schemas.ProviderConfig{
 		NetworkConfig: schemas.NetworkConfig{
-			BaseURL: a.baseURL, AllowPrivateNetwork: a.baseURL != "", MaxRetries: 0,
+			BaseURL: a.baseURL, AllowPrivateNetwork: a.isTest, MaxRetries: 0,
 			DefaultRequestTimeoutInSeconds: timeoutSeconds, StreamIdleTimeoutInSeconds: timeoutSeconds,
 		},
 		ConcurrencyAndBufferSize: schemas.ConcurrencyAndBufferSize{Concurrency: concurrency, BufferSize: concurrency},

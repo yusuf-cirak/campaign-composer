@@ -41,8 +41,8 @@ func run() error {
 	}
 	ctx, stop := bootstrap.SignalContext()
 	defer stop()
-	// A wrong model must stop the start, so it is checked before everything else.
-	if err := llm.CheckModel(cfg.AIModel); err != nil {
+	// A wrong provider or model must stop the start, so it is checked before everything else.
+	if err := llm.CheckModel(cfg.AIProvider, cfg.AIModel); err != nil {
 		return err
 	}
 	shared, err := bootstrap.Open(ctx, "worker", cfg.Base, os.Stdout)
@@ -94,7 +94,8 @@ func newAI(ctx context.Context, cfg config.Worker, log *zap.Logger) (composer.LL
 		return llm.Mock{Pace: mockPace}, func() {}, nil
 	}
 	live, err := llm.NewLive(ctx, llm.LiveOptions{
-		Key: cfg.AIKey.Reveal(), Model: cfg.AIModel, Log: log, Policy: domain.ContentPolicy{AllowedDomains: cfg.AllowedDomains},
+		Key: cfg.AIKey.Reveal(), Provider: cfg.AIProvider, Model: cfg.AIModel, Log: log,
+		Policy: domain.ContentPolicy{AllowedDomains: cfg.AllowedDomains},
 	})
 	if err != nil {
 		return nil, nil, err

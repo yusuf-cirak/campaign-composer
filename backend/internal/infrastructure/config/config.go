@@ -93,6 +93,7 @@ func LoadAPI(environ []string) (API, error) {
 type Worker struct {
 	Base           `koanf:",squash"`
 	AIKey          Secret          `koanf:"AI_API_KEY"`
+	AIProvider     string          `koanf:"ai_provider"` // package llm knows the choices and the defaults
 	AIModel        string          `koanf:"ai_model"`
 	AIDailyBudget  float64         `koanf:"ai_daily_budget_usd"`
 	ProviderURL    string          `koanf:"provider_url"`
@@ -104,7 +105,6 @@ type Worker struct {
 func LoadWorker(environ []string) (Worker, error) {
 	c := Worker{
 		Base:           baseDefaults(),
-		AIModel:        "claude-opus-5-6",
 		AIDailyBudget:  5,
 		ProviderURL:    "http://mock-provider:8090",
 		RetryWaits:     []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second},

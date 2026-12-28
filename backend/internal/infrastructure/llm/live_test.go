@@ -25,7 +25,7 @@ func newLive(t *testing.T, reply func(n int, body string) testkit.ClaudeReply) (
 	t.Helper()
 	server := testkit.NewClaude(t, reply)
 	live, err := NewLive(t.Context(), LiveOptions{
-		Key: "test-key", Model: "claude-opus-5-6", BaseURL: server.URL, Log: zap.NewNop(),
+		Key: "test-key", TestURL: server.URL, Log: zap.NewNop(),
 		Policy: domain.ContentPolicy{AllowedDomains: []string{"magaza.example"}},
 	})
 	if err != nil {
@@ -35,9 +35,25 @@ func newLive(t *testing.T, reply func(n int, body string) testkit.ClaudeReply) (
 	return live, server
 }
 
-func TestNewLive_RefusesAnUnknownPrice(t *testing.T) {
-	if _, err := NewLive(t.Context(), LiveOptions{Key: "k", Model: "claude-new-9"}); err == nil {
-		t.Error("a model without a known price was accepted")
+func TestCheckModel(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		provider, model string
+		want            string // what the error says; empty means accepted
+	}{
+		{"", "", ""},
+		{"anthropic", "claude-haiku-5-5", ""},
+		{"openai", "", ""},
+		{"openrouter", "", ""},
+		{"openrouter", "nvidia/nemotron-3.5-super-vl:free", ""},
+		{"anthrophic", "", "anthropic, openai, openrouter"},
+		{"", "claude-new-9", "claude-opus-5-6"},
+		{"openai", "claude-opus-5-6", "gpt-6.2-sol"}, // the model of another provider
+	} {
+		err := CheckModel(tt.provider, tt.model)
+		if (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%q %q: %v", tt.provider, tt.model, err)
+		}
 	}
 }
 
@@ -97,10 +113,19 @@ func TestLive_EveryOutcomeIsOneRequest(t *testing.T) {
 	}
 }
 
-// OpenRouter speaks OpenAI's format: another path, another key header and the usage after the end.
-func TestLive_CallsOpenRouter(t *testing.T) {
+// They share a format unlike Anthropic's: another path, another key header and the usage after the end.
+func TestLive_CallsOpenAIAndOpenRouter(t *testing.T) {
 	t.Parallel()
-	const name, text = "anthropic/claude-opus-5.6", `{"sms_text":"Merhaba"}`
+	t.Run("openai", func(t *testing.T) { t.Parallel(); checkOpenAIFormat(t, "openai", "gpt-6.2-sol", (1000*2.5+100*10)/1e6) })
+	t.Run("openrouter", func(t *testing.T) {
+		t.Parallel()
+		checkOpenAIFormat(t, "openrouter", "anthropic/claude-opus-5.6", (1000*4+100*20)/1e6)
+	})
+}
+
+func checkOpenAIFormat(t *testing.T, provider, name string, price float64) {
+	t.Helper()
+	const text = `{"sms_text":"Merhaba"}`
 	var body []byte
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer test-key" {
@@ -119,13 +144,12 @@ func TestLive_CallsOpenRouter(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	live, err := NewLive(t.Context(), LiveOptions{Key: "test-key", Model: name, BaseURL: server.URL, Log: zap.NewNop()})
+	live, err := NewLive(t.Context(), LiveOptions{Key: "test-key", Provider: provider, TestURL: server.URL, Log: zap.NewNop()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer live.Close()
 	answer, err := live.Write(t.Context(), composer.Call{Kind: domain.RuleGeneration, Prompt: "x"}, func(string) {})
-	const price = (1000*4 + 100*20) / 1e6
 	if err != nil || answer.Text != text || answer.Model != name || math.Abs(answer.CostUSD-price) > 1e-9 {
 		t.Errorf("%+v %v", answer, err)
 	}

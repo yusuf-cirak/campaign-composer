@@ -45,6 +45,7 @@ services:
     environment:
       <<: *shared-env
       AI_API_KEY: ${AI_API_KEY:-}
+      SCC_AI_PROVIDER: ${SCC_AI_PROVIDER:-}
       SCC_AI_MODEL: ${SCC_AI_MODEL:-}
       SCC_AI_DAILY_BUDGET_USD: ${SCC_AI_DAILY_BUDGET_USD:-}
       SCC_PROVIDER_KEY: ${SCC_PROVIDER_KEY:-local-provider-key}

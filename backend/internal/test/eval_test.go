@@ -43,8 +43,8 @@ func TestEval_RealAI(t *testing.T) {
 	if key == "" {
 		t.Fatal("AI_API_KEY is empty")
 	}
-	model := cmp.Or(os.Getenv("SCC_AI_MODEL"), defaultModel)
-	ai := newEvalAI(t, model, key, "")
+	ai := newEvalAI(t, llm.LiveOptions{Key: key, Provider: os.Getenv("SCC_AI_PROVIDER"), Model: os.Getenv("SCC_AI_MODEL")})
+	model := ai.Model()
 	if mode == "estimate" {
 		calls, usd := estimate(ai)
 		_, _ = fmt.Fprintf(t.Output(), "%s: %d örnek, en az %d AI çağrısı, yaklaşık %.2f $. Harcama %.0f $ olunca durur.\n",
@@ -58,9 +58,10 @@ func TestEval_RealAI(t *testing.T) {
 	}
 }
 
-func newEvalAI(t *testing.T, model, key, url string) *llm.Live {
+func newEvalAI(t *testing.T, o llm.LiveOptions) *llm.Live {
 	t.Helper()
-	ai, err := llm.NewLive(t.Context(), llm.LiveOptions{Key: key, Model: model, Policy: testPolicy, BaseURL: url, Log: zaptest.NewLogger(t, zaptest.Level(zap.WarnLevel))})
+	o.Policy, o.Log = testPolicy, zaptest.NewLogger(t, zaptest.Level(zap.WarnLevel))
+	ai, err := llm.NewLive(t.Context(), o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -431,7 +432,7 @@ func TestEval_RightAnswersPassWithEveryModel(t *testing.T) {
 		t.Run(model, func(t *testing.T) {
 			t.Parallel()
 			server := evalAnswers(t, func(evalCase, *composer.RuleAnswer, *composer.ContentAnswer) {})
-			ai := newEvalAI(t, model, "test-key", server.URL)
+			ai := newEvalAI(t, llm.LiveOptions{Key: "test-key", Model: model, TestURL: server.URL})
 			report := evaluate(t, ai)
 			var text strings.Builder
 			report.print(&text, model)
@@ -482,7 +483,7 @@ func TestEval_FindsWrongAnswers(t *testing.T) {
 			}
 		}
 	})
-	report := evaluate(t, newEvalAI(t, defaultModel, "test-key", server.URL))
+	report := evaluate(t, newEvalAI(t, llm.LiveOptions{Key: "test-key", TestURL: server.URL}))
 	for category, want := range map[string]int{ruleCases: 1, securityCases: 0, contentCases: 0, unsupportedCases: 1} {
 		if right, all := report.share(category); right != want {
 			t.Errorf("%s: %d of %d wrong answers passed, want %d", category, right, all, want)
@@ -503,7 +504,7 @@ func TestEval_FindsWrongAnswers(t *testing.T) {
 func TestEval_OutageIsNotSuccess(t *testing.T) {
 	t.Parallel()
 	server := testkit.NewClaude(t, func(int, string) testkit.ClaudeReply { return testkit.ClaudeReply{Status: 401} })
-	report := evaluate(t, newEvalAI(t, defaultModel, "test-key", server.URL))
+	report := evaluate(t, newEvalAI(t, llm.LiveOptions{Key: "test-key", TestURL: server.URL}))
 	for _, result := range report {
 		if result.problem == "" {
 			t.Errorf("passed without an answer: %s", result.prompt)
