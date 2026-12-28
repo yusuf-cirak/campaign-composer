@@ -79,7 +79,7 @@ Kullanıcı 28 Aralık 2026'da onayladı.
     - Aynı kanalda, kabulü engelleyen bir arıza sürerken (429, 503, 500, 401, ulaşılamama, ret) 3. ve 4. ölüm anı, çünkü ikisi de provider'ın kabulünü bekler.
     - Postgres kapalıyken başlayan ve işi yapanı hedefleyen worker ölümü, çünkü işin sahibi Postgres'ten okunur. Üçünü birden öldürmek serbesttir.
 11. **Birleşimde** her arızanın sözü geçerli kalır, süreler son arıza bitince başlar. "Hiç durmaz" sözleri yalnızca arıza tek başınayken geçerlidir. Kanalı kapatan bir arıza varsa o kanalda "gönderim sürer" sözü aranmaz.
-12. **Hazır birleşimler** (altı hazır senaryo daha ["Hepsini çalıştır"ın kapsamı ve süresi](17-hepsini-calistir.md) ticket'ında):
+12. **Hazır birleşimler** (yedi hazır senaryo daha ["Hepsini çalıştır"ın kapsamı ve süresi](17-hepsini-calistir.md) ticket'ında):
     - Yarım iş, kayıt da yok: önce Valkey, sonra provider'ın yanıtı gelip Postgres'e yazılmadan worker ölür.
     - Kesintide ölen worker: SMS'te 503 sürerken, email gönderen worker ve bir worker daha ölür.
     - Sonuçları kaçıran `api`: `api` 5 dakika yokken webhook'lar gelir.

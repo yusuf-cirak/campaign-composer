@@ -35,6 +35,8 @@ Kullanıcı 29 Aralık 2026'da onayladı.
    | `api` ölümü, 30 sn | `api` yokken koşunun ve ekran akışının sürmesi |
    | Bozuk AI yanıtı | Sahte AI ve gerçek AI istemcisi |
 
+   30 saniyelik `api` ölümü yalnızca teste ait bir tanımdır: ekranda ve "Hepsini çalıştır"da yoktur, çünkü "Sonuçları kaçıran `api`" aynı arızayı 5 dakikayla dener.
+
    Tahmini toplam 9-10 dakika, hedef üst sınır 12 dakikadır. Go testinin sınırı 15 dakikaya çıkar; bugün ayar yok, Go 10 dakikada keser. Kalan senaryolar ekrandaki "Hepsini çalıştır"dadır. `README.md`'deki süre güncellenir.
 2. **Ortak tanım yöneticinin kodundadır.** Test, ekranla aynı yoldan (`/api/scenario/`) senaryonun kimliğini yollar ve sonucu okur. Beklenen ✓'dir; ✗ ve "denenmedi" testi düşürür, nedeni yazılır. Kendiliğinden tekrar yoktur, çünkü tekrar gerçek bir hatayı gizleyebilir.
 3. **Eski çökme testleri:** `TestCrash_ChannelsGoOnWithinTwoMinutes` ve kendi Docker kodu silinir, yerini ilk koşu alır. `make test` içindeki çökme testleri kalır: tam anı satır kilidiyle yakalarlar ve kısadırlar.
