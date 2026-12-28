@@ -1,7 +1,7 @@
 # Art arda gelen belirsiz yanıtta kanalın beklemesi
 
 Type: grilling
-Status: open
+Status: resolved
 
 ## Question
 
@@ -24,3 +24,12 @@ Kararlaşan kısım (28 Aralık 2026, [30](../../../issues/30-bekleme-ve-devre-k
 Ölçüm (28 Aralık 2026, `docker compose` ortamı, 3 worker, her süre için bir koşu): 300 ve 900 saniyelik 500 kesintisinde `failed` olan yok; ikisinde de 68.000 kişinin hepsi tek mesaj aldı ve teslim edildi. Kesinti bitince ilk kabul 38,7-58,2 saniyede geldi. Provider 500 dönerken isteği kabul etmiyordu; kabul edip 500 dönmesi denenmedi.
 
 Kalan: senaryonun sözünü yazmak. Öneri: "Kimse bu yüzden `failed` olmaz."
+
+## Answer
+
+Kullanıcı 29 Aralık 2026'da onayladı. Kanalın bekleme davranışı [30](../../../issues/30-bekleme-ve-devre-kesici.md) ile kodlandı, D21 ve D22 değişmez. Senaryonun 500 sözü:
+
+- Kimse bu yüzden `failed` olmaz ve kimse iki mesaj almaz.
+- Kesinti bitince gönderim diğer kesintilerle aynı sürede sürer ([Provider dönüşünde 90 saniye sözü](20-provider-90-saniye.md)).
+
+Bu arızada provider mesajı almadan 500 döner. Mesajı alıp yanıt vermemesi ayrı arızadır. Mesajı alıp 500 dönmesi listede yoktur ve denenmedi; uygulama ikisini de belirsiz yanıt sayar.

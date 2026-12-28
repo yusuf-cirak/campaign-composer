@@ -48,9 +48,9 @@ Kullanıcı 28 Aralık 2026'da onayladı.
 
    | Arıza | Söz |
    |---|---|
-   | 429, 503, ulaşılamama | Kimse bu yüzden `failed` olmaz. 429'da kanal provider'ın istediği süre kadar bekler; diğerlerinde kesinti bitince en geç 90 saniyede sürer |
-   | 401, anlaşılmayan ret | Kimse `failed` olmaz, kanal iptal edilmez. Ekran nedenini yazar, düzelince en geç 90 saniyede sürer |
-   | 500 | "Art arda gelen belirsiz yanıtta kanalın beklemesi" ticket'ında kesinleşir |
+   | 429, 503, ulaşılamama | Kimse bu yüzden `failed` olmaz. 429'da kanal provider'ın istediği süre kadar bekler; diğerlerinde kesinti bitince en geç 100 saniyede sürer |
+   | 401, anlaşılmayan ret | Kimse `failed` olmaz, kanal iptal edilmez. Ekran nedenini yazar, düzelince en geç 100 saniyede sürer |
+   | 500 | Kimse bu yüzden `failed` olmaz ve iki mesaj almaz; kesinti bitince en geç 100 saniyede sürer ([karar](16-belirsiz-yanitta-bekleme.md)) |
    | Alıp yanıt vermeme | Mesaj provider'a sorularak bulunur, yeniden gönderilmez |
    | Çok geç işleme | Bilinen sınır: kişi en fazla 3 mesaj alır (ilk gönderim ve 2 tekrar) |
    | Bazı kişileri reddetme | Yalnızca o kişiler `failed` olur, kalanlara gönderilir |
@@ -69,7 +69,7 @@ Kullanıcı 28 Aralık 2026'da onayladı.
    | İptal | Yoldaki istek dışında yeni mesaj gitmez, bekleyenler `skipped` olur |
    | İzin kapanması | Son kontrolden önce kapanan izin mesajı durdurur |
 
-   90 saniye, 503'teki en uzun bekleme olan 75 saniyeye (60 saniye ve %25 sapma) pay eklenmiş halidir.
+   100 saniye, hesaplanan en kötü durum olan 88 saniyeye pay eklenmiş halidir ([karar](20-provider-90-saniye.md)).
 9. **"Denenmedi" sonucu:** Arıza hiçbir şeye denk gelmediyse koşu ✓ yazmaz. Her arıza etkisinin kanıtını ister: 503 için provider'ın en az bir 503 döndürmesi, worker için yarım kalan bir iş.
 10. **Birlikte seçilemeyenler:**
     - Aynı kanalda ve aynı anda "ulaşılamama" ile herhangi bir provider yanıtı.
@@ -79,7 +79,7 @@ Kullanıcı 28 Aralık 2026'da onayladı.
     - Aynı kanalda, kabulü engelleyen bir arıza sürerken (429, 503, 500, 401, ulaşılamama, ret) 3. ve 4. ölüm anı, çünkü ikisi de provider'ın kabulünü bekler.
     - Postgres kapalıyken başlayan ve işi yapanı hedefleyen worker ölümü, çünkü işin sahibi Postgres'ten okunur. Üçünü birden öldürmek serbesttir.
 11. **Birleşimde** her arızanın sözü geçerli kalır, süreler son arıza bitince başlar. "Hiç durmaz" sözleri yalnızca arıza tek başınayken geçerlidir. Kanalı kapatan bir arıza varsa o kanalda "gönderim sürer" sözü aranmaz.
-12. **Hazır birleşimler:**
+12. **Hazır birleşimler** (altı hazır senaryo daha ["Hepsini çalıştır"ın kapsamı ve süresi](17-hepsini-calistir.md) ticket'ında):
     - Yarım iş, kayıt da yok: önce Valkey, sonra provider'ın yanıtı gelip Postgres'e yazılmadan worker ölür.
     - Kesintide ölen worker: SMS'te 503 sürerken, email gönderen worker ve bir worker daha ölür.
     - Sonuçları kaçıran `api`: `api` 5 dakika yokken webhook'lar gelir.

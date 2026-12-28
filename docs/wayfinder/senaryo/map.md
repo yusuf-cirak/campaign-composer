@@ -43,6 +43,9 @@ Test eden kişinin gerçek çalışan sistemde ekrandan arıza seçip "sistem s�
 - [Koşunun gözlemlenmesi](issues/11-gozlemlenebilirlik.md): yönetici arızaları iki mevcut Grafana sayfasına aralık olarak işaretler ve servislerin durumunu tek metrikle verir; ölen sürecin son saniyelerinin izi, logu ve metriği kaybolur, sözler bunlara dayanmaz.
 - [AI arızalarının üretilmesi](issues/12-ai-arizalari.md): sahte AI koşu yöneticisinin içindedir ve gerçek istemciyle çağrılır; hiçbir koşu canlı modda da para harcamaz; AI koşusu mesaj göndermez, kampanya hazır olunca biter.
 - [Otomatik testler](issues/13-testler.md): `make test-e2e` ekranla aynı yoldan üç koşu çalıştırır, hedef en çok 12 dakikadır; `make test` söz listesini dolaşır, bozma örneği olmayan sözde düşer.
+- [Art arda gelen belirsiz yanıtta kanalın beklemesi](issues/16-belirsiz-yanitta-bekleme.md): kanal üçüncü belirsiz yanıtta durur; 500 kesintisi kimseyi `failed` yapmaz, kimseye iki mesaj göndermez.
+- [Provider dönüşünde 90 saniye sözü](issues/20-provider-90-saniye.md): söz 100 saniye olur, uygulama değişmez.
+- ["Hepsini çalıştır"ın kapsamı ve süresi](issues/17-hepsini-calistir.md): her arızayı en az bir kez deneyen 17 koşu, tahminen 50 dakika; ✗ çıkınca sıradakine geçer.
 - [Eski worker'ın geç yazdığı sonuç](issues/15-gec-sonuc.md): olabiliyor; gönderim ve webhook kendini toparlar, AI üretimi başarısız olur ve ödenmiş yanıt atılır.
 - [Geç gelen iş sonucunun AI üretimini bozması](issues/19-gec-sonuc-cozumu.md): AI üretimi dayanıklı yapılır; son çağrı 2,5 dakikadan yeniyse üretim yarıda kalmış sayılmaz.
 - [Öldürülen servise asılı kalan bağlantılar](issues/18-asili-baglantilar.md): Postgres, Valkey ve `api` sözleri tutuyor; provider'ın 90 saniyesi uzun kesintide kanıtlanmadı.

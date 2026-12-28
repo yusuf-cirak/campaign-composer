@@ -1,7 +1,7 @@
 # "Hepsini çalıştır"ın kapsamı ve süresi
 
 Type: grilling
-Status: open
+Status: resolved
 Blocked by: 08
 
 ## Question
@@ -12,3 +12,24 @@ Blocked by: 08
 - Başarısız bir senaryodan sonra devam eder mi? Yarıda durdurulabilir mi?
 - `make test-e2e` hangilerini çalıştırır, ne kadar uzamasına izin verilir?
 - Sonuç raporu nasıl görünür?
+
+## Answer
+
+Kullanıcı 29 Aralık 2026'da onayladı.
+
+1. **Kapsam:** Her arıza en az bir koşuda denenir. Toplam 17 koşu: 7 hazır senaryo, ayrı ayrı 4 AI arızası ve 6 yeni hazır senaryo. Tahmini süre 50 dakikadır, ölçülmedi. Her arızayı tek tek denemek kabaca 75 dakika sürerdi; yalnızca 7 hazır senaryo birçok arızayı denemezdi.
+
+   | Yeni hazır senaryo | Arızalar |
+   |---|---|
+   | Zor alıcılar | Telefon kapalı, sabit hat, STOP, spam şikâyeti, bazı kişileri reddetme, tanınmayan hata, izin kapanması |
+   | Kapalı kapı | Sırayla ulaşılamama, 401, anlaşılmayan ret |
+   | Sessiz provider | Alıp yanıt vermeme; SMS'te webhook hiç gelmez, email'de geç gelir |
+   | Reddedilen kampanya | SMS'te kampanyayı reddetme, email'de metnin herkeste reddi |
+   | Geç kalan istek | Çok geç işleme |
+   | Valkey ölümü | Tek başına, çünkü "gönderim hiç durmaz" sözü yalnızca tek arızada geçerlidir |
+
+   Hiçbir koşuda yer almayan arıza `make test`'i düşürür.
+2. **Sıra ve hata:** Kısa koşular önce gelir. ✗ veya "denenmedi" çıkınca sıradakine geçilir. Kendiliğinden tekrar yoktur.
+3. **Durdurma ve bekleme:** "Durdur" süren koşuyu durdurur, kalanları iptal eder. Ölen yönetici kaldığı koşudan devam eder. Başka kampanya sürüyorsa sıra bekler ve nedenini yazar.
+4. **Ekran:** Başlamadan önce koşu sayısı ve tahmini süre, sürerken "5 / 17" ve kalan süre yazar. Bitince geçmişte tek satırdır: en kötü sonuç ve sayılar; açılınca koşular tek tek listelenir. Docker yoksa süreç öldüren koşular "denenmedi" olur ve nedeni yazar.
+5. `make test-e2e` yalnızca üç koşu çalıştırır ([Otomatik testler](13-testler.md)).

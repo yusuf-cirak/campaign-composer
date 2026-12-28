@@ -1,7 +1,7 @@
 # Provider dönüşünde 90 saniye sözü
 
 Type: grilling
-Status: open
+Status: resolved
 
 ## Question
 
@@ -14,3 +14,10 @@ Uzun provider kesintisinden sonra gönderim hesapla yaklaşık 88 saniyede süre
 Ölçüm (28 Aralık 2026, bugünkü ayarlarla): Provider'ın ağdan koptuğu 229-363 saniyelik 6 kesintide, 12 kanal ölçümünde ilk kabul en geç 73,2 saniyede geldi. Hesaplanan 88 saniye çürütülmedi: denemeler çoğunlukla 4 saniye sürdü, 10 saniyelik asılma yalnızca kesintinin başında görüldü.
 
 İkinci ve üçüncü seçenek denenmedi. Hesabın kanıtı: [Öldürülen servise asılı kalan bağlantılar](18-asili-baglantilar.md).
+
+## Answer
+
+Kullanıcı 29 Aralık 2026'da onayladı: söz **100 saniyedir**, uygulama değişmez. 503, 500, 401, ulaşılamama ve anlaşılmayan ret için aynıdır; süre kesinti bitince başlar.
+
+- **Neden:** Hesaplanan en kötü durum yaklaşık 88 saniyedir; 90 saniye, sistem doğru çalışırken ✗ verebilirdi. Ölçülen en uzun süre 73,2 saniyedir.
+- **Elenen:** Bağlanma sınırını indirmek, yavaş ama çalışan bağlantıyı kesebilir. En uzun beklemeyi 45 saniyeye indirmek provider'a daha sık yük bindirir.
