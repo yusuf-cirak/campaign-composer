@@ -28,6 +28,13 @@ var models = map[string]model{
 	"claude-opus-5-6":   {schemas.Anthropic, 4, 20},
 	"claude-sonnet-5-6": {schemas.Anthropic, 2, 10},
 	"claude-haiku-5-5":  {schemas.Anthropic, 0.10, 0.50},
+
+	// The same models with a key of OpenRouter, under the names it gives them.
+	"anthropic/claude-opus-5.6":   {schemas.OpenRouter, 4, 20},
+	"anthropic/claude-sonnet-5.6": {schemas.OpenRouter, 2, 10},
+	"anthropic/claude-haiku-5.5":  {schemas.OpenRouter, 0.10, 0.50},
+	// Free, for trying the live mode without credit. Slow, and OpenRouter limits its requests per day.
+	"nvidia/nemotron-3.5-super-vl:free": {schemas.OpenRouter, 0, 0},
 }
 
 const (

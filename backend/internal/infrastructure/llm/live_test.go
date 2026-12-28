@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"io"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -91,6 +94,45 @@ func TestLive_EveryOutcomeIsOneRequest(t *testing.T) {
 				t.Errorf("an unusable answer came back: %q", answer.Text)
 			}
 		})
+	}
+}
+
+// OpenRouter speaks OpenAI's format: another path, another key header and the usage after the end.
+func TestLive_CallsOpenRouter(t *testing.T) {
+	t.Parallel()
+	const name, text = "anthropic/claude-opus-5.6", `{"sms_text":"Merhaba"}`
+	var body []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer test-key" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		body, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, chunk := range []string{
+			`{"id":"1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":` + mustJSON(text) + `}}]}`,
+			`{"id":"1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+			`{"id":"1","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":100,"total_tokens":1100}}`,
+			"[DONE]",
+		} {
+			_, _ = io.WriteString(w, "data: "+chunk+"\n\n")
+		}
+	}))
+	defer server.Close()
+	live, err := NewLive(t.Context(), LiveOptions{Key: "test-key", Model: name, BaseURL: server.URL, Log: zap.NewNop()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	answer, err := live.Write(t.Context(), composer.Call{Kind: domain.RuleGeneration, Prompt: "x"}, func(string) {})
+	const price = (1000*4 + 100*20) / 1e6
+	if err != nil || answer.Text != text || answer.Model != name || math.Abs(answer.CostUSD-price) > 1e-9 {
+		t.Errorf("%+v %v", answer, err)
+	}
+	for _, part := range []string{`"model":"` + name + `"`, `"stream":true`, `"json_schema"`, `"strict":true`, `"medium"`, `8000`} {
+		if !strings.Contains(strings.ReplaceAll(string(body), " ", ""), part) {
+			t.Errorf("the request lacks %s: %.600s", part, body)
+		}
 	}
 }
 

@@ -138,6 +138,8 @@ Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte
 ### D29. Model ayardan seçilir, günlük harcama tavanı vardır
 **Karar:** Varsayılan model Claude Opus 5.6, günlük tavan 5 dolardır. Eval Sonnet ve Haiku ile de çalıştırılır; eşikleri geçen modeller arasından seçim yapılır. Tavanı uygulama kendisi hesaplar.
 
+**OpenRouter:** Anahtar OpenRouter'ınsa `SCC_AI_MODEL` onun model adını alır (`anthropic/claude-opus-5.6`). Ayrı bir adres ayarı yoktur, çünkü anahtar yanlış yazılmış bir adrese gidebilirdi. Kredisiz denemek için `nvidia/nemotron-3.5-super-vl:free` de listededir. 28 Aralık 2026'da eval'in 40 örneğinden 7'siyle denendi ve 7'sini geçti; tam eval ile ölçülmedi, bu yüzden varsayılan değildir.
+
 **Neden:** Doğruluk eval ile ölçülmeden ucuz modele geçmek tahmindir. Tavan, limitler aşılsa bile maliyeti sınırlar.
 
 ### D35. Bütün LLM'ler Bifrost üzerinden tek formatta çağrılır
