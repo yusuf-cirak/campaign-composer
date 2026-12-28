@@ -576,7 +576,7 @@ Email'de `content`, `subject` ve `html` alanlarını taşır. Provider `{{…}}`
 
 Satırdan ilgili ize gidilir. Tempo araması varsayılan olarak 20 iz döner; sayfa sınırı 500 yapar. Tempo iz başına en çok 100 span döner; batch ve sonuç kayıtları ayrı izlerde olduğu için bu sınıra takılmaz.
 
-`channel_paused`, duran kanalda gönderimi süren her kampanyanın çizelgesine yazılır. **Sistem** sayfası metrikleri gösterir. İki sayfa da `deploy/grafana` klasöründedir; `docker compose up` onları kendiliğinden yükler, ekrandan değiştirilemezler.
+`channel_paused`, duran kanalda gönderimi süren her kampanyanın çizelgesine yazılır; kampanyadan bağımsız `channel paused` logu bir kez yazılır. İkisi de nedeni (`reason`), provider'ın yaptığını (`cause`: `rate_limited`, `unavailable`, devre kesicide `unknown`), kaçıncı hata olduğunu, beklemeyi ve içindeki sapmayı taşır. `delivery.results`, telefonu kapalı kişiler için sıradaki denemeyi ve beklemesini taşır. **Sistem** sayfası metrikleri gösterir. İki sayfa da `deploy/grafana` klasöründedir; `docker compose up` onları kendiliğinden yükler, ekrandan değiştirilemezler.
 
 ### İzler
 
@@ -603,7 +603,7 @@ Satırdan ilgili ize gidilir. Tempo araması varsayılan olarak 20 iz döner; sa
 - Adlar `scc_` ile başlar. Etiketler yalnızca sayısı belli değerlerdir: kanal, durum, neden, hata sınıfı, AI işlem türü, model. Kimlikler ve ham provider kodu etiket olmaz; tanınmayan kod `unrecognized` olur, kendisi loga yazılır.
 - Tek ölçüm OTLP'ye ve `/metrics`'e gider. Grafana `/metrics`'i ayrıca toplamaz. Her süreç `service.instance.id` taşır; yoksa iki worker'ın sayıları birbirinin üzerine yazılır.
 - Sayaçlar açılışta 0 ile yazılır, böylece `/metrics` henüz olmamış olayları da listeler.
-- Veritabanından okunan sayıları (bekleyen satır, en eski iş) yalnızca `api` verir ve 15 saniyede bir okur.
+- Veritabanından okunan sayıları (bekleyen satır, en eski iş, kanalın duraklama bitişi `scc_channel_paused_until_seconds` ve üst üste hatası `scc_channel_failures`) yalnızca `api` verir ve 5 saniyede bir okur. Metrikler de 5 saniyede bir gönderilir: 10 saniyelik duraklama daha seyrek ölçümde görünmezdi.
 - Sayaçlar commit'ten sonra artar; kesin sayı `campaign_stats` tablosundadır.
 
 ### Kişisel veri

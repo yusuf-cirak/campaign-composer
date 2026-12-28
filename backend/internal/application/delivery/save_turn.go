@@ -81,7 +81,7 @@ func closeTurn(
 		}
 	}
 	if result.Interruption != nil {
-		if saved.pause, err = pauseChain(ctx, tx, turn.Channel, *result.Interruption); err != nil {
+		if saved.pause, err = pauseChain(ctx, tx, turn.Channel, *result.Interruption, string(o.Kind)); err != nil {
 			return saved, err
 		}
 	}

@@ -37,5 +37,13 @@ func (db *DB) Backlog(ctx context.Context) (delivery.Backlog, error) {
 		return b, fmt.Errorf("reading the oldest job: %w", err)
 	}
 	b.OldestJob = time.Duration(seconds * float64(time.Second))
+	rows, err = db.pool.Query(ctx, "SELECT channel, pause_reason, paused_until, consecutive_failures FROM channel_state")
+	if err != nil {
+		return b, fmt.Errorf("reading the send chains: %w", err)
+	}
+	b.Chains, err = pgx.CollectRows(rows, pgx.RowToStructByPos[domain.SendChainState])
+	if err != nil {
+		return b, fmt.Errorf("reading the send chains: %w", err)
+	}
 	return b, nil
 }

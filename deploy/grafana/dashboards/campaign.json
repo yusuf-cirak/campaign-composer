@@ -38,7 +38,7 @@
       "type": "loki",
       "uid": "loki"
      },
-     "expr": "{service_name=~\"api|worker\"} | campaign_id=\"$campaign\" | event!=\"\" | line_format \"{{.event}}  {{.channel}}  {{.kind}}  {{.reason}}  {{.code}}{{if .target}}  hedef {{.target}}{{end}}\"",
+     "expr": "{service_name=~\"api|worker\"} | campaign_id=\"$campaign\" | event!=\"\" | line_format \"{{.event}}  {{.channel}}  {{.kind}}  {{.reason}}  {{.code}}{{if .wait}}{{.cause}}  {{.failures}}. hata  bekleme {{.wait}}, sapma {{.jitter}}{{end}}{{if .target}}  hedef {{.target}}{{end}}\"",
      "queryType": "range",
      "maxLines": 1000
     }
@@ -318,7 +318,7 @@
   {
    "type": "table",
    "title": "Sonuçlar",
-   "description": "Webhook ve kontrol işinin batch başına yazdığı sonuçlar. Kesin sayılar campaign_stats tablosundadır.",
+   "description": "Webhook ve kontrol işinin batch başına yazdığı sonuçlar. Kesin sayılar campaign_stats tablosundadır. Tekrar bekleme rastgele sapmayı içerir.",
    "datasource": {
     "type": "tempo",
     "uid": "tempo"
@@ -334,7 +334,7 @@
      "tableType": "spans",
      "limit": 500,
      "spss": 100,
-     "query": "{span.campaign_id=\"$campaign\" && name=\"delivery.results\"} | select(span.channel, span.source, span.delivered, span.failed, span.pending, span.unconfirmed, span.batch_id)"
+     "query": "{span.campaign_id=\"$campaign\" && name=\"delivery.results\"} | select(span.channel, span.source, span.delivered, span.failed, span.pending, span.unconfirmed, span.next_attempt, span.retry_in, span.batch_id)"
     }
    ],
    "transformations": [
@@ -364,11 +364,13 @@
        "failed": 4,
        "pending": 5,
        "unconfirmed": 6,
-       "batch_id": 7,
-       "duration": 8,
-       "Duration": 8,
-       "spanID": 9,
-       "Span ID": 9
+       "batch_id": 9,
+       "duration": 10,
+       "Duration": 10,
+       "spanID": 11,
+       "Span ID": 11,
+       "next_attempt": 7,
+       "retry_in": 8
       },
       "renameByName": {
        "channel": "Kanal",
@@ -383,7 +385,9 @@
        "spanID": "İz",
        "Span ID": "İz",
        "duration": "Süre",
-       "Duration": "Süre"
+       "Duration": "Süre",
+       "next_attempt": "Kaçıncı deneme",
+       "retry_in": "Tekrar bekleme"
       }
      }
     },

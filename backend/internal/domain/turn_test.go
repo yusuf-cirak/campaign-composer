@@ -39,13 +39,13 @@ func TestShareTurn_FillsPlacesTheOtherSideLeaves(t *testing.T) {
 func TestInterruption_BackoffGrowsToAMinute(t *testing.T) {
 	t.Parallel()
 	pause := Interruption{FirstBackoff: 2 * time.Second}
-	for failures, least := range map[int]time.Duration{1: 2 * time.Second, 3: 8 * time.Second, 6: time.Minute, 500: time.Minute} {
-		if got := pause.Wait(failures); got < least || got > least+least/4 {
+	for failures, want := range map[int]time.Duration{1: 2 * time.Second, 3: 8 * time.Second, 6: time.Minute, 500: time.Minute} {
+		if got := pause.Backoff(failures); got != want {
 			t.Errorf("%d failures wait %v", failures, got)
 		}
 	}
 	pause.AtLeast = 5 * time.Minute
-	if got := pause.Wait(1); got < 5*time.Minute || got > 5*time.Minute+15*time.Second {
+	if got := pause.Backoff(1); got != 5*time.Minute {
 		t.Errorf("the provider asked for five minutes, got %v", got)
 	}
 }
@@ -89,8 +89,8 @@ func TestCloseTurn_EveryOutcomeKeepsTheRightToAnAttempt(t *testing.T) {
 			t.Errorf("%s: cancel %v, pause %v", name, got.Cancel, got.Interruption)
 			continue
 		}
-		if p := got.Interruption; p != nil && (p.Reason != tt.pause || p.Wait(1) < tt.atLeast || p.Wait(1) > tt.atLeast*5/4) {
-			t.Errorf("%s: %s for %v, want %s for %v", name, p.Reason, p.Wait(1), tt.pause, tt.atLeast)
+		if p := got.Interruption; p != nil && (p.Reason != tt.pause || p.Backoff(p.Tolerated+1) != tt.atLeast) {
+			t.Errorf("%s: %s for %v, want %s for %v", name, p.Reason, p.Backoff(p.Tolerated+1), tt.pause, tt.atLeast)
 		}
 	}
 }
@@ -105,10 +105,10 @@ func TestCloseTurn_LimitWithoutATimeGrows(t *testing.T) {
 	for failures, want := range map[int]struct{ named, unnamed time.Duration }{
 		1: {time.Second, 5 * time.Second}, 2: {time.Second, 10 * time.Second}, 3: {time.Second, 20 * time.Second}, 9: {time.Second, time.Minute},
 	} {
-		if got := pause(time.Second).Wait(failures); got < want.named || got > want.named*5/4 {
+		if got := pause(time.Second).Backoff(failures); got != want.named {
 			t.Errorf("failure %d: waits %v, the provider asked for %v", failures, got, want.named)
 		}
-		if got := pause(0).Wait(failures); got < want.unnamed || got > want.unnamed*5/4 {
+		if got := pause(0).Backoff(failures); got != want.unnamed {
 			t.Errorf("failure %d: waits %v, want %v", failures, got, want.unnamed)
 		}
 	}

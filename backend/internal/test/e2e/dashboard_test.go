@@ -119,7 +119,7 @@ func sum(rows []map[string]any, column string) (total int64) {
 func TestDashboard_TellsWhatHappenedToACampaign(t *testing.T) {
 	base := baseURL(t)
 	g := openDashboard(t, "scc-campaign")
-	openDashboard(t, "scc-system")
+	system := openDashboard(t, "scc-system")
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -201,5 +201,16 @@ func TestDashboard_TellsWhatHappenedToACampaign(t *testing.T) {
 		if events := g.events(id); len(events) < len(want) || !slices.Equal(events[:len(want)], want) {
 			t.Errorf("events: %v", events)
 		}
+	}
+	for _, panel := range []string{"Kanalın kalan beklemesi", "Üst üste hata"} {
+		if len(system.rows(panel, "")) == 0 {
+			t.Errorf("panel %q is empty", panel)
+		}
+	}
+	for _, row := range system.rows("Kanal duraklamaları", "") { // none when the provider made no error
+		if line := fmt.Sprint(row["Line"]); !strings.Contains(line, "bekleme") || strings.Contains(line, "bekleme ,") {
+			t.Errorf("a pause without its numbers: %q", line)
+		}
+		t.Log(row["Line"])
 	}
 }

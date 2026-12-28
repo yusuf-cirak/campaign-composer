@@ -74,7 +74,7 @@ func Setup(ctx context.Context, service, endpoint string, stdout io.Writer) (*Te
 		if err != nil {
 			return nil, fmt.Errorf("creating log exporter: %w", err)
 		}
-		const metricInterval = 15 * time.Second
+		const metricInterval = 5 * time.Second
 		traces = append(traces, sdktrace.WithBatcher(spanExporter, sdktrace.WithBatchTimeout(time.Second)))
 		metrics = append(metrics, sdkmetric.WithReader(
 			sdkmetric.NewPeriodicReader(metricExporter, sdkmetric.WithInterval(metricInterval))))

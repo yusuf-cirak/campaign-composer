@@ -1,6 +1,10 @@
 package domain
 
-import "time"
+import (
+	"time"
+
+	"smart-campaign-composer/internal/retry"
+)
 
 // SendChainState is the stored form of a SendChain.
 type SendChainState struct {
@@ -24,7 +28,7 @@ func (c *SendChain) Interrupt(why Interruption, now time.Time) (wait time.Durati
 	if c.state.Failures <= why.Tolerated {
 		return 0, false
 	}
-	wait = why.Wait(c.state.Failures - why.Tolerated)
+	wait = retry.WithJitter(why.Backoff(c.state.Failures))
 	until := now.Add(wait)
 	if c.state.PausedUntil != nil && !c.state.PausedUntil.Before(until) {
 		return wait, false

@@ -218,7 +218,7 @@ func continueChains(
 	ctx context.Context, tx Tx, changes []change, why map[domain.Channel]domain.Interruption,
 ) (pauses []*pause, err error) {
 	for _, channel := range slices.Sorted(maps.Keys(why)) {
-		p, err := pauseChain(ctx, tx, channel, why[channel])
+		p, err := pauseChain(ctx, tx, channel, why[channel], "unrecognized_error")
 		if err != nil {
 			return nil, err
 		}

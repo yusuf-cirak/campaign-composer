@@ -695,6 +695,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 - **İzler:** HTTP isteği ve açtığı iş aynı izdedir. Her batch'in kendi izi vardır ve iz kimliği `batch_id`'dir. Webhook ve kontrol işi kendi izindedir, batch'e link verir.
 - **Span'ler anlamlı adımlarda açılır:** kampanya oluşturma, her AI denemesi, kural doğrulama, kitle sayımı, alıcı hazırlama, batch, provider çağrısı, sonuç işleme, iptal. Başarısız AI denemesi ayrı ve hatalı görünür.
 - **Kampanya sayfası** olayları sırasıyla, AI denemelerini, batch'leri sonuçlarıyla ve hataları gösterir.
+- **Sistem sayfası** kanalın şu an ne kadar daha duracağını, üst üste kaç hata aldığını ve her duraklamanın nedenini, süresini ve sapmasını gösterir.
 - **Gürültü:** İzi yalnızca HTTP isteği, gerçek iş ve batch başlatır. Boş periyodik iş ve saniyelik okuma iz açmaz. Örnekleme yapılmaz.
 - **Metrikler:** Tek ölçüm OTLP'ye ve `/metrics`'e gider, Grafana yalnızca OTLP'yi okur. Veritabanından okunan sayıları yalnızca `api` verir. Etiketlerde kimlik bulunmaz.
 - **Kişisel veri:** Benzersiz değerli bir müşteriyle bütün akış çalıştırılır; telefonu, email'i, ismi veya istek metni herhangi bir çıktıda bulunursa test düşer.

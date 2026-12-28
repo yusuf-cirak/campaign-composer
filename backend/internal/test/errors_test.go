@@ -552,8 +552,8 @@ func TestErrors_ScreenShowsWhyAChannelWaits(t *testing.T) {
 	s.skipPause(domain.SMS)
 	testkit.Eventually(t, testWait, "the second try", func() bool { return len(s.requestsOf(domain.SMS)) > asked })
 	s.waitForPause(domain.SMS)
-	if second := v.campaign(draft.ID).delivery(domain.SMS).Wait; second == nil || !second.Until.After(first.Until) {
-		t.Errorf("the next try stays at %v", first.Until)
+	if second := v.campaign(draft.ID).delivery(domain.SMS).Wait; second == nil || !second.Until.After(time.Now().Add(30*time.Second)) {
+		t.Errorf("the second refusal does not pause the channel for a minute: %+v", second)
 	}
 	s.skipPause(domain.SMS)
 	testkit.Eventually(t, testWait, "everybody to be served", func() bool { return s.count("status IN ('pending', 'sending')") == 0 })

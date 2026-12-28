@@ -94,9 +94,13 @@ const (
 	unclearPause   = time.Minute
 )
 
-// Wait returns how long the channel stops after so many failures it does not tolerate, this one included.
-func (i Interruption) Wait(failures int) time.Duration {
-	return retry.WithJitter(max(i.AtLeast, retry.Backoff(i.FirstBackoff, longestBackoff, failures)))
+// Backoff returns the wait without jitter after so many failures in a row, this one included. It is zero
+// for a tolerated failure.
+func (i Interruption) Backoff(failures int) time.Duration {
+	if failures <= i.Tolerated {
+		return 0
+	}
+	return max(i.AtLeast, retry.Backoff(i.FirstBackoff, longestBackoff, failures-i.Tolerated))
 }
 
 // TurnResult is everything one answer changes.

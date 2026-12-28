@@ -444,6 +444,19 @@ func TestTelemetry_HoldsNoPersonalData(t *testing.T) {
 	if !slices.Contains(o.story(id), "channel_paused") {
 		t.Errorf("no pause in the story: %v", o.story(id))
 	}
+	limits := o.logs(func(r record) bool {
+		return r.text == "channel paused" && r.attrs["channel"] == "sms" && r.attrs["cause"] == string(domain.RateLimited)
+	})
+	if len(limits) == 0 {
+		t.Error("the log of the channel does not tell of the 429")
+	}
+	for _, r := range limits {
+		wait, err := time.ParseDuration(r.attrs["wait"])
+		jitter, jitterErr := time.ParseDuration(r.attrs["jitter"])
+		if err != nil || jitterErr != nil || wait < time.Second || jitter > wait/4 || r.attrs["failures"] == "" {
+			t.Errorf("a pause without its numbers: %+v", r)
+		}
+	}
 
 	o.mu.Lock()
 	seen := o.metrics
@@ -477,7 +490,7 @@ func checkMetrics(t *testing.T, page string) {
 		"recovered jobs": "scc_jobs_rescued", "restarted chains": "scc_chains_restarted", "waiting rows": "scc_deliveries_open",
 		"oldest job": "scc_oldest_job_seconds", "provider time": "scc_provider_duration_seconds", "ai calls": "scc_ai_calls",
 		"ai tokens": "scc_ai_tokens", "ai cost": "scc_ai_cost_usd", "recovered generations": "scc_generations_recovered",
-		"valkey errors": "scc_valkey_errors", "recovered sends": "scc_interrupted_batches",
+		"valkey errors": "scc_valkey_errors", "pause of a channel": "scc_channel_paused_until_seconds", "failures in a row": "scc_channel_failures", "recovered sends": "scc_interrupted_batches",
 	} {
 		if !strings.Contains(page, name) {
 			t.Errorf("%s: /metrics has no %s", what, name)
@@ -508,6 +521,10 @@ func TestTelemetry_BacklogIsCountedOnce(t *testing.T) {
 	if n, stored := o.sum("scc_deliveries_open", `status="pending"`), o.count("status = 'pending'"); n != int64(stored) || stored != 1500 {
 		t.Errorf("the metric says %d, the database %d", n, stored)
 	}
+	testkit.Exec(t, o.db, "UPDATE channel_state SET consecutive_failures = 4 WHERE channel = 'sms'")
+	testkit.Eventually(t, testWait, "the state of the channels", func() bool {
+		return o.sum("scc_channel_failures", `channel="sms"`) == 4 && o.sum("scc_channel_paused_until_seconds", `channel="sms"`) > time.Now().Unix()
+	})
 }
 
 func TestTelemetry_IdleSystemMakesNoTraces(t *testing.T) {

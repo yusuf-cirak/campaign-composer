@@ -318,6 +318,172 @@
    }
   },
   {
+   "type": "stat",
+   "title": "Kanalın kalan beklemesi",
+   "description": "0 ise kanal gönderebilir. En fazla yaklaşık 10 saniye gecikir",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "clamp_min(max by (channel) (scc_channel_paused_until_seconds) - time(), 0)",
+     "legendFormat": "{{channel}}",
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "decimals": 0,
+     "min": 0,
+     "noValue": "0",
+     "color": {
+      "mode": "thresholds"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "orange",
+        "value": 1
+       }
+      ]
+     },
+     "custom": {}
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "none",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "id": 19,
+   "gridPos": {
+    "x": 0,
+    "y": 4,
+    "w": 4,
+    "h": 8
+   }
+  },
+  {
+   "type": "stat",
+   "title": "Üst üste hata",
+   "description": "Provider'ın art arda hatalı yanıtı. Başarılı yanıt sıfırlar. Belirsiz yanıtta üçüncü hata kanalı durdurur",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "max by (channel) (scc_channel_failures)",
+     "legendFormat": "{{channel}}",
+     "instant": true
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "decimals": 0,
+     "min": 0,
+     "noValue": "0",
+     "color": {
+      "mode": "thresholds"
+     },
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "orange",
+        "value": 1
+       }
+      ]
+     },
+     "custom": {}
+    },
+    "overrides": []
+   },
+   "options": {
+    "colorMode": "value",
+    "graphMode": "none",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ]
+    }
+   },
+   "id": 20,
+   "gridPos": {
+    "x": 4,
+    "y": 4,
+    "w": 4,
+    "h": 8
+   }
+  },
+  {
+   "type": "logs",
+   "title": "Kanal duraklamaları",
+   "description": "429, 503, devre kesici (unknown) ve diğer nedenler, yeniden eskiye. Bekleme sapmayı içerir. Satırı açınca ize gidilir.",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "loki",
+      "uid": "loki"
+     },
+     "expr": "{service_name=\"worker\"} |= \"channel paused\" | line_format \"{{.channel}}  {{.reason}} ({{.cause}})  {{.failures}}. hata  bekleme {{.wait}}, sapma {{.jitter}}\"",
+     "queryType": "range",
+     "maxLines": 500
+    }
+   ],
+   "options": {
+    "showTime": true,
+    "sortOrder": "Descending",
+    "enableLogDetails": true,
+    "wrapLogMessage": true,
+    "prettifyLogMessage": false,
+    "showLabels": false,
+    "dedupStrategy": "none",
+    "displayedFields": [
+     "___LOG_LINE_BODY___"
+    ]
+   },
+   "id": 21,
+   "gridPos": {
+    "x": 8,
+    "y": 4,
+    "w": 16,
+    "h": 8
+   }
+  },
+  {
    "type": "timeseries",
    "title": "Gönderim (kişi/dk)",
    "description": "Batch'teki kişilerin batch'ten sonraki durumu",
@@ -606,7 +772,7 @@
    "id": 7,
    "gridPos": {
     "x": 0,
-    "y": 4,
+    "y": 12,
     "w": 12,
     "h": 8
    }
@@ -900,7 +1066,7 @@
    "id": 8,
    "gridPos": {
     "x": 12,
-    "y": 4,
+    "y": 12,
     "w": 12,
     "h": 8
    }
@@ -1194,7 +1360,7 @@
    "id": 9,
    "gridPos": {
     "x": 0,
-    "y": 12,
+    "y": 20,
     "w": 12,
     "h": 8
    }
@@ -1488,7 +1654,7 @@
    "id": 10,
    "gridPos": {
     "x": 12,
-    "y": 12,
+    "y": 20,
     "w": 12,
     "h": 8
    }
@@ -1782,7 +1948,7 @@
    "id": 11,
    "gridPos": {
     "x": 0,
-    "y": 20,
+    "y": 28,
     "w": 12,
     "h": 8
    }
@@ -2076,7 +2242,7 @@
    "id": 12,
    "gridPos": {
     "x": 12,
-    "y": 20,
+    "y": 28,
     "w": 12,
     "h": 8
    }
@@ -2379,7 +2545,7 @@
    "id": 13,
    "gridPos": {
     "x": 0,
-    "y": 28,
+    "y": 36,
     "w": 12,
     "h": 8
    }
@@ -2673,7 +2839,7 @@
    "id": 14,
    "gridPos": {
     "x": 12,
-    "y": 28,
+    "y": 36,
     "w": 12,
     "h": 8
    }
@@ -2967,7 +3133,7 @@
    "id": 15,
    "gridPos": {
     "x": 0,
-    "y": 36,
+    "y": 44,
     "w": 12,
     "h": 8
    }
@@ -3261,7 +3427,7 @@
    "id": 16,
    "gridPos": {
     "x": 12,
-    "y": 36,
+    "y": 44,
     "w": 12,
     "h": 8
    }
@@ -3609,7 +3775,7 @@
    "id": 17,
    "gridPos": {
     "x": 0,
-    "y": 44,
+    "y": 52,
     "w": 12,
     "h": 8
    }
@@ -3912,7 +4078,7 @@
    "id": 18,
    "gridPos": {
     "x": 12,
-    "y": 44,
+    "y": 52,
     "w": 12,
     "h": 8
    }

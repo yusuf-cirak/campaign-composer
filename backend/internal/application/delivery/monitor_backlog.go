@@ -16,6 +16,7 @@ type Backlog struct {
 	Open map[domain.Channel]map[domain.DeliveryStatus]int64
 	// OldestJob is how long the oldest job waits that could run.
 	OldestJob time.Duration
+	Chains    []domain.SendChainState
 }
 
 type BacklogStore interface {
@@ -34,7 +35,7 @@ func NewMonitor(store BacklogStore, log *zap.Logger) *Monitor {
 
 // MonitorBacklog measures until ctx ends. A failed measurement keeps the last numbers.
 func (m *Monitor) MonitorBacklog(ctx context.Context) error {
-	const interval = 15 * time.Second
+	const interval = 5 * time.Second
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -63,5 +64,14 @@ func (m *Monitor) Measure(ctx context.Context) error {
 		}
 	}
 	obs.OldestJob.Record(ctx, b.OldestJob.Seconds())
+	for _, chain := range b.Chains {
+		var until float64
+		if chain.PausedUntil != nil {
+			until = float64(chain.PausedUntil.Unix())
+		}
+		label := obs.Labels("channel", string(chain.Channel))
+		obs.PausedUntil.Record(ctx, until, label)
+		obs.ChannelFailures.Record(ctx, int64(chain.Failures), label)
+	}
 	return nil
 }

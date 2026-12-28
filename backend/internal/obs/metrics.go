@@ -36,6 +36,9 @@ var (
 
 	OpenDeliveries = must(otel.Meter(scope).Int64Gauge("scc_deliveries_open", metric.WithDescription("People without a final result, read from the database")))
 	OldestJob      = must(otel.Meter(scope).Float64Gauge("scc_oldest_job_seconds", metric.WithDescription("Age of the oldest job that could run, read from the database")))
+	// A moment instead of the time left, so that a dashboard counts down between two measurements.
+	PausedUntil     = must(otel.Meter(scope).Float64Gauge("scc_channel_paused_until_seconds", metric.WithDescription("Unix time at which the last pause of a channel ends, zero before the first one")))
+	ChannelFailures = must(otel.Meter(scope).Int64Gauge("scc_channel_failures", metric.WithDescription("Provider failures in a row on a channel")))
 )
 
 var counters []metric.Int64Counter

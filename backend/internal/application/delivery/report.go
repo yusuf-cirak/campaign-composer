@@ -33,9 +33,14 @@ func (p *pause) report(ctx context.Context, log *zap.Logger) {
 	if p == nil {
 		return
 	}
+	const shown = 100 * time.Millisecond
+	fields := []zap.Field{
+		zap.String("reason", string(p.reason)), zap.String("cause", p.cause), zap.Int("failures", p.failures),
+		zap.String("wait", p.wait.Round(shown).String()), zap.String("jitter", p.jitter.Round(shown).String()),
+	}
+	log.Warn("channel paused", append(fields, obs.Ctx(obs.Tag(ctx, obs.Channel(p.channel))))...)
 	for _, id := range p.campaigns {
-		obs.Event(obs.Tag(ctx, obs.Campaign(id), obs.Channel(p.channel)), log, "channel_paused",
-			zap.String("reason", string(p.reason)), zap.Duration("for", p.wait))
+		obs.Event(obs.Tag(ctx, obs.Campaign(id), obs.Channel(p.channel)), log, "channel_paused", fields...)
 	}
 }
 
@@ -68,6 +73,7 @@ func (c change) reportBatches(ctx context.Context, log *zap.Logger, source strin
 		log.Warn("unrecognized provider code", obs.Ctx(ctx), zap.String("code", unknown.Code))
 	}
 	perBatch := map[domain.BatchID]map[domain.DeliveryStatus]int{}
+	retries := map[domain.BatchID]domain.Delivery{} // one of the people who wait for the same retry
 	for i, old := range c.before {
 		now := c.effects.Rows[i]
 		if now.Status == domain.Pending && now.AmbiguousAttempts > old.AmbiguousAttempts {
@@ -82,16 +88,18 @@ func (c change) reportBatches(ctx context.Context, log *zap.Logger, source strin
 		perBatch[*old.BatchID][now.Status]++
 		if now.Status == domain.Pending {
 			obs.Count(ctx, obs.Retries, 1, "channel", channel, "cause", source)
+			retries[*old.BatchID] = now
 		}
 		obs.Count(ctx, obs.Results, 1, "channel", channel, "source", source, "status", string(now.Status), "reason", now.Reason)
 	}
 	for batch, counts := range perBatch {
-		reportBatch(ctx, log, source, batch, counts)
+		reportBatch(ctx, log, source, batch, counts, retries[batch])
 	}
 }
 
 func reportBatch(
 	ctx context.Context, log *zap.Logger, source string, batch domain.BatchID, counts map[domain.DeliveryStatus]int,
+	retried domain.Delivery,
 ) {
 	ctx, span := obs.Start(ctx, "delivery.results", obs.Batch(batch), attribute.String("source", source))
 	defer span.End()
@@ -100,6 +108,12 @@ func reportBatch(
 	for status, n := range counts {
 		span.SetAttributes(attribute.Int(string(status), n))
 		fields = append(fields, zap.Int(string(status), n))
+	}
+	if at := retried.NextAttemptAt; at != nil {
+		const shown = 100 * time.Millisecond
+		wait, attempt := max(0, time.Until(*at)).Round(shown).String(), retried.Attempts+retried.AmbiguousAttempts+1
+		span.SetAttributes(attribute.String("retry_in", wait), attribute.Int("next_attempt", attempt))
+		fields = append(fields, zap.String("retry_in", wait), zap.Int("next_attempt", attempt))
 	}
 	log.Info("results applied", fields...)
 }

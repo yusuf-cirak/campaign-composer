@@ -142,12 +142,17 @@ func completeCampaigns(
 type pause struct {
 	channel   domain.Channel
 	reason    domain.PauseReason
+	cause     string // what the provider did
+	failures  int    // in a row, this one included
 	wait      time.Duration
+	jitter    time.Duration       // the part of wait that was drawn
 	campaigns []domain.CampaignID // everybody who waits for the channel now
 }
 
 // pauseChain returns nil when an older, longer pause stays.
-func pauseChain(ctx context.Context, tx Tx, channel domain.Channel, why domain.Interruption) (*pause, error) {
+func pauseChain(
+	ctx context.Context, tx Tx, channel domain.Channel, why domain.Interruption, cause string,
+) (*pause, error) {
 	chain, now, err := tx.LockSendChain(ctx, channel)
 	if err != nil {
 		return nil, err
@@ -157,5 +162,9 @@ func pauseChain(ctx context.Context, tx Tx, channel domain.Channel, why domain.I
 		return nil, err
 	}
 	campaigns, err := tx.SendingCampaigns(ctx, channel)
-	return &pause{channel: channel, reason: why.Reason, wait: wait, campaigns: campaigns}, err
+	failures := chain.State().Failures
+	return &pause{
+		channel: channel, reason: why.Reason, cause: cause, failures: failures,
+		wait: wait, jitter: wait - why.Backoff(failures), campaigns: campaigns,
+	}, err
 }
