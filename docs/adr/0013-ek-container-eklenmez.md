@@ -2,7 +2,7 @@
 
 Migration, `api` ve `worker` açılırken bir kilit altında çalışır. İzler, metrikler ve loglar tek container'a gider.
 
-Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D32, D33.
+Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D32, D33. Senaryo modunun iki servisi bu kararla çelişmez; nedeni [ADR 0036](0036-senaryo-modu.md)'dadır.
 
 ## Elenen seçenekler
 

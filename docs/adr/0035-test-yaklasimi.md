@@ -34,4 +34,6 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D62 ve D28.
 - River'ın lider süresi sabit 15 saniyedir (v0.51.3 kaynağından); çökme testi bundan hızlı olamaz.
 - Kilitle yarış üretmek Postgres'in kendi yöntemidir: [isolationtester](https://github.com/postgres/postgres/blob/master/src/test/isolation/README) adımları belirli sırayla çalıştırır ve bekleyen oturumu `pg_locks` ile anlar.
 
+**Sonradan değişti:** Gerçek ayarla çökme artık `make test-e2e` içindeki senaryo koşusuyla sınanır (D62, [ADR 0036](0036-senaryo-modu.md)).
+
 **Denenmedi:** Linux ve macOS'ta Docker soketi; uygulamanın kendi testleri.

@@ -46,13 +46,14 @@ Test eden kişinin gerçek çalışan sistemde ekrandan arıza seçip "sistem s�
 - [Art arda gelen belirsiz yanıtta kanalın beklemesi](issues/16-belirsiz-yanitta-bekleme.md): kanal üçüncü belirsiz yanıtta durur; 500 kesintisi kimseyi `failed` yapmaz, kimseye iki mesaj göndermez.
 - [Provider dönüşünde 90 saniye sözü](issues/20-provider-90-saniye.md): söz 100 saniye olur, uygulama değişmez.
 - ["Hepsini çalıştır"ın kapsamı ve süresi](issues/17-hepsini-calistir.md): her arızayı en az bir kez deneyen 18 koşu, tahminen 50-55 dakika; ✗ çıkınca sıradakine geçer.
+- [Kararları belgelere ve ticket'lara yazma](issues/14-spec-ve-ticketlar.md): kararlar D63-D67, ADR 0036 ve spec §14'te; iş 32-42 numaralı ticket'larda.
 - [Eski worker'ın geç yazdığı sonuç](issues/15-gec-sonuc.md): olabiliyor; gönderim ve webhook kendini toparlar, AI üretimi başarısız olur ve ödenmiş yanıt atılır.
 - [Geç gelen iş sonucunun AI üretimini bozması](issues/19-gec-sonuc-cozumu.md): AI üretimi dayanıklı yapılır; son çağrı 2,5 dakikadan yeniyse üretim yarıda kalmış sayılmaz.
 - [Öldürülen servise asılı kalan bağlantılar](issues/18-asili-baglantilar.md): Postgres, Valkey ve `api` sözleri tutuyor; provider'ın 90 saniyesi uzun kesintide kanıtlanmadı.
 
 ## Not yet specified
 
-- **Sistemin düzeltilmesi gereken yerleri:** Liste ve araştırmalar, bugün sözünü tutmayan bir davranış gösterirse her biri ayrı ticket olur.
+Yok. Koşular yazılınca bulunan sistem hataları `docs/issues/` altında ayrı ticket olur ([41](../../issues/41-hepsini-calistir.md)).
 
 ## Out of scope
 

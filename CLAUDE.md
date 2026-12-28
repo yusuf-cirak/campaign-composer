@@ -42,6 +42,8 @@ Bu komutlar case'in şartıdır; adları ve davranışları korunur.
 - **Kabul teslim değildir.** Kesin sonuç webhook'la veya kontrol işiyle gelir. Webhook geç, çift, sırasız gelebilir veya hiç gelmeyebilir; imzası doğrulanmadan işlenmez.
 - **İzin, retry dahil her gönderimden hemen önce kontrol edilir.**
 - **Tekilliği ve durum geçişlerini Postgres garanti eder:** unique key ve koşullu `UPDATE`. "Önce kontrol et, sonra yaz" yarışa açıktır. Gönderim sırasında önce kampanya kanalı kilitlenir (D55).
+- **Docker soketini yalnızca `gate` görür** ve o yalnızca sabit listedeki servisleri ve süreleri bilir (D64). Tarayıcıdan istek alan kod Docker'a erişmez.
+- **Senaryo koşusu para harcamaz,** canlı modda da (D65). Uygulama koduna "ölmüş gibi yap" dalı girmez.
 - **Mesajlar yalnızca mock provider'a gider,** canlı modda da.
 - **Anahtarlar `.env` dosyasındadır.** `AI_API_KEY` varsa canlı, yoksa test modu. Repoya yalnızca `.env.example` girer.
 
@@ -51,7 +53,7 @@ Repo kökünde `backend/` (Go) ve `web/` (React) durur; `make` ve `docker compos
 
 Tek Go projesi, clean architecture (D38): `presentation` ve `infrastructure` → `application` → `domain`. Modular monolith kullanılmaz. Backend kodu yazmadan önce [docs/design/backend.md](docs/design/backend.md) dosyasını oku.
 
-- `api`, `worker` ve mock provider ayrı süreçlerdir. `cmd/` altı yalnızca bağlantıları kurar, iş kuralı içermez.
+- `api`, `worker`, mock provider, `runner` ve `gate` ayrı süreçlerdir. `cmd/` altı yalnızca bağlantıları kurar, iş kuralı içermez.
 - Durum değişikliği ve onu izleyen River işi aynı transaction'da yazılır.
 - Tek adımda kaydedilen değişiklik tek metotla kaydedilir. Birçok nesneyi değiştiren `delivery` akışları `Transact` kullanır; gövdesi dıştaki store'u göremeyen düz bir fonksiyondur (D38). Transaction'ı `infrastructure/postgres` pgx ile yazar, ORM kullanılmaz.
 - Uygulamanın yazdığı her tablonun `domain`'de bir modeli vardır (D54).

@@ -82,7 +82,7 @@ Terimler [GLOSSARY.md](GLOSSARY.md) dosyasındadır.
 ## AI
 
 ### D37. Test modu ve canlı mod
-**Karar:** `.env` dosyasında `AI_API_KEY` varsa canlı mod, yoksa test modu çalışır. Arayüz modu sürekli gösterir. Test modunda mock LLM yalnızca hazır örnek istekleri ve kart başına 2 örnek talimatı yanıtlar. Başka metni API hiçbir kayıt açmadan reddeder; ekran yazılanı korur, bunu açıklar ve örnekleri gösterir. İki modda da mesajlar yalnızca mock provider'a gider.
+**Karar:** `.env` dosyasında `AI_API_KEY` varsa canlı mod, yoksa test modu çalışır. Arayüz modu sürekli gösterir. Test modunda mock LLM yalnızca hazır örnek istekleri ve kart başına 2 örnek talimatı yanıtlar. Senaryo koşusunun sabit metni de kabul edilir, örneklerde görünmez (D65). Başka metni API hiçbir kayıt açmadan reddeder; ekran yazılanı korur, bunu açıklar ve örnekleri gösterir. İki modda da mesajlar yalnızca mock provider'a gider.
 
 **Neden:** Uygulama key olmadan da denenebilmelidir. Mock LLM'in rastgele kural üretmesi gerçek AI hatası sanılabilir.
 
@@ -231,7 +231,7 @@ Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte
 **Bilinen sınırlar:**
 - 10'ar kişilik 10 kampanya, 1 yerine yaklaşık 10 saniye sürer.
 - Aynı kanalda paralel gönderim yoktur. Provider yaklaşık 1 saniyeden yavaşsa hız düşer; 3 saniyede yaklaşık 33 mesaj/sn (hesap).
-- Worker çökerse o kanal, iş kurtarılana kadar yaklaşık 1-1,5 dakika durur (79 saniye ölçüldü).
+- Worker çökerse o kanal, iş kurtarılana kadar çoğunlukla 60-95 saniye durur. Üç worker birden ölürse en geç 2,5 dakikada sürer (en uzun 119,7 saniye ölçüldü, hesaplanan üst sınır yaklaşık 125 saniye).
 
 **Elenen seçenekler:** [ADR 0008](docs/adr/0008-kanal-basina-tek-zincir.md)
 
@@ -319,6 +319,7 @@ Başlatmadan 24 saat sonra hâlâ gönderilememiş kişi `failed` olur. `Retry-A
 - **"Bulunamadı"** yalnızca bütün sayfalar okunduktan sonra söylenir. 404 ve diğer hatalar "bulunamadı" değildir.
 - **Webhook** olay dizisidir. Bozuk tek olay atlanır ve sayılır, kalanlar işlenir. Yeniden denenen webhook yeni zamanla imzalanır.
 - **İsimler** email'e HTML kaçışıyla yazılır; bunu göndermeden önce biz yaparız.
+- **Senaryo planı** (D65) yalnızca `/admin` altındadır, dışarı açılmaz.
 - **Mock'un durumu** bellektedir. Yeniden başlayınca, tanımadığı eski batch için "yok" demez, 503 döner.
 
 **Neden:** Ortak tip, sözleşme hatasını iki tarafta birden gizler. Yanlış bir "bulunamadı" kişiye ikinci mesajı yollatır. Provider ismi HTML'e olduğu gibi koyar; kaçış yapılmazsa isim alanı email'e link ekleyebilir.
@@ -443,8 +444,8 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 ## Arayüz
 
-### D46. Arayüz iki sayfadır
-**Karar:** `/` istek kutusunu, örnek istekleri ve geçmiş kampanyaları gösterir. `/campaigns/$id` kampanyanın durumuna göre hazırlık veya canlı takip görünümünü açar; başlatma onayı bu sayfada bir penceredir. Her işlem telefonda da çalışır, ama tasarım masaüstü önceliklidir. Telefonda takip ve **İptal et** ayrıca tasarlanır.
+### D46. Pazarlamacının arayüzü iki sayfadır
+**Karar:** `/` istek kutusunu, örnek istekleri ve geçmiş kampanyaları gösterir. `/campaigns/$id` kampanyanın durumuna göre hazırlık veya canlı takip görünümünü açar; başlatma onayı bu sayfada bir penceredir. Senaryo modunun ayrı sayfası `/scenario` adresindedir ve pazarlamacının adımlarında yer almaz (D67). Her işlem telefonda da çalışır, ama tasarım masaüstü önceliklidir. Telefonda takip ve **İptal et** ayrıca tasarlanır.
 
 **Kampanyanın adı yoktur.** Listede isteğin başı, oluşturma tarihi ve saati, kanallar ve durum görünür; alıcıları hazırlanmış kampanyada kanal başına hedef de yazar. Elenen seçenekler: [ADR 0021](docs/adr/0021-kampanya-adi-yoktur.md)
 
@@ -584,7 +585,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 ## Platform
 
 ### D31. Servisler
-**Karar:** `web`, `api`, `worker`, `mock-provider`, `postgres`, `valkey`, `otel-lgtm`. `api` ve `worker` aynı Go kodundan iki ayrı süreçtir.
+**Karar:** `web`, `api`, `worker`, `mock-provider`, `postgres`, `valkey`, `otel-lgtm`; senaryo modu için `runner` ve `gate` (D64). `api` ve `worker` aynı Go kodundan iki ayrı süreçtir.
 
 **Neden:** Uzun süren işler HTTP isteklerini etkilemez ve worker sayısı ayrı artırılabilir. AI üretimi ile gönderim ayrı River kuyruklarındadır, biri diğerini bekletmez.
 
@@ -615,7 +616,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 - **Yarış:** Test satırı kilitler, iki işin de beklediğini Postgres'ten doğrular, sonra kilidi bırakır. Sabit süre beklemek yasaktır.
 - **Çökme:** Öldürme anını satır kilidi veya provider senaryosu belirler, koda test noktası konmaz. Süreç gerçekten öldürülür.
 - **Paralellik:** Aynı anda en fazla 12 test koşar. Gönderim gerçek saniyelik sıralar kullanır; daha fazlası bilgisayarı yavaşlatıp sıra kaçırtır. Kesin sıra bekleyen testler kaçan sıraları hesaba katar.
-- **Süreler** testte kısaltılır. Gerçek ayarla tek bir çökme testi `make test-e2e` içinde koşar.
+- **Süreler** testte kısaltılır. Gerçek ayarla çökme `make test-e2e` içinde, ekranla aynı yoldan çalıştırılan üç senaryo koşusuyla sınanır: kesintide ölen `worker`, 30 saniyelik `api` ölümü, bozuk AI yanıtı. ✗ da "denenmedi" de testi düşürür. Hedef toplam süre en çok 12 dakikadır.
 - **Saat atlaması:** Sanal makinenin saati saniyelerce atlayabilir (Docker Desktop'ta 3 saniyeye kadar ölçüldü). `make test-e2e`, gönderim sürerken veritabanındaki sıra zamanlarını kaydırarak bunu üretir ve kimsenin mesajsız kalmadığını veya iki mesaj almadığını sınar. Makinenin saatine dokunulmaz.
 - **Uçtan uca** test ayrı komuttur: `make test-e2e`. `docker compose` ortamıyla HTTP ve SSE üzerinden konuşan Go testidir, tarayıcı kullanmaz. `make test` onu çalıştırmaz.
 - **Ortak kontrol:** Gönderim yapan her testin sonunda sayaçlar, açık kanalın işi, kişi başına mesaj sayısı ve izinler denetlenir.
@@ -730,6 +731,74 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 **Karar:** `/livez` yalnızca sürecin ayakta olduğunu söyler. `/readyz` Postgres'i şart koşar. Valkey ve Claude kontrol edilmez.
 
 **Neden:** `/livez` veritabanına baksaydı bir DB kesintisi bütün servisleri yeniden başlatırdı. Claude veya Valkey kesintisi, süren kampanyaların gönderimini ve izlenmesini engellememelidir.
+
+## Senaryo modu
+
+### D63. Senaryo modu gerçek sistemi bozar ve sözlerini kanıtla denetler
+**Karar:** Test eden kişi ekranda arıza seçer. Koşu kendi kampanyasını gerçek sistemde gönderir, arızaları gerçekten üretir ve sonunda her sözün yanına sonucunu ve kanıtını yazar. Mod `docker compose up` ile açık gelir. Aynı anda tek koşu olur.
+
+- **Dört sonuç:** ✗ (bozuldu), "denenmedi", "bilinen sınır", ✓ (tutuldu). Koşunun sonucu bu sırada en kötüsüdür. Arıza etki etmediyse veya kanıt eksikse ✓ yazılmaz; kanıtlanmış ihlal her zaman ✗ olur.
+- **Ortak sözler:** Kimse kaybolmaz. Kimseye aynı kanaldan iki mesaj gitmez. Ekrandaki sayı provider'ın kaydıyla aynıdır. İzni son kontrolde kapalı olana mesaj gitmez. Kampanya kendiliğinden tamamlanır.
+- **Her arızanın kendi sözü** vardır; süreli olanlar: `worker` ölümünden sonra en geç 2,5 dakika, Postgres dönünce en geç 2,5 dakika, provider kesintisi bitince en geç 100 saniye. Valkey veya `api` tek başına ölünce gönderim hiç durmaz. Tam liste [spec §14](docs/spec.md)'tedir.
+- **"Hepsini çalıştır"** her arızayı en az bir kez deneyen 18 koşudur (tahminen 50-55 dakika).
+
+**Neden:** Dayanıklılık yalnızca testte veya belgede kalırsa onu deneyen kişi göremez. Yeşil işaret ancak arızanın etki ettiği de kanıtlanırsa anlam taşır.
+
+**Bilinen sınır:** Provider isteği çok geç işlerse kişi en fazla 3 mesaj alır (D22). Arızalar o sırada gönderilen diğer kampanyaları da etkiler; ekran bunu yazar.
+
+**Elenen seçenekler:** [ADR 0036](docs/adr/0036-senaryo-modu.md)
+
+### D64. Koşuyu `runner` yönetir, container'ları yalnızca `gate` öldürür
+**Karar:** İki ayrı servistir. `runner` tarayıcıdan isteği alır, koşuyu yürütür ve denetler; Docker'a erişemez. `gate` Docker soketini gören tek parçadır, yalnızca `runner`'dan ve aralarındaki özel ağdan istek alır.
+
+- **`gate`'in bildiği işler sabittir:** `worker`, `api`, Valkey veya Postgres'i listedeki bir süre kadar öldürmek, geri açmak, durumunu söylemek. Container'ı Compose etiketinden bulur, dışarıdan kimlik veya serbest metin almaz.
+- **Geri açma `gate`'in işidir:** Süreyi o sayar ve her açılışında kapalı bulduğu servisi açar. `runner` ölse de süre işler.
+- **`runner` ölürse** Docker onu yeniden açar, o da koşunun kaydından devam eder.
+- **Erişim:** nginx `/api/scenario/` yolunu doğrudan `runner`'a verir. `Origin` sayfanın adresi, `Host` ise `localhost`, `127.0.0.1` veya testin kullandığı `web` olmalıdır.
+- **Başlama şartı:** Hazırlanan, gönderilen veya AI'ı çalışan başka kampanya yoktur.
+- **Uygulama tablolarına** `runner` yalnızca iki şey yazar: izin kapatma arızası ve kendi kampanyasının ilk soru saati (`next_check_at`). Kendi `campaign_channels` satırını en fazla 5 saniye kilitleyebilir.
+- **Soket yoksa** uygulama ve provider arızaları çalışır, süreç ölümleri seçilemez. Soketin yolu `SCC_DOCKER_SOCKET` ayarıdır.
+
+**Neden:** Docker soketi bilgisayarda tam yetkidir. Tarayıcıdan istek alan kod ona erişmemelidir.
+
+**Bilinen sınır:** Elle durdurulmuş `worker` da `gate` yeniden açılınca açılır.
+
+**Elenen seçenekler:** [ADR 0036](docs/adr/0036-senaryo-modu.md)
+
+### D65. Arıza gerçekten üretilir, uygulama koduna "ölmüş gibi yap" dalı girmez
+**Karar:**
+- **Süreç ölümü:** O işi yapan `worker` seçilen anda dışarıdan bekletilir (provider yanıtı veya satır kilidiyle) ve öldürülür. İşin sahibi ve satırların izi birlikte tutmazsa arıza "denenmedi" olur, kendiliğinden tekrarlanmaz.
+- **Provider arızaları:** `runner` hepsini kimlikli ve süreli tek planda yollar. Süreyi provider sayar, plan bitince rastgele akışa kendisi döner. Aynı plan ikinci kez etki etmez.
+- **AI arızaları:** Sahte AI `runner`'ın içindedir ve gerçek istemciyle çağrılır. `worker` yalnızca koşunun sabit istek metnini ona yönlendirir. **Hiçbir koşu canlı modda da para harcamaz**, gerçek anahtar sahte AI'a gitmez.
+- **Kısalan tek bekleme** provider'a ilk sorudur (SMS'te 5, email'de 15 dakika yerine 20 saniye), yalnızca koşunun kampanyasında. Ekran gerçek süreyi de yazar.
+
+**Neden:** Taklit edilen arıza, gerçek arızada ne olacağını kanıtlamaz.
+
+**Elenen seçenekler:** [ADR 0036](docs/adr/0036-senaryo-modu.md)
+
+### D66. Tanık provider'ın kaydıdır, denetim de denetlenir
+**Karar:** Koşu, her şey susunca veya son arızadan 8 dakika sonra biter. Provider'ın kaydı `deliveries` ile kişi kişi, sayaçlar satırlarla, ekranın sayıları sayaçlarla karşılaştırılır. Gereksiz her ikinci kabul, teslim edilmese de ✗ olur.
+
+- **Hüküm** kanıtı alıp sonuç dönen saf bir fonksiyondur. Her sözün, sağlam kanıtı tek yerinden bozan bir testi vardır; bozma örneği olmayan söz `make test`'i düşürür.
+- **İzin:** Mesajın `batch_id` değerindeki saatten önce kapanmış izne mesaj gittiyse ✗ olur. Sonra kapandıysa hüküm verilmez, sayısı yazılır.
+
+**Neden:** Yalnızca toplamlara bakmak, birine iki mesaj gidip öbürüne hiç gitmemesini göstermez. Hiç ✗ vermeyen denetim de yeşil görünür.
+
+**Bilinen sınır:** 8 dakika hesaptır, ilk koşularda ölçülür.
+
+**Elenen seçenekler:** [ADR 0036](docs/adr/0036-senaryo-modu.md)
+
+### D67. Koşu kendi dosyasında durur, ekranı zaman çizgisidir
+**Karar:** Her koşu, `runner`'ın volume'unda satır satır eklenen tek dosyadır; son 100 koşu saklanır. Her adım yapılmadan önce "yapılacak", sonra "yapıldı" yazılır. Dosyada telefon, email ve isim yoktur.
+
+- **Ekran:** Servisler satır, arızalar bloktur; sözler ve olaylar altındadır. Kurulum, koşu ve sonuç aynı çizimdir. Bütün verisini `runner`'dan, D52'nin akış biçimiyle alır; `api` ölüyken de canlı kalır. Üst menüdeki "Senaryo modu" bağlantısından açılır.
+- **Grafana:** Arızalar iki mevcut sayfaya aralık olarak işaretlenir, `scc_service_up` servislerin durumunu verir. Yeni dashboard yoktur. Grafana kapalıysa işaret atlanır.
+
+**Neden:** Postgres ve Valkey koşuda ölebilir. Arızaların çakıştığı an yalnızca zaman çizgisinde doğrudan görünür.
+
+**Bilinen sınır:** Öldürülen sürecin yaklaşık son 1 saniyelik izi ve logu, son 5 saniyelik metriği kaybolur. Sözler bunlara dayanmaz.
+
+**Elenen seçenekler:** [ADR 0036](docs/adr/0036-senaryo-modu.md)
 
 ## Kapsam dışı
 

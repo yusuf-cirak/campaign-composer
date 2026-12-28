@@ -1,13 +1,13 @@
 # Backend: kod düzeni
 
-Karar: [DECISIONS.md](../../DECISIONS.md) D38, D54, D55, D56, D57, D58, D59, D60, D61, D62. Elenen seçenekler: [ADR 0012](../adr/0012-modular-monolith.md), [ADR 0027](../adr/0027-domain-modeli.md), [ADR 0028](../adr/0028-kilit-sirasi.md), [ADR 0029](../adr/0029-postgres-semasi.md), [ADR 0030](../adr/0030-kutuphaneler-ve-kurulum.md), [ADR 0031](../adr/0031-hata-yonetimi.md), [ADR 0032](../adr/0032-provider-sozlesmesi.md), [ADR 0033](../adr/0033-http-api-sozlesmesi.md), [ADR 0034](../adr/0034-gozlemlenebilirlik.md), [ADR 0035](../adr/0035-test-yaklasimi.md). Davranışın tek kaynağı [spec.md](../spec.md)'dir; bu dosya yalnızca kodun nerede durduğunu anlatır.
+Karar: [DECISIONS.md](../../DECISIONS.md) D38, D54, D55, D56, D57, D58, D59, D60, D61, D62, D64. Elenen seçenekler: [ADR 0012](../adr/0012-modular-monolith.md), [ADR 0027](../adr/0027-domain-modeli.md), [ADR 0028](../adr/0028-kilit-sirasi.md), [ADR 0029](../adr/0029-postgres-semasi.md), [ADR 0030](../adr/0030-kutuphaneler-ve-kurulum.md), [ADR 0031](../adr/0031-hata-yonetimi.md), [ADR 0032](../adr/0032-provider-sozlesmesi.md), [ADR 0033](../adr/0033-http-api-sozlesmesi.md), [ADR 0034](../adr/0034-gozlemlenebilirlik.md), [ADR 0035](../adr/0035-test-yaklasimi.md), [ADR 0036](../adr/0036-senaryo-modu.md). Davranışın tek kaynağı [spec.md](../spec.md)'dir; bu dosya yalnızca kodun nerede durduğunu anlatır.
 
 ## Klasörler
 
 Go projesinin tamamı, `go.mod` ve `Dockerfile` dahil, `backend/` altındadır (D38). Aşağıdaki yollar oraya göredir.
 
 ```
-cmd/{api,worker,mock-provider}/   her biri ayrı program; yalnızca bağlantıları kurar
+cmd/{api,worker,mock-provider,runner,gate}/   her biri ayrı program; yalnızca bağlantıları kurar
 internal/
   domain/            tek paket, her kavram kendi dosyasında
   application/       use case'ler ve ihtiyaç duydukları interface'ler
@@ -23,6 +23,8 @@ internal/
     httpapi/         HTTP API, SSE, webhook girişi
     worker/          River worker'ları
   mockprovider/      sahte SMS ve email servisi
+  scenario/          koşu yöneticisi: senaryo ve söz tanımları, koşu dosyası, hüküm, sahte AI, `/api/scenario`
+  gate/              Docker kapısı; Docker soketini gören tek paket
   obs/               ortak alanları context'e ekler, span'i hatasıyla kapatır
   retry/             tekrar beklemesi: üstel artış ve rastgele sapma
   contract/testdata/ iki tarafın okuduğu örnek JSON'lar; Go kodu içermez
@@ -47,6 +49,8 @@ internal/
 | `infrastructure/bootstrap` | `telemetry`, `config`, `postgres`, `river`, `valkey`. Onu yalnızca `cmd/*` import eder |
 | `presentation/*` | `domain`, `application` ve kendi kütüphanesi. `worker` → `river` (iş tipleri), `httpapi` → `provider` (webhook gövdesi ve imza) |
 | `mockprovider` | `telemetry`, `config`. Provider istemcisini import etmez; sözleşme hatası iki tarafta birden gizlenmesin (D59) |
+| `scenario` | `domain`, `obs`, `telemetry`, `config` ve `application/composer` (yalnızca hazır yanıtlar). `postgres`, `provider` ve `mockprovider`'ı import etmez: denetleyen, denetlediği kodu kullanmaz. Kendi SQL'ini yazar |
+| `gate` | `obs`, `telemetry`, `config`. `scenario` ile aralarındaki sözleşme HTTP'dir |
 | `cmd/*`, `test/*` | Hepsi. `test/*` paketlerini yalnızca `_test.go` dosyaları import eder |
 
 `make test` içindeki bir Go testi import'ları bu tabloyla karşılaştırır ve tabloda olmayanı reddeder. Kuralın tek yeri o testtir, linter'da kopyası tutulmaz.
