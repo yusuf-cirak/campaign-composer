@@ -127,6 +127,7 @@ func LoadWorker(environ []string) (Worker, error) {
 // MockProvider holds the settings of cmd/mock-provider. Rates are between 0 and 1.
 type MockProvider struct {
 	HTTPAddr      string        `koanf:"http_addr"`
+	AdminAddr     string        `koanf:"admin_addr"`
 	InternalAddr  string        `koanf:"internal_addr"`
 	OTLPEndpoint  string        `koanf:"otlp_endpoint"`
 	WebhookURL    string        `koanf:"webhook_url"`
@@ -144,6 +145,7 @@ type MockProvider struct {
 func LoadMockProvider(environ []string) (MockProvider, error) {
 	c := MockProvider{
 		HTTPAddr:      ":8090",
+		AdminAddr:     ":8091",
 		InternalAddr:  ":9090",
 		WebhookURL:    "http://api:8080/webhooks",
 		RequestErrors: 0.02,

@@ -319,7 +319,8 @@ Başlatmadan 24 saat sonra hâlâ gönderilememiş kişi `failed` olur. `Retry-A
 - **"Bulunamadı"** yalnızca bütün sayfalar okunduktan sonra söylenir. 404 ve diğer hatalar "bulunamadı" değildir.
 - **Webhook** olay dizisidir. Bozuk tek olay atlanır ve sayılır, kalanlar işlenir. Yeniden denenen webhook yeni zamanla imzalanır.
 - **İsimler** email'e HTML kaçışıyla yazılır; bunu göndermeden önce biz yaparız.
-- **Senaryo planı** (D65) yalnızca `/admin` altındadır, dışarı açılmaz.
+- **Senaryo planı** (D65) yalnızca `/admin` altındadır. `/admin` ayrı porttadır, dışarı açılmaz.
+- **Etiketler** `delivery_id`, `batch_id` ve `campaign_id`'dir. Sonuncusu, senaryo koşusunun kendi kampanyasının kabullerini provider'dan okuyabilmesi içindir.
 - **Mock'un durumu** bellektedir. Yeniden başlayınca, tanımadığı eski batch için "yok" demez, 503 döner.
 
 **Neden:** Ortak tip, sözleşme hatasını iki tarafta birden gizler. Yanlış bir "bulunamadı" kişiye ikinci mesajı yollatır. Provider ismi HTML'e olduğu gibi koyar; kaçış yapılmazsa isim alanı email'e link ekleyebilir.

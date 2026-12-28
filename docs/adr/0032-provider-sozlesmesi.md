@@ -12,6 +12,7 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D59, D22 ve D42.
 - **SendGrid'in ECDSA imzası:** İki taraf da bizimdir, ortak anahtarlı HMAC yeter.
 - **Bozuk tek olay için bütün webhook'u reddetmek:** SMS webhook'u yeniden denenmediği için sağlam 99 sonuç kaybolurdu.
 - **Mock'un durumunu diske veya Postgres'e yazmak:** Ek iş; Postgres'i paylaşsaydı bizim kesintimiz provider'ı da düşürürdü. Asıl tehlike olan yanlış "bulunamadı" yanıtını 503 kuralı önler.
+- **Kampanyayı `runner`'ın bildiği `batch_id`'lerle ayırmak (`campaign_id` etiketi yerine):** `deliveries` yalnızca son `batch_id`'yi tutar; önceki kabul, yani çift mesajın kanıtı görünmezdi.
 - **Yanıt alınamayan belirsiz kişiyi `failed` yapmak:** Mesaj gitmiş olabilir. Geç gelen `delivered`, `failed` satırı düzeltemez, `unconfirmed` satırı düzeltir.
 
 ## Dayanaklar

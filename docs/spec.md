@@ -515,9 +515,11 @@ Davranışı Twilio'yu örnek alır (D42), birebir kopyası değildir. Uygulaman
 ```json
 {
   "content": {"text": "…"},
-  "to": [{"address": "+90…", "variables": {"first_name": "Ayşe"}, "tags": {"delivery_id": "…", "batch_id": "…"}}]
+  "to": [{"address": "+90…", "variables": {"first_name": "Ayşe"}, "tags": {"delivery_id": "…", "batch_id": "…", "campaign_id": "…"}}]
 }
 ```
+
+Etiketler webhook ve sorgu yanıtında aynen geri gelir. `campaign_id`, provider'ın bir kampanyanın kabullerini ayırabilmesi içindir; uygulama onu geri okumaz.
 
 Email'de `content`, `subject` ve `html` alanlarını taşır. Provider `{{…}}` yerine değişkeni olduğu gibi koyar; bu yüzden email değişkenlerini uygulama HTML kaçışıyla yollar.
 
@@ -559,7 +561,7 @@ Email'de `content`, `subject` ve `html` alanlarını taşır. Provider `{{…}}`
 - **Kişi sonuçları:** teslim, telefon kapalı (30003), numara bilinmiyor (30005), sabit hat (30006), spam filtresi (30007), STOP (21610), var olmayan email, geciken email, spam şikâyeti.
 - **Webhook sorunları:** geç, çift, sırasız ve hiç gelmeyen.
 - Kalıcı adres hataları adrese göre sabittir: sabit hat her zaman sabit hattır. Rastgele olsaydı her kampanya sağlam adresleri kapatır ve hazır kitleler erirdi.
-- `/admin` yalnızca iç ağdan erişilir.
+- `/admin` ayrı porttadır (`SCC_ADMIN_ADDR`, 8091) ve yalnızca iç ağdan erişilir. `/v1` 8090'dadır.
 
 ## 10. Seed
 
@@ -747,13 +749,17 @@ Provider koşu sürerken yeniden başlarsa (açılış kimliği değişir) koşu
 
 ### Provider planı
 
-`PUT /admin/plan` bütün arızaları tek seferde alır: plan kimliği, son saat ve her arıza için kimlik, kanal, tür, başlangıç ve bitiş. Aynı kimlikli plan hiçbir şeyi değiştirmez.
+`PUT /admin/plan` bütün arızaları tek seferde alır: plan kimliği, son saat ve her arıza için kimlik, kanal, tür, başlangıç ve bitiş. Son planla aynı kimliği taşıyan plan, o plan bitmiş veya silinmiş olsa da hiçbir şeyi değiştirmez. Başka kimlikli plan eskisinin yerine geçer.
 
 - Plan varken iki kanalda da rastgele hatalar kapalıdır, saniyede 100 sınırı açıktır. Son saat gelince veya plan silinince rastgele akışa dönülür.
 - Aynı anda süren yanıt arızaları istek istek sırayla döner.
-- **Ulaşılamama:** Süreç ve `/admin` portu açık kalır, `/v1` bağlantıları reddedilir, webhook gitmez.
+- **Ulaşılamama:** Süreç ve `/admin` portu açık kalır, `/v1` bağlantıları reddedilir. İki kanal aynı porttadır, bu yüzden arıza kanal almaz ve ikisini birden keser. Webhook gitmez: SMS'in sonucu kaybolur, email'inki yeniden denenir.
 - **Bekletme:** Kabul edilmeden bekletilen istek yalnızca "bırak" ile kabul edilir. Bağlantı koparsa veya süre dolarsa kaydedilmez.
 - **Çok geç işleme:** İstek yanıtsız kalır, aynı `delivery_id` yeniden gelince eskisi de kabul edilir; gelmezse arıza biterken kabul edilir.
+- **Bütün batch'i etkileyenler:** Tanınmayan hata, hiç arızası olmayan tek bir batch'e verilir; metnin reddi süresince herkese.
+- **Bazı kişileri reddetme:** Bir istekte en fazla 10 kişi reddedilir, sonra biter.
+- **Geç webhook** olağan gecikmenin 15 katı sonra gelir (30 saniye).
+- Biten veya silinen planın durumu okunabilir kalır.
 - `GET /admin/plan` şunları verir: açılış kimliği, her arızanın başladığı ve bittiği an, ilk 429, 503 ve 500, sorulan sorular, bekleyen istek ve `batch_id`'si, yollanacak webhook sayısı.
 
 ### Denetim

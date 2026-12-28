@@ -111,8 +111,8 @@ func (c *channel) retryAfter(now time.Time) string {
 	return now.Add(2 * time.Second).UTC().Format(httpDate)
 }
 
-// accept records the batch and decides every person's fate.
-func (c *channel) accept(request sendRequest, personErrors float64, now time.Time) ([]*message, [][]outcome) {
+// accept records the batch and decides every person's fate, unless a plan did.
+func (c *channel) accept(request sendRequest, planned [][]outcome, personErrors float64, now time.Time) ([]*message, [][]outcome) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	messages := make([]*message, len(request.To))
@@ -126,7 +126,12 @@ func (c *channel) accept(request sendRequest, personErrors float64, now time.Tim
 			Channel: c.name, Address: to.Address, Tags: to.Tags, Status: sent, AcceptedAt: now,
 			Subject: fill(request.Content.Subject, to.Variables), Text: fill(text, to.Variables),
 		}}
-		messages[i], fates[i] = m, c.fate(to.Address, personErrors)
+		messages[i] = m
+		if planned != nil {
+			fates[i] = planned[i]
+		} else {
+			fates[i] = c.fate(to.Address, personErrors)
+		}
 		c.order = append(c.order, m)
 		batch := to.Tags["batch_id"]
 		c.batches[batch] = append(c.batches[batch], m)
@@ -267,10 +272,9 @@ func (c *channel) plan(faultRate float64, delay time.Duration) webhookPlan {
 	if c.rnd.Float64() >= faultRate {
 		return p
 	}
-	const late = 15
 	switch c.rnd.IntN(4) {
 	case 0:
-		p.DelayMS *= late
+		p.DelayMS *= lateFactor
 	case 1:
 		p.Duplicate = true
 	case 2:

@@ -42,12 +42,16 @@ func messages(t *testing.T) (sms, email delivery.Message) {
 	if err := batch.UnmarshalText([]byte("0197a3c0-1c00-7000-8000-000000000001")); err != nil {
 		t.Fatal(err)
 	}
+	var campaign domain.CampaignID
+	if err := campaign.UnmarshalText([]byte("0197a3c0-1c00-7000-8000-000000000021")); err != nil {
+		t.Fatal(err)
+	}
 	sms = delivery.Message{
-		Channel: domain.SMS, Batch: batch, Text: "Merhaba {{first_name}}, %15 indirim seni bekliyor. RET yaz 1234",
+		Channel: domain.SMS, Campaign: campaign, Batch: batch, Text: "Merhaba {{first_name}}, %15 indirim seni bekliyor. RET yaz 1234",
 		To: []delivery.Person{person(t, first, "+905550000001", "Ayşe"), person(t, second, "+905550000002", "Değerli müşterimiz")},
 	}
 	email = delivery.Message{
-		Channel: domain.Email, Batch: batch, Subject: "Sepetin seni bekliyor", HTML: "<p>Merhaba {{first_name}}</p>",
+		Channel: domain.Email, Campaign: campaign, Batch: batch, Subject: "Sepetin seni bekliyor", HTML: "<p>Merhaba {{first_name}}</p>",
 		To: []delivery.Person{person(t, first, "musteri1@example.com", "&lt;b&gt;Ayşe&lt;/b&gt;")},
 	}
 	return sms, email

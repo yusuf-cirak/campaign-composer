@@ -1,7 +1,7 @@
 {
   "content": {"text": "Merhaba {{first_name}}, %15 indirim seni bekliyor. RET yaz 1234"},
   "to": [
-    {"address": "+905550000001", "variables": {"first_name": "Ayşe"}, "tags": {"delivery_id": "0197a3c0-1c00-7000-8000-000000000011", "batch_id": "0197a3c0-1c00-7000-8000-000000000001"}},
-    {"address": "+905550000002", "variables": {"first_name": "Değerli müşterimiz"}, "tags": {"delivery_id": "0197a3c0-1c00-7000-8000-000000000012", "batch_id": "0197a3c0-1c00-7000-8000-000000000001"}}
+    {"address": "+905550000001", "variables": {"first_name": "Ayşe"}, "tags": {"delivery_id": "0197a3c0-1c00-7000-8000-000000000011", "batch_id": "0197a3c0-1c00-7000-8000-000000000001", "campaign_id": "0197a3c0-1c00-7000-8000-000000000021"}},
+    {"address": "+905550000002", "variables": {"first_name": "Değerli müşterimiz"}, "tags": {"delivery_id": "0197a3c0-1c00-7000-8000-000000000012", "batch_id": "0197a3c0-1c00-7000-8000-000000000001", "campaign_id": "0197a3c0-1c00-7000-8000-000000000021"}}
   ]
 }

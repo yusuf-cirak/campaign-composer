@@ -12,12 +12,13 @@ import (
 
 // Message is one request to the provider: one text for up to 100 people.
 type Message struct {
-	Channel domain.Channel
-	Batch   domain.BatchID
-	Text    string // SMS only
-	Subject string // email only
-	HTML    string // email only
-	To      []Person
+	Channel  domain.Channel
+	Campaign domain.CampaignID
+	Batch    domain.BatchID
+	Text     string // SMS only
+	Subject  string // email only
+	HTML     string // email only
+	To       []Person
 }
 
 // Person is one receiver. The provider puts the variables into the text as they are.
@@ -47,7 +48,7 @@ var emailLayout = template.Must(template.New("email").Parse(`<!DOCTYPE html>
 // newMessage builds the text without receivers. It reports false when the text holds a variable that
 // nobody would fill.
 func newMessage(c domain.CampaignState, channel domain.Channel, buttonURL string) (m Message, isReady bool, err error) {
-	m = Message{Channel: channel}
+	m = Message{Channel: channel, Campaign: c.ID}
 	if channel == domain.SMS {
 		if c.SMS == nil {
 			return m, false, nil

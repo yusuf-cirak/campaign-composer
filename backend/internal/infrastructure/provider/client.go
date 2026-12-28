@@ -66,6 +66,7 @@ type recipient struct {
 type tags struct {
 	DeliveryID string `json:"delivery_id"`
 	BatchID    string `json:"batch_id"`
+	CampaignID string `json:"campaign_id"`
 }
 
 // encode writes m the way the provider expects it.
@@ -76,7 +77,7 @@ func encode(m delivery.Message) ([]byte, error) {
 	for i, p := range m.To {
 		request.To[i] = recipient{
 			Address: p.Address, Variables: p.Variables,
-			Tags: tags{DeliveryID: p.Delivery.String(), BatchID: m.Batch.String()},
+			Tags: tags{DeliveryID: p.Delivery.String(), BatchID: m.Batch.String(), CampaignID: m.Campaign.String()},
 		}
 	}
 	return json.Marshal(request)

@@ -28,7 +28,7 @@ func TestProcess_SIGTERMStopsCleanly(t *testing.T) {
 	for name, env := range map[string][]string{
 		"api":           {"SCC_DATABASE_URL=" + db.URL, "SCC_VALKEY_ADDR=" + cache, "SCC_WEBHOOK_SECRET=x", "SCC_HTTP_ADDR=127.0.0.1:0"},
 		"worker":        {"SCC_DATABASE_URL=" + db.URL, "SCC_VALKEY_ADDR=" + cache, "SCC_PROVIDER_KEY=x", "SCC_CONSENT_TOGGLER=false"},
-		"mock-provider": {"SCC_WEBHOOK_SECRET=x", "SCC_PROVIDER_KEY=x", "SCC_HTTP_ADDR=127.0.0.1:0"},
+		"mock-provider": {"SCC_WEBHOOK_SECRET=x", "SCC_PROVIDER_KEY=x", "SCC_HTTP_ADDR=127.0.0.1:0", "SCC_ADMIN_ADDR=127.0.0.1:0"},
 		// No container belongs to this project, so the gate opens nothing.
 		"gate": {"SCC_COMPOSE_PROJECT=scc-nobody", "SCC_HTTP_ADDR=127.0.0.1:0"},
 	} {

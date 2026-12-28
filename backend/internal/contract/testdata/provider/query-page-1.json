@@ -1,4 +1,4 @@
 {
-  "messages": [{"tags": {"delivery_id": "0197a3c0-1c00-7000-8000-000000000011", "batch_id": "0197a3c0-1c00-7000-8000-000000000001"}, "status": "undelivered", "error_code": "30003"}],
+  "messages": [{"tags": {"delivery_id": "0197a3c0-1c00-7000-8000-000000000011", "batch_id": "0197a3c0-1c00-7000-8000-000000000001", "campaign_id": "0197a3c0-1c00-7000-8000-000000000021"}, "status": "undelivered", "error_code": "30003"}],
   "pagination": {"next": "1"}
 }

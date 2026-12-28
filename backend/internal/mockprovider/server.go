@@ -4,13 +4,16 @@ package mockprovider
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json/v2"
 	"fmt"
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"uuid"
 
@@ -24,7 +27,8 @@ import (
 type Server struct {
 	cfg       config.MockProvider
 	log       *zap.Logger
-	handler   http.Handler
+	public    http.Handler
+	admin     http.Handler
 	client    *http.Client
 	channels  map[string]*channel
 	startedAt time.Time
@@ -32,12 +36,19 @@ type Server struct {
 	background context.Context //nolint:containedctx // belongs to the process, not to a request
 	stop       context.CancelFunc
 	reports    sync.WaitGroup
+
+	// bootID changes with every start. Whoever saw another one knows that the records are lost.
+	bootID          string
+	hashKey         string
+	waitingWebhooks atomic.Int64
+	plan            atomic.Pointer[plan] // the last one, also after its end
+	changePlan      sync.Mutex
 }
 
 func New(cfg config.MockProvider, log *zap.Logger) *Server {
 	s := &Server{
 		cfg: cfg, log: log, startedAt: time.Now().Truncate(time.Millisecond),
-		client: &http.Client{Timeout: 10 * time.Second},
+		client: &http.Client{Timeout: 10 * time.Second}, bootID: uuid.New().String(), hashKey: rand.Text(),
 		channels: map[string]*channel{
 			"sms": newChannel("sms", cfg.RandomSeed), "email": newChannel("email", cfg.RandomSeed),
 		},
@@ -46,15 +57,19 @@ func New(cfg config.MockProvider, log *zap.Logger) *Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/{channel}/messages", s.guard(s.send))
 	mux.HandleFunc("GET /v1/{channel}/messages", s.guard(s.query))
-	// The internal network is the only guard of /admin: the port is never published.
-	mux.HandleFunc("POST /admin/scenario", s.setScenario)
-	mux.HandleFunc("DELETE /admin/scenario", s.clearScenarios)
-	mux.HandleFunc("GET /admin/received", s.received)
-	s.handler = otelhttp.NewHandler(mux, "mock-provider")
+	s.public = otelhttp.NewHandler(mux, "mock-provider")
+	s.admin = s.adminHandler()
 	return s
 }
 
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handler.ServeHTTP(w, r) }
+// ServeHTTP serves both parts at one address, for tests. The process gives each its own port.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/admin/") {
+		s.admin.ServeHTTP(w, r)
+		return
+	}
+	s.public.ServeHTTP(w, r)
+}
 
 // Close drops the webhooks still waiting, as a crash would.
 func (s *Server) Close() {
@@ -62,19 +77,83 @@ func (s *Server) Close() {
 	s.reports.Wait()
 }
 
-// Run serves until ctx ends.
+// Run serves the public part until ctx ends. While a plan makes the provider unreachable nobody listens,
+// so the computer itself refuses the connections.
 func (s *Server) Run(ctx context.Context) error {
 	defer s.Close()
-	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", s.cfg.HTTPAddr)
-	if err != nil {
-		return fmt.Errorf("listening on %s: %w", s.cfg.HTTPAddr, err)
+	server := &http.Server{Handler: s.public, ReadHeaderTimeout: 5 * time.Second}
+	defer context.AfterFunc(ctx, func() { _ = server.Close() })()
+	for {
+		listener, err := listen(ctx, s.cfg.HTTPAddr)
+		if err != nil {
+			return err
+		}
+		serving, stopServing := context.WithCancel(ctx)
+		var isCut atomic.Bool
+		var watch sync.WaitGroup
+		watch.Go(func() {
+			if s.waitUntilUnreachable(serving, true) {
+				isCut.Store(true)
+				_ = listener.Close()
+			}
+		})
+		err = server.Serve(listener)
+		stopServing()
+		watch.Wait()
+		if ctx.Err() != nil {
+			return nil
+		}
+		if !isCut.Load() {
+			return fmt.Errorf("serving http: %w", err)
+		}
+		if !s.waitUntilUnreachable(ctx, false) {
+			return nil
+		}
 	}
-	server := &http.Server{Handler: s, ReadHeaderTimeout: 5 * time.Second}
+}
+
+// ServeAdmin serves /admin until ctx ends. The internal network is its only guard: the port is never
+// published.
+func (s *Server) ServeAdmin(ctx context.Context) error {
+	listener, err := listen(ctx, s.cfg.AdminAddr)
+	if err != nil {
+		return err
+	}
+	server := &http.Server{Handler: s.admin, ReadHeaderTimeout: 5 * time.Second}
 	defer context.AfterFunc(ctx, func() { _ = server.Close() })()
 	if err := server.Serve(listener); ctx.Err() == nil {
-		return fmt.Errorf("serving http: %w", err)
+		return fmt.Errorf("serving admin: %w", err)
 	}
 	return nil
+}
+
+func listen(ctx context.Context, addr string) (net.Listener, error) {
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("listening on %s: %w", addr, err)
+	}
+	return listener, nil
+}
+
+func (s *Server) isUnreachable() bool {
+	now := time.Now()
+	p := s.currentPlan(now)
+	return p != nil && p.isUnreachable(now)
+}
+
+// waitUntilUnreachable waits for that state to become want. It reports false when ctx ends first.
+func (s *Server) waitUntilUnreachable(ctx context.Context, want bool) bool {
+	const every = 20 * time.Millisecond
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for s.isUnreachable() != want {
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return true
 }
 
 type channelHandler func(http.ResponseWriter, *http.Request, *channel)
@@ -104,6 +183,10 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c *channel) {
 		return
 	}
 	now := time.Now()
+	if p := s.currentPlan(now); p != nil {
+		s.sendPlanned(w, r, c, request, p)
+		return
+	}
 	answer, isScripted, hasScenario := c.take(func(sc *scenario) *[]scenarioResponse { return &sc.Responses })
 	if !hasScenario {
 		answer = s.randomAnswer(c, now)
@@ -118,16 +201,27 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c *channel) {
 		respond(w, scenarioResponse{Status: http.StatusTooManyRequests, RetryAfter: c.retryAfter(now)})
 		return
 	}
-	messages, fates := c.accept(request, s.cfg.PersonErrors, now)
-	s.reportLater(c, messages, fates)
+	s.accept(c, request)
 	if answer.NoReply {
-		select {
-		case <-r.Context().Done():
-		case <-s.background.Done():
-		}
-		panic(http.ErrAbortHandler) // closes the connection without an answer
+		s.leaveWaiting(r.Context())
 	}
-	writeJSON(w, http.StatusAccepted, accepted{OperationID: uuid.New().String()})
+	writeAccepted(w)
+}
+
+// accept records the people and reports their results later.
+func (s *Server) accept(c *channel, request sendRequest) {
+	now := time.Now()
+	p := s.currentPlan(now)
+	var planned [][]outcome
+	if p != nil {
+		planned = p.fates(c.name, request.To, now)
+	}
+	messages, fates := c.accept(request, planned, s.cfg.PersonErrors, now)
+	if p != nil {
+		s.reportLater(c, messages, fates, p.travel(c.name, s.cfg.WebhookDelay, now))
+		return
+	}
+	s.reportLater(c, messages, fates, c.plan(s.cfg.WebhookFaults, s.cfg.WebhookDelay))
 }
 
 // randomAnswer imitates a bad day. 400 and 401 are left to scenarios: they mean a mistake of ours,
@@ -164,6 +258,10 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request, c *channel) {
 		return
 	}
 	page, isKnown := c.page(batch.String(), offset, min(size, maxSize))
+	now := time.Now()
+	if p := s.currentPlan(now); p != nil && offset == 0 {
+		p.asked(c.name, batch.String(), len(page.Messages), now)
+	}
 	if !isKnown && createdAt(batch).Before(s.startedAt) {
 		// It may have been accepted before the restart, so "nobody" would be a lie.
 		refuse(w, http.StatusServiceUnavailable, 20503, "Records are not available")

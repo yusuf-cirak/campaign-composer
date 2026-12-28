@@ -35,5 +35,6 @@ func run() error {
 		return err
 	}
 	defer stopInternal()
-	return bootstrap.Run(ctx, mockprovider.New(cfg, tel.Log).Run)
+	provider := mockprovider.New(cfg, tel.Log)
+	return bootstrap.Run(ctx, provider.Run, provider.ServeAdmin)
 }

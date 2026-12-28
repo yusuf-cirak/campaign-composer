@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -15,8 +16,7 @@ import (
 
 // reportLater posts the results of one batch. Second results, such as a delivery after a deferral,
 // travel in a second post.
-func (s *Server) reportLater(c *channel, messages []*message, fates [][]outcome) {
-	plan := c.plan(s.cfg.WebhookFaults, s.cfg.WebhookDelay)
+func (s *Server) reportLater(c *channel, messages []*message, fates [][]outcome, plan webhookPlan) {
 	var posts [][]event
 	for i, m := range messages {
 		for step, o := range fates[i] {
@@ -27,6 +27,9 @@ func (s *Server) reportLater(c *channel, messages []*message, fates [][]outcome)
 		}
 	}
 	delay := time.Duration(plan.DelayMS) * time.Millisecond
+	if !plan.Drop {
+		s.waitingWebhooks.Add(int64(len(posts)))
+	}
 	s.reports.Go(func() {
 		for step := range posts {
 			if !s.sleep(delay) {
@@ -58,6 +61,7 @@ func (s *Server) newEvent(m *message, o outcome) event {
 }
 
 func (s *Server) post(c *channel, events []event, isTwice bool) {
+	defer s.waitingWebhooks.Add(-1)
 	body, err := json.Marshal(events)
 	if err != nil {
 		s.log.Error("encoding webhook", zap.Error(err))
@@ -92,6 +96,9 @@ func (s *Server) deliver(c *channel, body []byte) {
 }
 
 func (s *Server) postOnce(channel string, body []byte) (int, error) {
+	if s.isUnreachable() {
+		return 0, errors.New("the provider is cut off")
+	}
 	ctx, cancel := context.WithTimeout(s.background, 10*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.WebhookURL+"/"+channel, bytes.NewReader(body))

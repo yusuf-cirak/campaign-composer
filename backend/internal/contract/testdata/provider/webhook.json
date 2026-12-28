@@ -1,4 +1,4 @@
 [
-  {"event_id": "evt-1", "occurred_at": "2026-12-27T10:00:00Z", "status": "undelivered", "error_code": "30003", "to": "+905550000001", "tags": {"delivery_id": "0197a3c0-1c00-7000-8000-000000000011", "batch_id": "0197a3c0-1c00-7000-8000-000000000001"}},
-  {"event_id": "evt-2", "occurred_at": "2026-12-27T10:00:01Z", "status": "delivered", "error_code": null, "to": "+905550000002", "tags": {"delivery_id": "0197a3c0-1c00-7000-8000-000000000012", "batch_id": "0197a3c0-1c00-7000-8000-000000000001"}}
+  {"event_id": "evt-1", "occurred_at": "2026-12-27T10:00:00Z", "status": "undelivered", "error_code": "30003", "to": "+905550000001", "tags": {"delivery_id": "0197a3c0-1c00-7000-8000-000000000011", "batch_id": "0197a3c0-1c00-7000-8000-000000000001", "campaign_id": "0197a3c0-1c00-7000-8000-000000000021"}},
+  {"event_id": "evt-2", "occurred_at": "2026-12-27T10:00:01Z", "status": "delivered", "error_code": null, "to": "+905550000002", "tags": {"delivery_id": "0197a3c0-1c00-7000-8000-000000000012", "batch_id": "0197a3c0-1c00-7000-8000-000000000001", "campaign_id": "0197a3c0-1c00-7000-8000-000000000021"}}
 ]
