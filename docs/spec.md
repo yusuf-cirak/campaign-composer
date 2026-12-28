@@ -782,6 +782,7 @@ Yalnızca `runner` ile ortak özel ağdadır, dışarı port açmaz. Üç işi v
 | GET | `/status` | Docker'a erişim var mı; her container'ın durumu, son açılış ve ölüm saati. Soket yoksa da 200 döner |
 
 - Yanıt, Docker container'ı kapalı gösterince döner. `kill` yanıtı bundan biraz önce gelir ve o arada aynı container ikinci kez seçilebilir.
+- Yalnızca `gate` adıyla gelen istek kabul edilir, başka `Host` 403 alır (DNS rebinding).
 - Açılacağı saat öldürmeden önce not edilir; Docker'ın yanıtı kaybolsa da container geri açılır.
 - Özel ağın dışarı çıkışı yoktur, bu yüzden `gate` telemetri yollamaz, yalnızca konsola yazar. `scc_service_up` metriğini ve olayları `runner` yazar.
 

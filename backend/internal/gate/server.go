@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
@@ -28,8 +29,20 @@ func (g *Gate) handler() http.Handler {
 	mux.HandleFunc("POST /open", g.handleOpen)
 	mux.HandleFunc("GET /status", g.handleStatus)
 	// The private network is the main guard. On Linux a browser on the same computer can still reach a
-	// container by its address, so requests from web pages are refused.
-	return http.NewCrossOriginProtection().Handler(mux)
+	// container by its address, so requests from web pages are refused. A page whose own name was pointed
+	// at that address passes the origin check, but not the check of the name.
+	return onlyByName(http.NewCrossOriginProtection().Handler(mux))
+}
+
+// onlyByName serves requests that call the gate by its name in Compose.
+func onlyByName(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if name, _, _ := strings.Cut(r.Host, ":"); name != "gate" {
+			http.Error(w, "unknown host", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Serve answers until ctx ends.

@@ -17,6 +17,7 @@ import (
 
 	dockercontainer "github.com/moby/moby/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
+	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
 
 	"smart-campaign-composer/internal/infrastructure/config"
@@ -72,7 +73,7 @@ func run(t *testing.T, g *Gate) (stop func()) {
 }
 
 func post(g *Gate, path, body string, headers ...string) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	request := httptest.NewRequest(http.MethodPost, "http://gate:8070"+path, strings.NewReader(body))
 	for i := 0; i+1 < len(headers); i += 2 {
 		request.Header.Set(headers[i], headers[i+1])
 	}
@@ -81,10 +82,28 @@ func post(g *Gate, path, body string, headers ...string) *httptest.ResponseRecor
 	return answer
 }
 
+func TestHandler_RefusesOtherHostNames(t *testing.T) {
+	t.Parallel()
+	g := New(config.Gate{Project: "scc-nobody"}, Socket, zap.NewNop())
+	for host, want := range map[string]int{
+		"gate:8070": http.StatusOK, "gate": http.StatusOK, "evil.example:8070": http.StatusForbidden,
+		"172.18.0.5:8070": http.StatusForbidden, "gate.evil.example:8070": http.StatusForbidden, "": http.StatusForbidden,
+	} {
+		request := httptest.NewRequest(http.MethodGet, "/status", http.NoBody)
+		request.Host = host
+		request.Header.Set("Origin", "http://"+host) // a rebound page is on the same origin
+		answer := httptest.NewRecorder()
+		g.handler().ServeHTTP(answer, request)
+		if answer.Code != want {
+			t.Errorf("host %q: %d, want %d", host, answer.Code, want)
+		}
+	}
+}
+
 func readStatus(t *testing.T, g *Gate) (statusAnswer, map[string]containerStatus) {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	g.handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/status", http.NoBody))
+	g.handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "http://gate:8070/status", http.NoBody))
 	var answer statusAnswer
 	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil || recorder.Code != http.StatusOK {
 		t.Fatalf("status %d: %v", recorder.Code, err)
