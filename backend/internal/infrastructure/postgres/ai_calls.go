@@ -58,9 +58,12 @@ func (db *DB) StartGeneration(ctx context.Context, c domain.Campaign, g domain.G
 func (db *DB) queueGeneration(ctx context.Context, g domain.Generation) func(*transaction) (bool, error) {
 	return func(tx *transaction) (bool, error) {
 		s := g.State()
-		// clock_timestamp keeps the order of a generation that follows another one in the same second.
+		// The newest generation is the one shown, so it must be later than the others even when it follows
+		// in the same transaction or after the clock jumped back. The campaign row is locked here.
 		tag, err := tx.Exec(ctx, `INSERT INTO ai_calls (id, campaign_id, kind, instruction, status, created_at)
-			VALUES ($1, $2, $3, nullif($4, ''), $5, clock_timestamp()) ON CONFLICT (id) DO NOTHING`,
+			SELECT $1, $2, $3, nullif($4, ''), $5,
+				greatest(clock_timestamp(), max(created_at) + interval '1 microsecond')
+			FROM ai_calls WHERE campaign_id = $2 ON CONFLICT (id) DO NOTHING`,
 			s.ID, s.CampaignID, s.Kind, s.Instruction, s.Status)
 		if err != nil {
 			return false, fmt.Errorf("creating generation: %w", err)

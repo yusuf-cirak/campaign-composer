@@ -493,6 +493,21 @@ func TestContent_FailureLeavesTheAudienceAndOneRetryOpen(t *testing.T) {
 	}
 }
 
+// A clock that jumps back gives a later generation an earlier time.
+func TestGeneration_NewestIsShownWhenTheClockJumpsBack(t *testing.T) {
+	t.Parallel()
+	s := newStack(t, stackOptions{template: testkit.Seeded})
+	v := s.visitor()
+	draft := v.create(composer.Examples[0].Prompt)
+	testkit.Exec(t, s.db, "UPDATE ai_calls SET created_at = created_at + interval '1 hour' WHERE campaign_id = $1", draft.ID)
+	key := newKey()
+	v.post("/campaigns/"+draft.ID+"/content/sms/revise", key,
+		fields{"version": draft.Version, "instruction": composer.SMSInstructions[0]}, http.StatusOK)
+	if got := v.settled(draft.ID).Generation; got.ID != key {
+		t.Errorf("the screen shows %+v instead of the revision", got)
+	}
+}
+
 func TestContent_ChannelWithoutPeopleGetsNoText(t *testing.T) {
 	t.Parallel()
 	ai := &scriptedAI{}
