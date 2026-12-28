@@ -1,7 +1,7 @@
 # Eski worker'ın geç yazdığı sonuç
 
 Type: research
-Status: open
+Status: claimed
 
 ## Question
 

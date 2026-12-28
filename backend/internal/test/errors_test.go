@@ -119,10 +119,37 @@ func TestErrors_OutageCostsNobodyAnAttempt(t *testing.T) {
 	testkit.Exec(t, s.db, "UPDATE channel_state SET consecutive_failures = 0 WHERE channel = 'sms'")
 	s.skipPause(domain.SMS)
 	s.provider.waitForRequests(3)
-	next(90*time.Second, 90*time.Second)
+	next(90*time.Second, 105*time.Second)
 	s.skipPause(domain.SMS)
 	s.waitForStatus(id, domain.ProviderSent)
 	if n := testkit.Query[int](t, s.db, "SELECT consecutive_failures FROM channel_state WHERE channel = 'sms'"); n != 0 || s.count("attempts = 1") != 5 {
+		t.Errorf("%d failures are still counted", n)
+	}
+}
+
+func TestErrors_SeriesOfLostAnswersStopsTheChannel(t *testing.T) {
+	t.Parallel()
+	s := sendStack(t)
+	lost := fields{"status": 500}
+	s.provider.scenario(domain.SMS, fields{"webhooks": fields{"drop": true}, "responses": []fields{lost, lost, lost, lost}})
+	s.work()
+	id := s.sending(people{domain.SMS: 5 * domain.TurnSize})
+	for i, least := range []time.Duration{10 * time.Second, 20 * time.Second} {
+		s.provider.waitForRequests(3 + i)
+		if reason, left := s.waitForPause(domain.SMS); reason != "unavailable" || left < least-2*time.Second || left > least*5/4 {
+			t.Errorf("paused by %s for %v, want %v", reason, left, least)
+		}
+		if n := len(s.requestsOf(domain.SMS)); n != 3+i {
+			t.Errorf("%d requests before pause %d", n, i+1)
+		}
+		s.skipPause(domain.SMS)
+	}
+	testkit.Eventually(t, testWait, "everybody to be accepted", func() bool {
+		s.hurry()
+		return s.count("status = 'provider_sent'") == 5*domain.TurnSize
+	})
+	s.waitForStatus(id, domain.ProviderSent)
+	if n := testkit.Query[int](t, s.db, "SELECT consecutive_failures FROM channel_state WHERE channel = 'sms'"); n != 0 {
 		t.Errorf("%d failures are still counted", n)
 	}
 }
@@ -139,8 +166,11 @@ func TestErrors_UnreachablePhoneIsTriedThreeTimesMore(t *testing.T) {
 		testkit.Eventually(t, testWait, "the retry to be planned", func() bool {
 			return s.count("channel = 'sms' AND status = 'pending' AND reason = 'retry' AND attempts = $1", i+1) == 3
 		})
-		if n := s.count("channel = 'sms' AND next_attempt_at BETWEEN now() + $1::interval - interval '10 seconds' AND now() + $1::interval", wait); n != 3 {
+		if n := s.count("channel = 'sms' AND next_attempt_at BETWEEN now() + $1::interval - interval '10 seconds' AND now() + $1::interval + interval '15 seconds'", wait); n != 3 {
 			t.Errorf("%d people wait %v after attempt %d", n, wait, i+1)
+		}
+		if n := testkit.Query[int](t, s.db, "SELECT count(DISTINCT next_attempt_at) FROM deliveries WHERE channel = 'sms'"); n != 1 {
+			t.Errorf("people who failed together come back at %d different times", n)
 		}
 		if n := len(s.requestsOf(domain.SMS)); n != i+1 {
 			t.Errorf("%d requests before retry %d", n, i+1)
@@ -358,7 +388,7 @@ func TestErrors_UnclearRefusalStopsTheChannelOnly(t *testing.T) {
 	id := s.sending(people{domain.SMS: 5})
 	for i, r := range refusals {
 		s.provider.waitForRequests(i + 1)
-		if reason, left := s.waitForPause(domain.SMS); reason != r.reason || left < 50*time.Second || left > time.Minute {
+		if reason, left := s.waitForPause(domain.SMS); reason != r.reason || left < 50*time.Second || left > 75*time.Second {
 			t.Errorf("answer %d: paused by %s for %v", i, reason, left)
 		}
 		if n := s.count("status = 'pending' AND attempts = 0"); n != 5 {

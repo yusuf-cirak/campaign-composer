@@ -24,6 +24,7 @@ internal/
     worker/          River worker'ları
   mockprovider/      sahte SMS ve email servisi
   obs/               ortak alanları context'e ekler, span'i hatasıyla kapatır
+  retry/             tekrar beklemesi: üstel artış ve rastgele sapma
   contract/testdata/ iki tarafın okuduğu örnek JSON'lar; Go kodu içermez
   test/              süreç testleri, `make eval` örnekleri (D28), `e2e/` ve ortak yardımcılar (`testkit/`)
 ```
@@ -38,10 +39,11 @@ internal/
 
 | Paket | İzin verilen |
 |---|---|
-| `domain` | Standart kütüphane (`uuid` dahil) |
+| `retry` | Yalnızca standart kütüphane |
+| `domain` | Standart kütüphane (`uuid` dahil), `retry` |
 | `obs` | Yalnızca OpenTelemetry ve zap API'si. `domain` dışında her paket onu import edebilir |
-| `application/*` | `domain`, `obs`; OpenTelemetry ve zap API'si. Birbirini import etmez |
-| `infrastructure/*` | `domain`, `application` ve kendi kütüphanesi. Birbirini import etmez; istisnalar `postgres` → `river` ve aşağıdaki `bootstrap` |
+| `application/*` | `domain`, `obs`, `retry`; OpenTelemetry ve zap API'si. Birbirini import etmez |
+| `infrastructure/*` | `domain`, `application` ve kendi kütüphanesi. Birbirini import etmez; istisnalar `postgres` → `river` ve aşağıdaki `bootstrap`. `river` ayrıca `retry` kullanır |
 | `infrastructure/bootstrap` | `telemetry`, `config`, `postgres`, `river`, `valkey`. Onu yalnızca `cmd/*` import eder |
 | `presentation/*` | `domain`, `application` ve kendi kütüphanesi. `worker` → `river` (iş tipleri), `httpapi` → `provider` (webhook gövdesi ve imza) |
 | `mockprovider` | `telemetry`, `config`. Provider istemcisini import etmez; sözleşme hatası iki tarafta birden gizlenmesin (D59) |

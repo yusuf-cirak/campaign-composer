@@ -323,9 +323,11 @@ Kanal `sending` değilse ya da gönderim `unconfirmed` olmuşsa yeni tekrar aç�
 
 D21'deki tabloya ek olarak:
 - 500, 502 ve 504 belirsiz sayılır, çünkü istek provider'a ulaşmış olabilir.
-- Kişi hatasında bekleme 1, 5 ve 15 dakikadır, ayardan değişir. Kanal doluysa tekrar daha geç yapılabilir.
-- 503 ve bağlantı hatasında kanal `min(2^consecutive_failures saniye, 60)` ve jitter kadar bekler. Satırlar `pending` olur, `attempts` artmaz.
-- `Retry-After` yoksa veya okunamıyorsa kanal 5 saniye durur. Yeni süre öncekini kısaltamaz. 503'te `Retry-After` varsa kendi beklememizle karşılaştırılır, uzun olan geçerlidir.
+- **Bekleme:** `retry.Backoff` ikiye katlar, `retry.WithJitter` %25'e kadar (en fazla 15 saniye) ekler, hiç kısaltmaz. Aşağıdaki süreler sapmasızdır.
+- **Devre kesici:** Üst üste üçüncü belirsiz yanıtta kanal `unavailable` nedeniyle 10 saniye durur. Süre dolunca tek istek gider; o da belirsizse 20, 40 ve en fazla 60 saniye beklenir. 202 sayacı sıfırlar. Sayaç `channel_state.consecutive_failures` alanıdır, bütün worker'lar için ortaktır ve kanalın diğer hatalarını da sayar. Çöken worker'ın yarım işi sayılmaz. Kanal dururken belirsiz mesajlar provider'a sorulmaya devam eder.
+- Kişi hatasında bekleme 5, 10 ve 20 saniyedir (`SCC_RETRY_WAITS`). Kanal doluysa tekrar daha geç yapılabilir. Sapma aynı işte değerlendirilen kişiler için bir kez çekilir; kişi başına çekilseydi 100 kişi tek istek yerine birçok küçük istekle giderdi.
+- 503 ve bağlantı hatasında kanal `min(2^consecutive_failures saniye, 60)` kadar bekler. Satırlar `pending` olur, `attempts` artmaz.
+- 429'da `Retry-After` yoksa veya okunamıyorsa kanal 5 saniyeden başlayıp ikiye katlanarak en fazla 60 saniye durur. Yeni süre öncekini kısaltamaz. 503'te `Retry-After` varsa kendi beklememizle karşılaştırılır, uzun olan geçerlidir.
 - 401 ve 403'te kanal `auth` nedeniyle durur, dakikada bir denenir ve ekranda gösterilir.
 - **Tanınmayan toplu hata:** Gövdesi provider'ın hata biçiminde olmayan 400, 3xx ve listede olmayan 4xx kanalı `unavailable` nedeniyle bir dakika durdurur. Satırlar `pending` olur, `attempts` artmaz, kanal iptal edilmez.
 - **Sonradan gelen toplu bilinmeyen hata:** Kanalda hiç `delivered` yokken bir batch'in bütün kişileri `unrecognized_error` alırsa ve bekleyen varsa kanal aynı biçimde bir dakika durur. O kişiler `failed` kalır. Yazma kilit sırasına uyar.

@@ -1,9 +1,10 @@
 package domain
 
 import (
-	"math/rand/v2"
 	"slices"
 	"time"
+
+	"smart-campaign-composer/internal/retry"
 )
 
 const (
@@ -79,25 +80,23 @@ type Interruption struct {
 	Reason PauseReason
 	// AtLeast is the time the provider asked for, or our fixed one.
 	AtLeast time.Duration
-	// GrowsBackoff waits longer after every failure in a row.
-	GrowsBackoff bool
+	// FirstBackoff doubles after every failure in a row, up to a minute. Zero waits AtLeast every time.
+	FirstBackoff time.Duration
+	// Tolerated is how many failures in a row are counted before the channel stops.
+	Tolerated int
 }
 
 const (
-	defaultRetryAfter = 5 * time.Second
-	longestBackoff    = time.Minute
-	unclearPause      = time.Minute
+	limitBackoff   = 5 * time.Second // for a limit without a time
+	outageBackoff  = 2 * time.Second
+	unclearBackoff = 10 * time.Second
+	longestBackoff = time.Minute
+	unclearPause   = time.Minute
 )
 
-// Wait returns how long the channel stops after so many failures in a row, this one included.
+// Wait returns how long the channel stops after so many failures it does not tolerate, this one included.
 func (i Interruption) Wait(failures int) time.Duration {
-	if !i.GrowsBackoff {
-		return i.AtLeast
-	}
-	const highestPower = 6
-	backoff := min(time.Second<<min(failures, highestPower), longestBackoff)
-	jitter := time.Duration(rand.Int64N(int64(backoff)/4 + 1)) //nolint:gosec // spreads load, guards nothing
-	return max(i.AtLeast, backoff+jitter)
+	return retry.WithJitter(max(i.AtLeast, retry.Backoff(i.FirstBackoff, longestBackoff, failures)))
 }
 
 // TurnResult is everything one answer changes.
@@ -125,14 +124,14 @@ func CloseTurn(ch CampaignChannel, rows []Delivery, o Outcome, now time.Time) Tu
 	case NotSent:
 		return TurnResult{Rows: each(giveBack)}
 	case RateLimited:
-		wait := o.RetryAfter
-		if wait == 0 {
-			wait = defaultRetryAfter
+		pause := Interruption{Reason: PausedRateLimited, AtLeast: o.RetryAfter}
+		if o.RetryAfter == 0 {
+			pause.FirstBackoff = limitBackoff
 		}
-		return TurnResult{Rows: each(giveBack), Interruption: &Interruption{Reason: PausedRateLimited, AtLeast: wait}}
+		return TurnResult{Rows: each(giveBack), Interruption: &pause}
 	case Unavailable:
 		return TurnResult{Rows: each(giveBack), Interruption: &Interruption{
-			Reason: PausedUnavailable, AtLeast: o.RetryAfter, GrowsBackoff: true,
+			Reason: PausedUnavailable, AtLeast: o.RetryAfter, FirstBackoff: outageBackoff,
 		}}
 	case AuthFailed:
 		return TurnResult{Rows: each(giveBack), Interruption: &Interruption{Reason: PausedAuth, AtLeast: unclearPause}}
@@ -151,6 +150,11 @@ func CloseTurn(ch CampaignChannel, rows []Delivery, o Outcome, now time.Time) Tu
 			Rows: each(func(d Delivery) Delivery { return d.Skipped(ChannelStopped) }),
 		}
 	default:
-		return TurnResult{Rows: each(func(d Delivery) Delivery { return d.unanswered(now) })}
+		// One lost answer says little about the provider. A series of them would use up the resends of
+		// healthy people, so the third one stops the channel. After the pause a single request tries again.
+		return TurnResult{
+			Rows:         each(func(d Delivery) Delivery { return d.unanswered(now) }),
+			Interruption: &Interruption{Reason: PausedUnavailable, FirstBackoff: unclearBackoff, Tolerated: 2},
+		}
 	}
 }

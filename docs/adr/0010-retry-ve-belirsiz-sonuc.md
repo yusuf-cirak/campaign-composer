@@ -7,7 +7,12 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D21, D22, D44, D45.
 ## Hata sınıflarında elenen seçenekler
 
 - 503'te kişinin deneme hakkını düşürmek (önceki tasarım): uzun kesintide numarası sağlam kişiler `failed` olurdu.
-- Kişi hatasını 30 saniye içinde 5 kez denemek (önceki tasarım): kapalı telefon bu sürede açılmaz, denemeler boşa gider.
+- Kişi hatasını 1, 5 ve 15 dakika sonra denemek (önceki karar): kampanya 21 dakika sürerdi. 28 Aralık 2026'da kullanıcı 5, 10 ve 20 saniyeyi seçti. Bedeli: yarım dakikadan uzun kapalı kalan telefon mesajı almaz; `SCC_RETRY_WAITS` ile uzatılabilir.
+- Sapmayı kişi başına çekmek: birlikte hata alan 100 kişi farklı anlara dağılır, tek istek yerine birçok küçük istek gider.
+- Sapmayla beklemeyi kısaltabilmek (full jitter): provider'ın istediği süreden önce istek gidebilirdi.
+- İlk belirsiz yanıtta kanalı durdurmak: tek kopan bağlantı bütün kampanyaları bekletirdi.
+- Belirsiz yanıtta hiç durmamak (önceki karar): 500 kesintisi sürerken her tur yeni kişilerin tekrar hakkını harcardı.
+- Devre kesici için kütüphane: durum worker belleğinde kalırdı. Postgres'teki kanal durumu bütün worker'larda ortaktır ve yeniden başlatmada kaybolmaz.
 - Tümü 400 alan batch'i ikiye bölerek hatalıyı aramak (önceki tasarım): yaklaşık 14 istek ve kanalda yaklaşık 15 saniye demektir. Twilio hatada kişinin sırasını döndüğü için gerekmez.
 - Telefonu kapalı kişiyi hiç tekrar denememek: kampanya saniyeler içinde biter, ama ikinci denemede ulaşılacak kişiler mesajı hiç almaz.
 - Kampanyayı veritabanında tekrarlar bitmeden `completed` yapmak: gönderim turu ve iptal yalnızca `sending` kanala bakar, tekrarlar hiç gitmezdi. Bunun yerine ekran ana gönderimin bittiğini yazar.

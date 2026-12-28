@@ -20,3 +20,8 @@ Blocked by: 03, 06
 
 - **Tanık:** Provider kesintide ölmez, kayıtlarını korur. Kanıtsız koşunun adı "denenmedi"dir ("Senaryo listesi ve sözleri").
 - **Kanıt** koşu dosyasına yazılır: kişisel veri yok, söz başına en fazla 20 örnek ve toplam sayı ("Koşunun kaydı ve olay akışı").
+
+"Provider arızalarının birleştirilmesi" kararından gelenler:
+
+- Koşu sırasında rastgele hata yoktur; beklenen sonuç yalnızca plandan hesaplanır.
+- Provider'ın açılış kimliği değişirse koşu durur, kanıtı kaybolan sözler "denenmedi" olur.

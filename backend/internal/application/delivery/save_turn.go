@@ -8,6 +8,7 @@ import (
 
 	"smart-campaign-composer/internal/domain"
 	"smart-campaign-composer/internal/obs"
+	"smart-campaign-composer/internal/retry"
 )
 
 // savedTurn is what one transaction changed, reported after the commit.
@@ -26,7 +27,7 @@ func (s *Sender) SaveTurn(
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), longest)
 	defer cancel()
 	now := time.Now()
-	for try, wait := 1, firstWait; ; try, wait = try+1, wait*2 {
+	for try := 1; ; try++ {
 		var saved savedTurn
 		err := s.store.Transact(ctx, func(tx Tx) (err error) {
 			saved, err = closeTurn(ctx, tx, job, turn, batch, o, now)
@@ -44,7 +45,7 @@ func (s *Sender) SaveTurn(
 		select {
 		case <-ctx.Done():
 			return nil, err
-		case <-time.After(wait):
+		case <-time.After(retry.WithJitter(retry.Backoff(firstWait, longest, try))):
 		}
 	}
 }

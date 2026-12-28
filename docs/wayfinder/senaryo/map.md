@@ -36,6 +36,8 @@ Test eden kişinin gerçek çalışan sistemde ekrandan arıza seçip "sistem s�
 - [Koşuyu yöneten parça ve yetkisi](issues/04-kosuyu-yoneten.md): ekrandan istek alan koşu yöneticisi ile soketi gören Docker kapısı ayrı servislerdir; geri açma süresini kapı sayar, ölen yönetici koşuyu kaldığı yerden sürdürür.
 - [Worker'ın ölüm anını yakalama](issues/05-olum-ani.md): dört gönderim anı seçilir; worker, provider bekletmesi veya tek satır kilidiyle o anda tutulup öldürülür, isabet kanıtlanamazsa "denenmedi" olur.
 - [Koşunun kaydı ve olay akışı](issues/06-kosu-kaydi.md): her koşu yöneticinin diskinde, olayları ve kanıtı içeren tek dosyadır; ekran bütün verisini yöneticiden, D52'nin akış biçimiyle alır; son 100 koşu saklanır.
+- [Provider arızalarının birleştirilmesi](issues/07-provider-arizalari.md): yönetici süreli arızaları tek planda yollar, süreyi provider sayar ve sonunda kendiliğinden rastgele akışa döner; "ulaşılamama"da süreç açık kalır, bağlantıyı reddeder.
+- [Uzun beklemelerin kısaltılması](issues/08-kisa-sureler.md): yalnızca provider'a ilk soru öne çekilir (20 saniye); sistem gerçek süreyi kendisi hesaplar, yönetici saati kendi kampanyasında değiştirir.
 
 ## Not yet specified
 

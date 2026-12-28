@@ -264,20 +264,23 @@ Hatanın bir kısmı istek yanıtında, kişiye ait olanlar webhook ile sonradan
 
 | Durum | Davranış | Neden |
 |---|---|---|
-| SMS: telefona ulaşılamadı | 1, 5 ve 15 dakika arayla 3 tekrar, sonra `failed` | Kapalı telefon birkaç saniyede açılmaz |
+| SMS: telefona ulaşılamadı | 5, 10 ve 20 saniye arayla 3 tekrar, sonra `failed` | Kısa kopmayı yakalar, kampanya uzamaz. Uzun süre kapalı telefon mesajı almaz |
 | Email: gecikti | Biz tekrar etmeyiz, sonuç beklenir | Twilio [72 saate kadar kendisi dener](https://www.twilio.com/docs/email/concepts/deliverability/deferrals); biz de denersek iki email gidebilir |
 | Kalıcı adres hatası | Tekrar yok, `failed`; adres D45'e göre kapatılır | Tekrar sonucu değiştirmez |
 | STOP | `skipped`, o kanalın izni kapanır | Alıcı mesaj istemiyor |
 | Spam şikâyeti | Gönderim `delivered` kalır, o kanalın izni kapanır | Mesaj ulaşmıştır, kişi yenisini istemiyor |
 | İçerik reddi | Tekrar yok, `failed`; metin herkeste reddedilirse D44 | Aynı metin yine reddedilir |
-| 429 | Kanal `Retry-After` kadar durur, kimsenin hakkı yanmaz | Sorun kişide değil kanalda |
-| 503, bağlantı kurulamadı | Kanal 60 saniyeye kadar uzayan aralıklarla dener (üstüne %25'e kadar rastgele sapma; `Retry-After` daha uzunsa o geçerlidir), kimsenin hakkı yanmaz | Kesinti sağlam kişileri `failed` yapmamalı |
+| 429 | Kanal en az `Retry-After` kadar durur; provider süre vermediyse 5 saniyeden başlayıp ikiye katlanarak en fazla 60 saniye. Kimsenin hakkı yanmaz | Sorun kişide değil kanalda |
+| 503, bağlantı kurulamadı | Kanal 2 saniyeden başlayıp ikiye katlanan, en fazla 60 saniyelik aralıklarla dener (`Retry-After` daha uzunsa o geçerlidir), kimsenin hakkı yanmaz | Kesinti sağlam kişileri `failed` yapmamalı |
 | Belirsiz: timeout, 408, 500, 502, 504, çökme | D22 | Gidip gitmediği bilinmiyor |
+| Üst üste 3 belirsiz yanıt (devre kesici) | Kanal 10 saniye durur, sonra tek istekle dener. Yine olmazsa süre ikiye katlanır, en fazla 60 saniye | Uzun 500 kesintisi sağlam kişilerin tekrar hakkını bitirmemeli |
 | 401, 403 | Kanal durur, dakikada bir denenir, ekranda nedeni yazar | Hata bizde; alıcılar `failed` olmamalı |
 | Tüm istek 400, bütün hatalar kişi gösteriyor | O kişiler `failed`, kalanlar yeniden sıraya girer | Bozuk kayıtlar diğerlerini engellemez |
 | Tüm istek 400, neden provider'ın hata biçiminde ama kişi belli değil | Kampanyanın o kanalı iptal edilir (D44) | İstek tek kampanyaya aittir, sorun içeriktedir |
 | Tüm istek reddedildi, neden tanınmıyor: okunamayan 400, 3xx, diğer 4xx | Kanal durur, dakikada bir denenir, kimsenin hakkı yanmaz | Nedeni bilinmeyen hatada geri alınamaz iptal yapılmaz |
 | Batch'teki herkes sonradan tanınmayan hata aldı, kanalda hiç teslim yok | O kişiler `failed`, kanal bir dakika durur | Aynı hatayla binlerce kişi harcanmaz |
+
+**Bekleme hesabı:** Üstel artış (exponential backoff) ve rastgele sapma (jitter) tek pakettedir: `internal/retry`. Sapma beklemenin en fazla %25'i ve 15 saniyedir, yalnızca uzatır; provider'ın istediği süreden önce denenmez. Kanal beklemeleri, kişi tekrarları, River işleri, Postgres'e yazma ve AI'ın tek tekrarı bunu kullanır.
 
 Başlatmadan 24 saat sonra hâlâ gönderilememiş kişi `failed` olur. `Retry-After` saniye ve HTTP tarihi formatlarında okunur. Sınıf yalnızca HTTP koduna değil, provider'ın hata koduna da bakılarak seçilir.
 
@@ -346,7 +349,7 @@ Nedeni tanınmayan toplu hatada iptal etmez; kanal durur ve dakikada bir denenir
 
 **Tamamlanma:** Gönderilecek ve tekrar denenebilecek kimse kalmayınca kanal `completed` olur. SMS sonuçları beklenir, çünkü tekrar gerektirebilir. Email sonuçları beklenmez, çünkü email'i biz tekrar etmeyiz. İptal edilen kanalda tekrar açılmadığı için hiçbir kanalın sonucu beklenmez. İki kanal da kapanınca kampanya `completed` olur. Sonradan gelen sonuçlar sayıları günceller.
 
-**Tekrar beklerken:** Herkes bir kez denendiyse ekran "Gönderiliyor" yerine "Ana gönderim bitti, hata alanlar tekrar denenecek" yazar. Tekrarlar arka planda sürer, başka kişiyi veya kampanyayı bekletmez ve iptal edilebilir. Telefonu kapalı tek kişi kampanyayı 21 dakika takılmış göstermemelidir. Elenen seçenekler: [ADR 0010](docs/adr/0010-retry-ve-belirsiz-sonuc.md).
+**Tekrar beklerken:** Herkes bir kez denendiyse ekran "Gönderiliyor" yerine "Ana gönderim bitti, hata alanlar tekrar denenecek" yazar. Tekrarlar arka planda sürer, başka kişiyi veya kampanyayı bekletmez ve iptal edilebilir. Birkaç kişinin tekrarı ana gönderimi sürüyormuş gibi göstermemelidir. Elenen seçenekler: [ADR 0010](docs/adr/0010-retry-ve-belirsiz-sonuc.md).
 
 **Neden:** Reddedilen metni binlerce kişiye daha denemek boşunadır. Tek ve kesin bir karar, yarım kalmış gönderim, karar süresi ve unutulan kampanya sorunlarını hiç doğurmaz. İptal geri alınamadığı için, metni daha önce birine ulaşmış kampanyayı sistem metin reddi yüzünden iptal etmez; son turda tek kalan kişinin reddi bütün kanalı kapatmamalıdır.
 

@@ -17,11 +17,14 @@ func RestoreSendChain(s SendChainState) SendChain { return SendChain{state: s} }
 
 func (c SendChain) State() SendChainState { return c.state }
 
-// Interrupt counts a failure and pauses the chain. A new pause never shortens an old one: isPaused is
-// false when the old one stays.
+// Interrupt counts a failure and pauses the chain unless the failure is tolerated. A new pause never
+// shortens an old one: isPaused is false when the old one stays.
 func (c *SendChain) Interrupt(why Interruption, now time.Time) (wait time.Duration, isPaused bool) {
 	c.state.Failures++
-	wait = why.Wait(c.state.Failures)
+	if c.state.Failures <= why.Tolerated {
+		return 0, false
+	}
+	wait = why.Wait(c.state.Failures - why.Tolerated)
 	until := now.Add(wait)
 	if c.state.PausedUntil != nil && !c.state.PausedUntil.Before(until) {
 		return wait, false

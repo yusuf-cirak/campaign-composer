@@ -43,7 +43,7 @@ Serbest metin için `.env.example` dosyasını `.env` adıyla kopyala, `AI_API_K
 
 Canlı modda örneğin: "Son 2 ayda ayakkabı alan ama bu hafta hiç gelmeyen Ankara'daki kadınlara %20 indirim duyur, sadece SMS."
 
-Gönderim kanal başına saniyede 100 kişidir. Sahte servis bilerek hata üretir. Telefonu kapalı kişiler 1, 5 ve 15 dakika sonra yeniden denendiği için kampanyanın bitmesi yaklaşık 20 dakika sürer. Hızlı görmek için `.env` içine `SCC_RETRY_WAITS=5s,10s,15s` yaz.
+Gönderim kanal başına saniyede 100 kişidir. Sahte servis bilerek hata üretir. Telefonu kapalı kişiler 5, 10 ve 20 saniye sonra yeniden denenir. Sonucu kaybolan SMS'ler 5 dakika sonra sorulduğu için kampanyanın bitmesi birkaç dakika sürebilir.
 
 ## Mimari
 

@@ -19,3 +19,8 @@ Senaryo ekranı nasıl görünür ve nasıl çalışır? Gerçek yığınla, sah
 - Docker soketi kullanılamıyorsa ekran nedenini ve düzelten komutu Windows ile Mac/Linux için ayrı, kopyalanabilir gösterir.
 - Başlama şartı sağlanmıyorsa neyin beklendiği yazar.
 - Koşu sırasında başlatılan başka kampanyanın da arızalardan etkileneceği yazar.
+
+"Provider arızalarının birleştirilmesi" kararından gelenler:
+
+- "Sırasız" webhook yalnızca email'de seçilir.
+- Uyarı, arızaların o sırada gönderilen diğer kampanyaları da etkilediğini yazar.

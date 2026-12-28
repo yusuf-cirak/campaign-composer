@@ -29,7 +29,7 @@ Provider hata verdiğinde yalnızca işe yarayacak tekrarlar yapılır. Hatalı 
   - `TestCloseTurn_EveryOutcomeKeepsTheRightToAnAttempt`, `TestErrors_OutageCostsNobodyAnAttempt`
 - [x] 503 sürerken kanalın bekleme süresi 60 saniyeye kadar uzar; düzelince gönderim sürer
   - `TestInterruption_BackoffGrowsToAMinute`, `TestErrors_OutageCostsNobodyAnAttempt`
-- [x] Telefona ulaşılamayan kişi 1, 5 ve 15 dakika sonra denenir, sonra `failed` olur
+- [x] Telefona ulaşılamayan kişi 1, 5 ve 15 dakika sonra denenir, sonra `failed` olur (süreler [30](30-bekleme-ve-devre-kesici.md) ile 5, 10 ve 20 saniye oldu)
   - `TestErrors_UnreachablePhoneIsTriedThreeTimesMore`, `TestApplyResults_RetriesWaitLongerEachTime`
 - [x] Geciken email için ikinci istek gitmez
   - `TestErrors_FinalResultsAreNotTriedAgain`

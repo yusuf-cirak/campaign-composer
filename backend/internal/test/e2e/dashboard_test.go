@@ -176,7 +176,7 @@ func TestDashboard_TellsWhatHappenedToACampaign(t *testing.T) {
 		call(http.MethodPost, "/"+id+"/launch", "", `{"version":`+string(version)+`}`)
 		ids = append(ids, id)
 	}
-	// Retries wait for minutes, so the test does not wait for the end. It compares while nothing moves.
+	// Lost results are asked for after minutes, so the test does not wait for the end. It compares while nothing moves.
 	for _, id := range ids {
 		var batches, results []map[string]any
 		var delivered int64

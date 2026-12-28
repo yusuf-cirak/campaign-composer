@@ -20,7 +20,12 @@ func TestSendChain_NewPauseNeverShortensAnOldOne(t *testing.T) {
 	} {
 		c := RestoreSendChain(SendChainState{PausedUntil: tt.old, Failures: 2})
 		_, isPaused := c.Interrupt(Interruption{Reason: PausedRateLimited, AtLeast: 5 * time.Second}, now)
-		if s := c.State(); isPaused != tt.isPaused || !s.PausedUntil.Equal(tt.want) || s.Failures != 3 {
+		late := time.Duration(0)
+		if tt.isPaused {
+			late = 5 * time.Second / 4 // the most jitter
+		}
+		s := c.State()
+		if isPaused != tt.isPaused || s.PausedUntil.Before(tt.want) || s.PausedUntil.After(tt.want.Add(late)) || s.Failures != 3 {
 			t.Errorf("%s: paused %v, %+v", name, isPaused, s)
 		}
 	}
@@ -47,6 +52,20 @@ func TestSendChain_Next(t *testing.T) {
 		at, isAny := RestoreSendChain(SendChainState{PausedUntil: tt.pausedUntil}).Next(tt.work)
 		if isAny == tt.want.IsZero() || !at.Equal(tt.want) {
 			t.Errorf("%s: %v %v, want %v", name, at, isAny, tt.want)
+		}
+	}
+}
+
+func TestSendChain_StopsAfterTheThirdLostAnswer(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	lost := *CloseTurn(channelIn(t, SMS, ChannelSending), nil, Outcome{Kind: Unanswered}, now).Interruption
+	c := RestoreSendChain(SendChainState{})
+	for i, want := range []time.Duration{0, 0, 10 * time.Second, 20 * time.Second, 40 * time.Second, time.Minute, time.Minute} {
+		c.state.PausedUntil = nil // the pause has passed
+		wait, isPaused := c.Interrupt(lost, now)
+		if isPaused != (want > 0) || wait < want || wait > want*5/4 || c.state.Failures != i+1 {
+			t.Errorf("lost answer %d: paused %v for %v, want %v", i+1, isPaused, wait, want)
 		}
 	}
 }

@@ -50,8 +50,12 @@ func TestWrite_RepeatsOnlyARefusalToStart(t *testing.T) {
 				job := &generation{Generator: &Generator{llm: ai, log: zap.NewNop()}, deadline: begin.Add(callTime)}
 				_, err := job.write(t.Context(), Call{}, func(string) {})
 				var refused *LLMError
-				if ai.calls != tt.calls || time.Since(begin) != tt.took || errors.As(err, &refused) != tt.fails {
-					t.Errorf("%d calls in %v, %v", ai.calls, time.Since(begin), err)
+				took, most := time.Since(begin), tt.took
+				if tt.calls > 1 {
+					most += tt.took / 4 // the most jitter
+				}
+				if ai.calls != tt.calls || took < tt.took || took > most || errors.As(err, &refused) != tt.fails {
+					t.Errorf("%d calls in %v, %v", ai.calls, took, err)
 				}
 			})
 		})

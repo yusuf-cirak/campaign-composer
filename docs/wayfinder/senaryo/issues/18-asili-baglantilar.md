@@ -1,7 +1,7 @@
 # Öldürülen servise asılı kalan bağlantılar
 
 Type: research
-Status: open
+Status: claimed
 
 ## Question
 

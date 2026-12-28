@@ -7,6 +7,7 @@ import (
 	"go.uber.org/zap"
 
 	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/retry"
 )
 
 type ResultStore interface {
@@ -66,4 +67,12 @@ func NewResults(
 
 func (r *Results) Wake(ctx context.Context) error { return r.store.WakeResults(ctx) }
 
-func (r *Results) judge(now time.Time) judge { return judge{codes: r.codes, waits: r.waits, now: now} }
+// judge draws the jitter once for everything judged together: people who fail together come back
+// together, in one request instead of many small ones.
+func (r *Results) judge(now time.Time) judge {
+	waits := make([]time.Duration, len(r.waits))
+	for i, wait := range r.waits {
+		waits[i] = retry.WithJitter(wait)
+	}
+	return judge{codes: r.codes, waits: waits, now: now}
+}

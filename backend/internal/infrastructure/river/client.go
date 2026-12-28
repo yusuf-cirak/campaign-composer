@@ -21,6 +21,7 @@ import (
 
 	"smart-campaign-composer/internal/domain"
 	"smart-campaign-composer/internal/obs"
+	"smart-campaign-composer/internal/retry"
 )
 
 // Client runs jobs.
@@ -90,16 +91,12 @@ func Run(ctx context.Context, client *Client, drain time.Duration) error {
 	return nil
 }
 
-// retryPolicy waits 2, 4, 8… and at most 30 seconds.
+// retryPolicy waits 2, 4, 8… and at most 30 seconds, plus jitter.
 type retryPolicy struct{}
 
 func (retryPolicy) NextRetry(job *rivertype.JobRow) time.Time {
-	const longest = 30 * time.Second
-	wait := longest
-	if failures := len(job.Errors) + 1; failures < 5 {
-		wait = min(longest, time.Second<<failures)
-	}
-	return time.Now().Add(wait)
+	const first, longest = 2 * time.Second, 30 * time.Second
+	return time.Now().Add(retry.WithJitter(retry.Backoff(first, longest, len(job.Errors)+1)))
 }
 
 func tracing() []rivertype.Middleware {

@@ -137,7 +137,7 @@ func newAPI(ctx context.Context, url, cache string, o stackOptions) (*fiber.App,
 	}), stop, nil
 }
 
-// testRetryWaits are as long as the real ones. Most tests that need a retry move its time.
+// testRetryWaits are far longer than the real ones, so that no retry comes before a test moves its time.
 var testRetryWaits = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute}
 
 type workerSetup struct {

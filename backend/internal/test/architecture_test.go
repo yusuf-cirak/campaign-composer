@@ -24,9 +24,10 @@ var layers = []struct {
 	path    string
 	allowed []string
 }{
-	{"internal/domain", nil},
+	{"internal/retry", nil},
+	{"internal/domain", []string{"internal/retry"}},
 	{"internal/obs", telemetryAPI},
-	{"internal/application", append([]string{"internal/domain", "internal/obs"}, telemetryAPI...)},
+	{"internal/application", append([]string{"internal/domain", "internal/obs", "internal/retry"}, telemetryAPI...)},
 	{"internal/infrastructure/bootstrap", []string{
 		external, "internal/domain", "internal/application", "internal/obs", "internal/infrastructure/telemetry",
 		"internal/infrastructure/config", "internal/infrastructure/postgres", "internal/infrastructure/river",
@@ -35,6 +36,7 @@ var layers = []struct {
 	{"internal/infrastructure/postgres", []string{
 		external, "internal/domain", "internal/application", "internal/obs", "internal/infrastructure/river",
 	}},
+	{"internal/infrastructure/river", []string{external, "internal/domain", "internal/application", "internal/obs", "internal/retry"}},
 	{"internal/infrastructure", []string{external, "internal/domain", "internal/application", "internal/obs"}},
 	{"internal/presentation/worker", []string{
 		external, "internal/domain", "internal/application", "internal/obs", "internal/infrastructure/river",
@@ -123,6 +125,8 @@ func TestArchitecture_RuleCatchesForbiddenImports(t *testing.T) {
 		{"internal/domain", "uuid", true},
 		{"internal/domain", "go.uber.org/zap", false},
 		{"internal/domain", module + "internal/obs", false},
+		{"internal/domain", module + "internal/retry", true},
+		{"internal/retry", module + "internal/domain", false},
 		{"internal/application/campaign", module + "internal/application/composer", false},
 		{"internal/application/delivery", module + "internal/infrastructure/postgres", false},
 		{"internal/application/delivery", "github.com/jackc/pgx/v5", false},

@@ -11,6 +11,7 @@ import (
 
 	"smart-campaign-composer/internal/domain"
 	"smart-campaign-composer/internal/obs"
+	"smart-campaign-composer/internal/retry"
 )
 
 // GeneratorStore is what the queued AI work needs. Its boolean results mean the same as those of Store.
@@ -243,7 +244,7 @@ func (j *generation) write(ctx context.Context, call Call, onText func(string)) 
 		return answer, err
 	}
 	const shortestWait = time.Second
-	wait := max(refused.RetryAfter, shortestWait)
+	wait := retry.WithJitter(max(refused.RetryAfter, shortestWait))
 	if time.Until(j.deadline) <= wait {
 		return answer, err
 	}

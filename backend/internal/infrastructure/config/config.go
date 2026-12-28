@@ -107,7 +107,7 @@ func LoadWorker(environ []string) (Worker, error) {
 		AIModel:        "claude-opus-5-6",
 		AIDailyBudget:  5,
 		ProviderURL:    "http://mock-provider:8090",
-		RetryWaits:     []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute},
+		RetryWaits:     []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second},
 		ConsentToggler: true,
 	}
 	problems := load(environ, &c)
