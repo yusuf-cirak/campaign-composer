@@ -76,11 +76,12 @@ Kullanıcı 28 Aralık 2026'da onayladı.
     - Aynı kanalda, kanalı kapatan iki arıza (kampanyayı reddetme, metnin herkeste reddi, iptal).
     - Aynı kanalda "webhook hiç gelmiyor" ile diğer webhook arızaları.
     - AI arızaları ile gönderim arızaları. AI arızaları süreç ölümleriyle birleşebilir. AI koşusu gönderim yapmaz ve ortak sözlerin yerine kendi iki sözünü denetler ([AI arızalarının üretilmesi](12-ai-arizalari.md)).
+    - Aynı kanalda, kabulü engelleyen bir arıza sürerken (429, 503, 500, 401, ulaşılamama, ret) 3. ve 4. ölüm anı, çünkü ikisi de provider'ın kabulünü bekler.
     - Postgres kapalıyken başlayan ve işi yapanı hedefleyen worker ölümü, çünkü işin sahibi Postgres'ten okunur. Üçünü birden öldürmek serbesttir.
 11. **Birleşimde** her arızanın sözü geçerli kalır, süreler son arıza bitince başlar. "Hiç durmaz" sözleri yalnızca arıza tek başınayken geçerlidir. Kanalı kapatan bir arıza varsa o kanalda "gönderim sürer" sözü aranmaz.
 12. **Hazır birleşimler:**
     - Yarım iş, kayıt da yok: önce Valkey, sonra provider'ın yanıtı gelip Postgres'e yazılmadan worker ölür.
-    - Kesintide ölen worker: 503 sürerken 2 worker ölür.
+    - Kesintide ölen worker: SMS'te 503 sürerken, email gönderen worker ve bir worker daha ölür.
     - Sonuçları kaçıran `api`: `api` 5 dakika yokken webhook'lar gelir.
     - Her şey kapandı: Postgres ve 3 worker birlikte ölür.
     - Kararsız provider: 429, 503 ve 500 sırayla gelir.

@@ -46,4 +46,4 @@ Kullanıcı 29 Aralık 2026'da onayladı.
    - **Güvenlik:** Yabancı `Origin` ve `Host` reddedilir; `make test-e2e` içinde nginx üzerinden de bir kez denenir.
    - **Ekran:** jsdom. Go testinin ürettiği örnek yanıtlar aynı Zod şemasından geçer. Kurulum, süren koşu, `api` ölü, Docker yok ve dört sonuç ayrı denenir.
 
-**Belgelere yazılırken netleşecek:** "Kesintide ölen worker" birleşiminde ölüm anı. 503 dönen kanalda hiçbir istek kabul edilmez, bu yüzden varsayılan üçüncü an ("provider kabul etti, yanıt gelmedi") orada yakalanamaz ve koşu "denenmedi" olur. Öneri: 503 SMS'te sürer, `worker` email gönderirken üçüncü anda ölür. Aynı kural ekranda da gerekir: bir kanalda kabulü engelleyen arıza sürerken o kanalda 3. ve 4. an seçilemez.
+**Ölüm anı** (kullanıcı 29 Aralık 2026'da onayladı): "Kesintide ölen worker" senaryosunda 503 SMS'te sürer, `worker` email gönderirken üçüncü anda ölür. 503 dönen kanalda hiçbir istek kabul edilmediği için bu an orada yakalanamaz, koşu "denenmedi" olurdu. Genel kural [Senaryo listesi ve sözleri](03-senaryo-listesi.md) ticket'ındadır.
