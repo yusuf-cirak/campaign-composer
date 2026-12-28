@@ -170,5 +170,8 @@ Uygulamadan bağımsız olarak hangi mesajın kabul edildiğini ve ulaştığın
 **Koşu yöneticisi** (`runner`):
 Koşuyu başlatan, yürüten, sözleri denetleyen ve bitiren parça. Hiçbir servisi kendisi öldüremez.
 
+**Sahte AI** (`fake AI`):
+Koşunun kampanyasına gerçek AI yerine yanıt veren ve istenen AI arızasını üreten parça. Para harcamaz. Test modundaki mock LLM'den ayrıdır.
+
 **Docker kapısı** (`gate`):
 Bir servisi seçilen süre kadar öldürüp geri açabilen tek parça. Yalnızca koşu yöneticisini dinler.

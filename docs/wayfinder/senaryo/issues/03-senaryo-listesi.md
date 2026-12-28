@@ -75,7 +75,7 @@ Kullanıcı 28 Aralık 2026'da onayladı.
     - Aynı kanalda ve aynı anda "ulaşılamama" ile herhangi bir provider yanıtı.
     - Aynı kanalda, kanalı kapatan iki arıza (kampanyayı reddetme, metnin herkeste reddi, iptal).
     - Aynı kanalda "webhook hiç gelmiyor" ile diğer webhook arızaları.
-    - AI arızaları ile gönderim arızaları. AI arızaları süreç ölümleriyle birleşebilir.
+    - AI arızaları ile gönderim arızaları. AI arızaları süreç ölümleriyle birleşebilir. AI koşusu gönderim yapmaz ve ortak sözlerin yerine kendi iki sözünü denetler ([AI arızalarının üretilmesi](12-ai-arizalari.md)).
     - Postgres kapalıyken başlayan ve işi yapanı hedefleyen worker ölümü, çünkü işin sahibi Postgres'ten okunur. Üçünü birden öldürmek serbesttir.
 11. **Birleşimde** her arızanın sözü geçerli kalır, süreler son arıza bitince başlar. "Hiç durmaz" sözleri yalnızca arıza tek başınayken geçerlidir. Kanalı kapatan bir arıza varsa o kanalda "gönderim sürer" sözü aranmaz.
 12. **Hazır birleşimler:**
@@ -86,5 +86,5 @@ Kullanıcı 28 Aralık 2026'da onayladı.
     - Kararsız provider: 429, 503 ve 500 sırayla gelir.
     - Yarıda kalan iptal: iptal sürerken worker ölür.
     - Kötü gün: 429, çift ve sırasız webhook, 2 worker ve Valkey.
-13. **Kampanya:** Her koşu 3.000 SMS ve 5.000 email'lik hazır örneği kullanır. Sabit hat, STOP ve spam koşu başına 10 kişiyle sınırlıdır, çünkü kapanan adres ve izin geri açılmaz.
+13. **Kampanya:** AI koşusu dışındaki her koşu 3.000 SMS ve 5.000 email gönderir; istek metni koşulara aittir ([AI arızalarının üretilmesi](12-ai-arizalari.md)). Sabit hat, STOP ve spam koşu başına 10 kişiyle sınırlıdır, çünkü kapanan adres ve izin geri açılmaz.
 14. **Bitiş:** Koşu, kampanya tamamlanınca değil, bütün mesajların sonucu gelince biter; email kanalı sonuçları beklemeden `completed` olur (D44). Süre sınırı aşılırsa eksik sözler ✗ olur.

@@ -41,6 +41,7 @@ Test eden kişinin gerçek çalışan sistemde ekrandan arıza seçip "sistem s�
 - [Sözlerin denetlenmesi ve kanıt](issues/09-sozlerin-denetimi.md): tanık provider'ın kaydıdır, kişi kişi karşılaştırılır; koşu her şey susunca, en geç son arızadan 8 dakika sonra biter; kanıtlanmış ihlal her zaman ✗, eksik kanıt "denenmedi" olur.
 - [Senaryo ekranı](issues/10-senaryo-ekrani.md): kurulum, koşu ve sonuç tek zaman çizgisidir; servisler satır, arızalar bloktur, sözler ve olaylar altında durur; üst menüdeki "Senaryo modu" bağlantısından girilir.
 - [Koşunun gözlemlenmesi](issues/11-gozlemlenebilirlik.md): yönetici arızaları iki mevcut Grafana sayfasına aralık olarak işaretler ve servislerin durumunu tek metrikle verir; ölen sürecin son saniyelerinin izi, logu ve metriği kaybolur, sözler bunlara dayanmaz.
+- [AI arızalarının üretilmesi](issues/12-ai-arizalari.md): sahte AI koşu yöneticisinin içindedir ve gerçek istemciyle çağrılır; hiçbir koşu canlı modda da para harcamaz; AI koşusu mesaj göndermez, kampanya hazır olunca biter.
 - [Eski worker'ın geç yazdığı sonuç](issues/15-gec-sonuc.md): olabiliyor; gönderim ve webhook kendini toparlar, AI üretimi başarısız olur ve ödenmiş yanıt atılır.
 - [Geç gelen iş sonucunun AI üretimini bozması](issues/19-gec-sonuc-cozumu.md): AI üretimi dayanıklı yapılır; son çağrı 2,5 dakikadan yeniyse üretim yarıda kalmış sayılmaz.
 - [Öldürülen servise asılı kalan bağlantılar](issues/18-asili-baglantilar.md): Postgres, Valkey ve `api` sözleri tutuyor; provider'ın 90 saniyesi uzun kesintide kanıtlanmadı.

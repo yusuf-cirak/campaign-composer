@@ -39,7 +39,7 @@ Senaryo ekranı nasıl görünür ve nasıl çalışır? Gerçek yığınla, sah
 
 **Kurulum**
 
-- Satırlar: SMS, Email, Webhook, Worker, `api`, Valkey, Postgres. Satırdaki artı düğmesi yalnızca o satıra uyan arızaları ekler.
+- Satırlar: AI, SMS, Email, Webhook, Worker, `api`, Valkey, Postgres. AI satırını ve davranışını [AI arızalarının üretilmesi](12-ai-arizalari.md) kararı ekledi. Satırdaki artı düğmesi yalnızca o satıra uyan arızaları ekler.
 - Arıza, başlangıcı ve süresi kadar yer kaplayan bir bloktur. Bloğa basınca altında ayarları açılır: kanal, başlangıç, süre; worker'da sayı ve ölüm anı. Süresi olmayan arıza noktayla başlar.
 - Hazır senaryo üstteki listeden seçilir ve blokları yerleştirir. Blok değişince "Kendi senaryom" olur.
 - Birlikte denenemeyen arıza kırmızı olur, nedeni yazar ve koşu başlatılamaz.
@@ -71,4 +71,4 @@ Senaryo ekranı nasıl görünür ve nasıl çalışır? Gerçek yığınla, sah
 - **A, Liste:** Arızalar listeden işaretlenir. Bulması en kolayıdır, ama liste uzundur ve arızaların çakıştığı an görünmez.
 - **C, Rapor:** Senaryo cümleyle yazılır. Kanıtı en iyi anlatan taslaktır, ama servislerin durumu ve genel akış zor görünür. Süre çubuğu ve yazılı sonuç adı buradan alındı.
 
-**Taslakta olmayanlar:** AI arızaları (yeri [AI arızalarının üretilmesi](12-ai-arizalari.md) kararına bağlıdır), "Hepsini çalıştır"ın ilerlemesi ve birkaç kişi arızası (spam şikâyeti, bazı kişileri reddetme, metnin herkeste reddi, tanınmayan hata). Taslaktaki Docker komutları temsilîdir.
+**Taslakta olmayanlar:** AI satırı ve AI arızaları, "Hepsini çalıştır"ın ilerlemesi ve birkaç kişi arızası (spam şikâyeti, bazı kişileri reddetme, metnin herkeste reddi, tanınmayan hata). Taslaktaki Docker komutları temsilîdir.
