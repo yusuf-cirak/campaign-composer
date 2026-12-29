@@ -10,6 +10,13 @@ Pazarlamacının tek cümleyle anlattığı kampanyayı hazırlayan, onaylatan, 
 
 AI bundan kitleyi, SMS'i ve email'i çıkarır. Pazarlamacı kontrol edip başlatır, sonuçlar ekranda canlı görünür. Gerçek kimseye mesaj gitmez: müşteriler uydurmadır, gönderim projedeki sahte servise yapılır.
 
+Yukarıdaki isteğin ekranları, test modunda:
+
+| 1. Kitle | 2. Mesajlar | 3. Canlı takip |
+|---|---|---|
+| [![Kural ve kişi sayısı](docs/images/kitle.png)](docs/images/kitle.png) | [![SMS ve email metni](docs/images/mesajlar.png)](docs/images/mesajlar.png) | [![Gönderim sonuçları](docs/images/takip.png)](docs/images/takip.png) |
+| AI'ın anladığı kural ve mesaj alacak kişi sayısı | Düzeltilebilen metinler ve karakter sınırları | Her kişinin hesabı: ulaşan, bekleyen, tekrar denenecek, atlanan, başarısız |
+
 **Teknolojiler:** Go, React, Postgres, Valkey. AI için Claude; API anahtarı olmadan da hazır örneklerle uçtan uca çalışır.
 
 ## Nereden başlamalı
@@ -91,6 +98,8 @@ docker compose up
 ```
 
 İlk açılış imajları derler ve 10.000 örnek müşteri yazar. Sayfa: <http://localhost:8080>
+
+İlk açılışta görünen `pull access denied for smart-campaign-composer` satırı hata değildir: imaj internette aranır, bulunamayınca bilgisayarında derlenir. Kodu güncelledikten sonra `docker compose up --build` kullan; `--build` olmadan eski imaj çalışır.
 
 | Adres | Ne var |
 |---|---|
