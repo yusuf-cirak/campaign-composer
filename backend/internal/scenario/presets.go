@@ -18,6 +18,40 @@ const (
 
 // presets start early: without faults the texts are out after half a minute, the emails after a whole one.
 var presets = []Preset{
+	// What the case asks for, each on its own and then all at once.
+	{"approved_twice", 57, []Fault{{ID: "approval", Kind: approvedAgain, At: 10}}},
+	{"many_workers", 127, []Fault{ // three send at the same time, and the others take over what the dead one held
+		{ID: "worker", Kind: workerDeath, Channel: domain.SMS, Moment: momentAccepted, At: 10, Seconds: minute, Count: 1},
+	}},
+	{"consent_withdrawn", 61, []Fault{
+		{ID: "sms", Kind: consentClosed, Channel: domain.SMS, At: 5},
+		{ID: "email", Kind: consentClosed, Channel: domain.Email, At: 5},
+	}},
+	{"retry_after", 87, []Fault{
+		{ID: "sms", Kind: rateLimited, Channel: domain.SMS, At: 5, Seconds: halfMinute},
+		{ID: "email", Kind: rateLimited, Channel: domain.Email, At: 5, Seconds: halfMinute},
+	}},
+	{"errors_and_delay", 94, []Fault{
+		{ID: "error", Kind: serverError, Channel: domain.SMS, At: 5, Seconds: halfMinute},
+		{ID: "outage", Kind: unavailable, Channel: domain.Email, At: 5, Seconds: halfMinute},
+		{ID: "late_sms", Kind: webhookLate, Channel: domain.SMS, Seconds: minute},
+		{ID: "late_email", Kind: webhookLate, Channel: domain.Email, Seconds: minute},
+	}},
+	{"connection_lost", 89, []Fault{
+		{ID: "sms", Kind: connectionLost, Channel: domain.SMS, At: 5, Seconds: halfMinute},
+		{ID: "email", Kind: connectionLost, Channel: domain.Email, At: 5, Seconds: halfMinute},
+	}},
+	{"case_together", 167, []Fault{
+		{ID: "approval", Kind: approvedAgain, At: 10},
+		{ID: "consent_sms", Kind: consentClosed, Channel: domain.SMS, At: 5},
+		{ID: "consent_email", Kind: consentClosed, Channel: domain.Email, At: 5},
+		{ID: "limit", Kind: rateLimited, Channel: domain.SMS, At: 5, Seconds: halfMinute},
+		{ID: "error", Kind: serverError, Channel: domain.SMS, At: 35, Seconds: halfMinute},
+		{ID: "late", Kind: webhookLate, Channel: domain.SMS, Seconds: minute},
+		{ID: "connection", Kind: connectionLost, Channel: domain.Email, At: 5, Seconds: halfMinute},
+		{ID: "worker", Kind: workerDeath, Channel: domain.Email, Moment: momentAccepted, At: 40, Seconds: minute, Count: 1},
+	}},
+
 	{"ai_error", 5, []Fault{{ID: "ai", Kind: aiError}}},
 	{"ai_broken", 5, []Fault{{ID: "ai", Kind: aiBroken}}},
 	{"ai_silence", 115, []Fault{{ID: "ai", Kind: aiSilence}}},

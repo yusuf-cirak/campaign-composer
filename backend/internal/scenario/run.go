@@ -138,6 +138,7 @@ type run struct {
 	firstChecks  []firstCheck
 	checksAt     time.Time // until when messages without a result were looked for
 	closings     []closing
+	approvals    []approval
 	deaths       []death
 	catches      []caught
 	unclear      []domain.BatchID
@@ -193,6 +194,8 @@ func (r *run) apply(e entry) {
 		r.firstChecks, r.checksAt = append(r.firstChecks, e.Checks.Channels...), e.Checks.Through
 	case e.Closings != nil:
 		r.closings = append(r.closings, e.Closings...)
+	case e.Approvals != nil:
+		r.approvals = append(r.approvals, e.Approvals...)
 	case e.Deaths != nil:
 		r.deaths = append(r.deaths, e.Deaths...)
 	case e.Caught != nil:
@@ -396,7 +399,7 @@ func (r *run) outcome(ctx context.Context) (ending, error) {
 		next.Reason = endFailed
 	}
 	if !errors.Is(err, errStopRequested) {
-		next.Verdicts = r.judged(ctx, next.Reason)
+		next.Verdicts, next.Received = r.judged(ctx, next.Reason)
 	}
 	if errors.Is(context.Cause(ctx), errStopRequested) {
 		return ending{Status: stopped}, nil // a stopped run promises nothing
@@ -407,11 +410,11 @@ func (r *run) outcome(ctx context.Context) (ending, error) {
 	return ending{Status: finished, Reason: next.Reason}, errors.Join(err, r.write(entry{Audit: &next}))
 }
 
-func (r *run) judged(ctx context.Context, reason string) []verdict {
+func (r *run) judged(ctx context.Context, reason string) ([]verdict, []received) {
 	isOfAI := isOfAI(r.start.Faults)
 	isJudgeable := reason == "" || reason == endTimeLimit || isOfAI && reason == endCampaignFailed
 	if !isJudgeable {
-		return nothingTested(r.start.Faults, reason)
+		return nothingTested(r.start.Faults, reason), nil
 	}
 	r.wait(waitAudit)
 	var found *evidence
@@ -426,11 +429,26 @@ func (r *run) judged(ctx context.Context, reason string) []verdict {
 		if ctx.Err() == nil {
 			r.log.Error("the evidence of a run is not readable", obs.Ctx(ctx), zap.Error(err))
 		}
-		return nothingTested(r.start.Faults, untestedNoEvidence)
+		return nothingTested(r.start.Faults, untestedNoEvidence), nil
 	}
 	list := judge(found)
 	r.happened(ctx, Event{Source: sourceRunner, Kind: "promises_checked"})
-	return list
+	r.logProof(ctx, list)
+	return list, found.receivedBy()
+}
+
+// logProof writes one line for each group, with the people in it, so that a judgement can be followed from
+// the log to the messages of a person.
+func (r *run) logProof(ctx context.Context, list []verdict) {
+	for _, v := range list {
+		log := r.log.With(zap.String("promise", v.Promise), zap.String("fault", v.Fault), zap.String("result", v.Result))
+		log.Info("promise judged", obs.Ctx(ctx), zap.String("reason", v.Reason), zap.Int("checked", v.Checked),
+			zap.Int("broken", v.Broken), zap.Int("known", v.Known), zap.Int("undecided", v.Undecided))
+		for _, g := range v.Groups {
+			log.Info("proof of a promise", obs.Ctx(ctx), zap.String("group", g.Name), zap.String("meaning", g.Result),
+				zap.Int("count", g.Count), zap.String("delivery_ids", g.ids()))
+		}
+	}
 }
 
 func (r *run) finish(ctx context.Context, end ending) {
@@ -643,9 +661,11 @@ func (r *run) launch(ctx context.Context) error {
 		return nil
 	}
 	if err := r.step(ctx, stepLaunch, func(ctx context.Context) error {
-		c := r.seen()
-		err := r.api.call(ctx, http.MethodPost, "/api/campaigns/"+r.start.Campaign.String()+"/launch",
-			asVisitor(r.visitor(), ""), map[string]int64{"version": c.version}, nil)
+		version := r.seen().version
+		if slices.ContainsFunc(r.start.Faults, func(f Fault) bool { return f.Kind == approvedAgain }) {
+			return r.approveTwice(ctx, version)
+		}
+		err := r.approve(ctx, version)
 		if isRefused(err, domain.ErrAlreadyLaunched.Code) {
 			return nil
 		}
@@ -655,6 +675,11 @@ func (r *run) launch(ctx context.Context) error {
 	}
 	r.happened(ctx, Event{Source: sourceRunner, Kind: "launched"})
 	return nil
+}
+
+func (r *run) approve(ctx context.Context, version int64) error {
+	return r.api.call(ctx, http.MethodPost, "/api/campaigns/"+r.start.Campaign.String()+"/launch",
+		asVisitor(r.visitor(), ""), map[string]int64{"version": version}, nil)
 }
 
 // limit is when the run ends at the latest.

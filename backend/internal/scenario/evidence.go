@@ -38,6 +38,8 @@ type evidence struct {
 	blocked     []domain.DeliveryID // whose address the campaign closed
 	firstChecks []firstCheck
 	closings    []closing
+	approvals   []approval
+	speeds      []speed
 	deaths      []death
 	catches     []caught
 	unclear     []domain.BatchID // half batches that were unclear for a while
@@ -144,6 +146,7 @@ func (r *run) collect(ctx context.Context) (*evidence, error) {
 	e.faults, e.zero, e.lastEnd = r.start.Faults, r.zero, r.overAt()
 	e.deaths, e.catches, e.unclear = slices.Clone(r.deaths), slices.Clone(r.catches), slices.Clone(r.unclear)
 	e.firstChecks, e.closings = slices.Clone(r.firstChecks), slices.Clone(r.closings)
+	e.approvals, e.speeds = slices.Clone(r.approvals), speedsOf(e.requests)
 	for _, event := range r.events {
 		switch event.Kind {
 		case eventWaits:

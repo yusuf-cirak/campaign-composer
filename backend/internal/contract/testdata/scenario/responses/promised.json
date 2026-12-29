@@ -2,6 +2,847 @@
   {
     "faults": [
       {
+        "id": "approval",
+        "kind": "approved_again",
+        "at": 10
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "launched_once",
+        "fault": "approval",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "worker",
+        "kind": "worker_death",
+        "channel": "sms",
+        "at": 10,
+        "seconds": 60,
+        "count": 1,
+        "moment": "accepted"
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "half_batch_settled",
+        "fault": "worker",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "goes_on",
+        "fault": "worker",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 150000,
+        "groups": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "sms",
+        "kind": "consent_closed",
+        "channel": "sms",
+        "at": 5
+      },
+      {
+        "id": "email",
+        "kind": "consent_closed",
+        "channel": "email",
+        "at": 5
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "closing_stops_message",
+        "fault": "sms",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "closing_stops_message",
+        "fault": "email",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "sms",
+        "kind": "rate_limited",
+        "channel": "sms",
+        "at": 5,
+        "seconds": 30
+      },
+      {
+        "id": "email",
+        "kind": "rate_limited",
+        "channel": "email",
+        "at": 5,
+        "seconds": 30
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "nobody_failed",
+        "fault": "sms",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "waits_as_asked",
+        "fault": "sms",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "nobody_failed",
+        "fault": "email",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "waits_as_asked",
+        "fault": "email",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "error",
+        "kind": "server_error",
+        "channel": "sms",
+        "at": 5,
+        "seconds": 30
+      },
+      {
+        "id": "outage",
+        "kind": "unavailable",
+        "channel": "email",
+        "at": 5,
+        "seconds": 30
+      },
+      {
+        "id": "late_sms",
+        "kind": "webhook_late",
+        "channel": "sms",
+        "at": 0,
+        "seconds": 60
+      },
+      {
+        "id": "late_email",
+        "kind": "webhook_late",
+        "channel": "email",
+        "at": 0,
+        "seconds": 60
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "nobody_failed",
+        "fault": "error",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "resumes",
+        "fault": "error",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 100000,
+        "groups": []
+      },
+      {
+        "promise": "nobody_failed",
+        "fault": "outage",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "resumes",
+        "fault": "outage",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 100000,
+        "groups": []
+      },
+      {
+        "promise": "counted_once",
+        "fault": "late_sms",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "counted_once",
+        "fault": "late_email",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "sms",
+        "kind": "connection_lost",
+        "channel": "sms",
+        "at": 5,
+        "seconds": 30
+      },
+      {
+        "id": "email",
+        "kind": "connection_lost",
+        "channel": "email",
+        "at": 5,
+        "seconds": 30
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "found_by_asking",
+        "fault": "sms",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "found_by_asking",
+        "fault": "email",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "approval",
+        "kind": "approved_again",
+        "at": 10
+      },
+      {
+        "id": "consent_sms",
+        "kind": "consent_closed",
+        "channel": "sms",
+        "at": 5
+      },
+      {
+        "id": "consent_email",
+        "kind": "consent_closed",
+        "channel": "email",
+        "at": 5
+      },
+      {
+        "id": "limit",
+        "kind": "rate_limited",
+        "channel": "sms",
+        "at": 5,
+        "seconds": 30
+      },
+      {
+        "id": "error",
+        "kind": "server_error",
+        "channel": "sms",
+        "at": 35,
+        "seconds": 30
+      },
+      {
+        "id": "late",
+        "kind": "webhook_late",
+        "channel": "sms",
+        "at": 0,
+        "seconds": 60
+      },
+      {
+        "id": "connection",
+        "kind": "connection_lost",
+        "channel": "email",
+        "at": 5,
+        "seconds": 30
+      },
+      {
+        "id": "worker",
+        "kind": "worker_death",
+        "channel": "email",
+        "at": 40,
+        "seconds": 60,
+        "count": 1,
+        "moment": "accepted"
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "launched_once",
+        "fault": "approval",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "closing_stops_message",
+        "fault": "consent_sms",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "closing_stops_message",
+        "fault": "consent_email",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "nobody_failed",
+        "fault": "limit",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "waits_as_asked",
+        "fault": "limit",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "nobody_failed",
+        "fault": "error",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "resumes",
+        "fault": "error",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 100000,
+        "groups": []
+      },
+      {
+        "promise": "counted_once",
+        "fault": "late",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "found_by_asking",
+        "fault": "connection",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "half_batch_settled",
+        "fault": "worker",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
+      },
+      {
+        "promise": "goes_on",
+        "fault": "worker",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 150000,
+        "groups": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
         "id": "ai",
         "kind": "ai_error",
         "at": 0
@@ -15,7 +856,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_needless_paid_call",
@@ -24,7 +865,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "error_shown",
@@ -35,7 +876,7 @@
         "undecided": 0,
         "known": 0,
         "limit_ms": 105000,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "retry_completes",
@@ -45,7 +886,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -65,7 +906,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_needless_paid_call",
@@ -74,7 +915,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "corrected_once",
@@ -84,7 +925,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -104,7 +945,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_needless_paid_call",
@@ -113,7 +954,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "error_shown",
@@ -124,7 +965,7 @@
         "undecided": 0,
         "known": 0,
         "limit_ms": 105000,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "not_repeated_by_itself",
@@ -134,7 +975,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "retry_completes",
@@ -144,7 +985,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -164,7 +1005,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_needless_paid_call",
@@ -173,7 +1014,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "writing_restarts",
@@ -183,7 +1024,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -213,7 +1054,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_second_message",
@@ -222,7 +1063,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "numbers_match",
@@ -231,7 +1072,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_respected",
@@ -240,7 +1081,16 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
       },
       {
         "promise": "completes_itself",
@@ -249,7 +1099,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "half_batch_settled",
@@ -259,7 +1109,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "goes_on",
@@ -270,7 +1120,7 @@
         "undecided": 0,
         "known": 0,
         "limit_ms": 150000,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -301,7 +1151,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_second_message",
@@ -310,7 +1160,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "numbers_match",
@@ -319,7 +1169,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_respected",
@@ -328,7 +1178,16 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
       },
       {
         "promise": "completes_itself",
@@ -337,7 +1196,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "nobody_failed",
@@ -347,7 +1206,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "resumes",
@@ -358,7 +1217,7 @@
         "undecided": 0,
         "known": 0,
         "limit_ms": 100000,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "half_batch_settled",
@@ -368,7 +1227,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "goes_on",
@@ -379,7 +1238,7 @@
         "undecided": 0,
         "known": 0,
         "limit_ms": 150000,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -400,7 +1259,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_second_message",
@@ -409,7 +1268,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "numbers_match",
@@ -418,7 +1277,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_respected",
@@ -427,7 +1286,16 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
       },
       {
         "promise": "completes_itself",
@@ -436,7 +1304,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "missed_results_found",
@@ -446,7 +1314,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "never_stops",
@@ -456,7 +1324,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -484,7 +1352,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_second_message",
@@ -493,7 +1361,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "numbers_match",
@@ -502,7 +1370,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_respected",
@@ -511,7 +1379,16 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
       },
       {
         "promise": "completes_itself",
@@ -520,7 +1397,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "goes_on",
@@ -531,7 +1408,7 @@
         "undecided": 0,
         "known": 0,
         "limit_ms": 150000,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "goes_on",
@@ -542,7 +1419,7 @@
         "undecided": 0,
         "known": 0,
         "limit_ms": 150000,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -566,7 +1443,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_second_message",
@@ -575,7 +1452,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "numbers_match",
@@ -584,7 +1461,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_respected",
@@ -593,7 +1470,16 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
       },
       {
         "promise": "completes_itself",
@@ -602,7 +1488,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "cancel_stops_rest",
@@ -612,7 +1498,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "goes_on",
@@ -623,7 +1509,7 @@
         "undecided": 0,
         "known": 0,
         "limit_ms": 150000,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -659,7 +1545,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_second_message",
@@ -668,7 +1554,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "numbers_match",
@@ -677,7 +1563,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_respected",
@@ -686,7 +1572,16 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
       },
       {
         "promise": "completes_itself",
@@ -695,7 +1590,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "nobody_failed",
@@ -705,7 +1600,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "waits_as_asked",
@@ -715,7 +1610,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "nobody_failed",
@@ -725,7 +1620,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "resumes",
@@ -736,7 +1631,7 @@
         "undecided": 0,
         "known": 0,
         "limit_ms": 100000,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "nobody_failed",
@@ -746,7 +1641,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "resumes",
@@ -757,7 +1652,7 @@
         "undecided": 0,
         "known": 0,
         "limit_ms": 100000,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -808,7 +1703,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_second_message",
@@ -817,7 +1712,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "numbers_match",
@@ -826,7 +1721,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_respected",
@@ -835,7 +1730,16 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
       },
       {
         "promise": "completes_itself",
@@ -844,7 +1748,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "nobody_failed",
@@ -854,7 +1758,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "waits_as_asked",
@@ -864,7 +1768,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "counted_once",
@@ -874,7 +1778,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "counted_once",
@@ -884,7 +1788,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "half_batch_settled",
@@ -894,7 +1798,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "goes_on",
@@ -905,7 +1809,7 @@
         "undecided": 0,
         "known": 0,
         "limit_ms": 150000,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -962,7 +1866,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_second_message",
@@ -971,7 +1875,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "numbers_match",
@@ -980,7 +1884,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_respected",
@@ -989,7 +1893,16 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
       },
       {
         "promise": "completes_itself",
@@ -998,7 +1911,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "spaced_retries",
@@ -1008,7 +1921,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "not_repeated",
@@ -1018,7 +1931,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_closes",
@@ -1028,7 +1941,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "only_they_fail",
@@ -1038,7 +1951,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "waits_a_minute",
@@ -1048,7 +1961,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_closes",
@@ -1058,7 +1971,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "closing_stops_message",
@@ -1068,7 +1981,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -1103,7 +2016,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_second_message",
@@ -1112,7 +2025,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "numbers_match",
@@ -1121,7 +2034,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_respected",
@@ -1130,7 +2043,16 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
       },
       {
         "promise": "completes_itself",
@@ -1139,7 +2061,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "nobody_failed",
@@ -1149,7 +2071,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "resumes",
@@ -1160,7 +2082,7 @@
         "undecided": 0,
         "known": 0,
         "limit_ms": 100000,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "nobody_failed",
@@ -1170,7 +2092,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "waits_openly",
@@ -1180,7 +2102,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "resumes",
@@ -1191,7 +2113,7 @@
         "undecided": 0,
         "known": 0,
         "limit_ms": 100000,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "nobody_failed",
@@ -1201,7 +2123,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "waits_openly",
@@ -1211,7 +2133,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "resumes",
@@ -1222,7 +2144,7 @@
         "undecided": 0,
         "known": 0,
         "limit_ms": 100000,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -1258,7 +2180,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_second_message",
@@ -1267,7 +2189,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "numbers_match",
@@ -1276,7 +2198,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_respected",
@@ -1285,7 +2207,16 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
       },
       {
         "promise": "completes_itself",
@@ -1294,7 +2225,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "found_by_asking",
@@ -1304,7 +2235,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "results_found",
@@ -1314,7 +2245,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "counted_once",
@@ -1324,7 +2255,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -1345,7 +2276,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_second_message",
@@ -1354,7 +2285,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "numbers_match",
@@ -1363,7 +2294,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_respected",
@@ -1372,7 +2303,16 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
       },
       {
         "promise": "completes_itself",
@@ -1381,7 +2321,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "only_this_channel_stops",
@@ -1391,7 +2331,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -1412,7 +2352,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_second_message",
@@ -1421,7 +2361,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "numbers_match",
@@ -1430,7 +2370,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_respected",
@@ -1439,7 +2379,16 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
       },
       {
         "promise": "completes_itself",
@@ -1448,7 +2397,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "only_this_channel_stops",
@@ -1458,7 +2407,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -1479,7 +2428,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_second_message",
@@ -1488,7 +2437,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "numbers_match",
@@ -1497,7 +2446,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_respected",
@@ -1506,7 +2455,16 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
       },
       {
         "promise": "completes_itself",
@@ -1515,7 +2473,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "never_stops",
@@ -1525,7 +2483,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -1547,7 +2505,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_second_message",
@@ -1556,7 +2514,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "numbers_match",
@@ -1565,7 +2523,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_respected",
@@ -1574,7 +2532,16 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
       },
       {
         "promise": "completes_itself",
@@ -1583,7 +2550,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "at_most_three",
@@ -1593,7 +2560,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -1607,7 +2574,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_second_message",
@@ -1616,7 +2583,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "numbers_match",
@@ -1625,7 +2592,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_respected",
@@ -1634,7 +2601,16 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
       },
       {
         "promise": "completes_itself",
@@ -1643,7 +2619,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -1665,7 +2641,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_second_message",
@@ -1674,7 +2650,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "numbers_match",
@@ -1683,7 +2659,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_respected",
@@ -1692,7 +2668,16 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
       },
       {
         "promise": "completes_itself",
@@ -1701,7 +2686,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "goes_on",
@@ -1712,7 +2697,7 @@
         "undecided": 0,
         "known": 0,
         "limit_ms": 150000,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -1740,7 +2725,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_second_message",
@@ -1749,7 +2734,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "numbers_match",
@@ -1758,7 +2743,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_respected",
@@ -1767,7 +2752,16 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
       },
       {
         "promise": "completes_itself",
@@ -1776,7 +2770,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "nobody_failed",
@@ -1786,7 +2780,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "only_this_channel_stops",
@@ -1796,7 +2790,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -1824,7 +2818,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_second_message",
@@ -1833,7 +2827,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "numbers_match",
@@ -1842,7 +2836,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_respected",
@@ -1851,7 +2845,16 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
       },
       {
         "promise": "completes_itself",
@@ -1860,7 +2863,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "nobody_failed",
@@ -1870,7 +2873,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "resumes",
@@ -1881,7 +2884,7 @@
         "undecided": 0,
         "known": 0,
         "limit_ms": 100000,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "only_this_channel_stops",
@@ -1891,7 +2894,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -1919,7 +2922,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_second_message",
@@ -1928,7 +2931,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "numbers_match",
@@ -1937,7 +2940,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_respected",
@@ -1946,7 +2949,16 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
       },
       {
         "promise": "completes_itself",
@@ -1955,7 +2967,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "goes_on",
@@ -1966,7 +2978,7 @@
         "undecided": 0,
         "known": 0,
         "limit_ms": 150000,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "only_this_channel_stops",
@@ -1976,7 +2988,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -2010,7 +3022,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_second_message",
@@ -2019,7 +3031,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "numbers_match",
@@ -2028,7 +3040,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_respected",
@@ -2037,7 +3049,16 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
       },
       {
         "promise": "completes_itself",
@@ -2046,7 +3067,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "only_this_channel_stops",
@@ -2056,7 +3077,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "only_this_channel_stops",
@@ -2066,7 +3087,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       }
     ]
   },
@@ -2092,7 +3113,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_needless_paid_call",
@@ -2101,7 +3122,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "error_shown",
@@ -2112,7 +3133,7 @@
         "undecided": 0,
         "known": 0,
         "limit_ms": 105000,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "retry_completes",
@@ -2122,7 +3143,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       }
     ]
   }

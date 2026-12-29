@@ -61,6 +61,13 @@
       "seconds": 60,
       "count": 2,
       "moment": "accepted"
+    },
+    {
+      "id": "late",
+      "kind": "too_late",
+      "channel": "sms",
+      "at": 5,
+      "seconds": 30
     }
   ],
   "services": [
@@ -249,18 +256,79 @@
       "broken": 1,
       "undecided": 0,
       "known": 0,
-      "samples": [
-        "01990000-0000-7000-8000-0000000000c9"
+      "groups": [
+        {
+          "name": "lost",
+          "result": "broken",
+          "count": 1,
+          "items": [
+            {
+              "delivery": "01990000-0000-7000-8000-0000000000c9",
+              "channel": "email",
+              "status": "failed",
+              "steps": [
+                {
+                  "at": "2026-03-04T09:30:04Z",
+                  "kind": "accepted",
+                  "detail": "delivered"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "stranger",
+          "result": "broken",
+          "count": 0,
+          "items": []
+        },
+        {
+          "name": "target_differs",
+          "result": "broken",
+          "count": 0,
+          "items": []
+        },
+        {
+          "name": "delivered",
+          "result": "kept",
+          "count": 7908,
+          "items": []
+        },
+        {
+          "name": "skipped",
+          "result": "kept",
+          "count": 90,
+          "items": []
+        }
       ]
     },
     {
       "promise": "no_second_message",
-      "result": "known_limit",
+      "result": "kept",
       "checked": 7910,
       "broken": 0,
       "undecided": 0,
-      "known": 12,
-      "samples": []
+      "known": 0,
+      "groups": [
+        {
+          "name": "needless_second",
+          "result": "broken",
+          "count": 0,
+          "items": []
+        },
+        {
+          "name": "one_message",
+          "result": "kept",
+          "count": 7898,
+          "items": []
+        },
+        {
+          "name": "allowed_repeat",
+          "result": "kept",
+          "count": 12,
+          "items": []
+        }
+      ]
     },
     {
       "promise": "numbers_match",
@@ -269,7 +337,35 @@
       "broken": 0,
       "undecided": 0,
       "known": 0,
-      "samples": []
+      "groups": [
+        {
+          "name": "rows_differ",
+          "result": "broken",
+          "count": 0,
+          "items": []
+        },
+        {
+          "name": "screen_differs",
+          "result": "broken",
+          "count": 0,
+          "items": []
+        },
+        {
+          "name": "screen_matches",
+          "result": "kept",
+          "count": 6,
+          "items": [
+            {
+              "channel": "sms",
+              "name": "delivered",
+              "values": [
+                2960,
+                2960
+              ]
+            }
+          ]
+        }
+      ]
     },
     {
       "promise": "consent_respected",
@@ -279,7 +375,60 @@
       "broken": 0,
       "undecided": 0,
       "known": 0,
-      "samples": []
+      "groups": []
+    },
+    {
+      "promise": "within_speed",
+      "result": "kept",
+      "checked": 2,
+      "broken": 0,
+      "undecided": 0,
+      "known": 0,
+      "groups": [
+        {
+          "name": "over_limit",
+          "result": "broken",
+          "count": 0,
+          "items": []
+        },
+        {
+          "name": "within_limit",
+          "result": "kept",
+          "count": 2,
+          "items": [
+            {
+              "channel": "sms",
+              "values": [
+                100
+              ]
+            },
+            {
+              "channel": "email",
+              "values": [
+                100
+              ]
+            }
+          ]
+        },
+        {
+          "name": "refused_for_speed",
+          "result": "",
+          "count": 1,
+          "items": [
+            {
+              "batch": "01990000-0000-7000-8000-0000000000d3",
+              "channel": "email",
+              "steps": [
+                {
+                  "at": "2026-03-04T09:30:19Z",
+                  "kind": "requested",
+                  "detail": "rate_limited"
+                }
+              ]
+            }
+          ]
+        }
+      ]
     },
     {
       "promise": "completes_itself",
@@ -289,7 +438,7 @@
       "broken": 0,
       "undecided": 0,
       "known": 0,
-      "samples": []
+      "groups": []
     },
     {
       "promise": "nobody_failed",
@@ -299,7 +448,26 @@
       "broken": 0,
       "undecided": 0,
       "known": 0,
-      "samples": []
+      "groups": [
+        {
+          "name": "gave_up",
+          "result": "broken",
+          "count": 0,
+          "items": []
+        },
+        {
+          "name": "delivered",
+          "result": "kept",
+          "count": 2960,
+          "items": []
+        },
+        {
+          "name": "skipped",
+          "result": "kept",
+          "count": 40,
+          "items": []
+        }
+      ]
     },
     {
       "promise": "resumes",
@@ -311,7 +479,41 @@
       "known": 0,
       "took_ms": 36000,
       "limit_ms": 100000,
-      "samples": []
+      "groups": [
+        {
+          "name": "too_late",
+          "result": "broken",
+          "count": 0,
+          "items": []
+        },
+        {
+          "name": "never_again",
+          "result": "broken",
+          "count": 0,
+          "items": []
+        },
+        {
+          "name": "in_time",
+          "result": "kept",
+          "count": 1,
+          "items": [
+            {
+              "channel": "sms",
+              "took_ms": 36000,
+              "steps": [
+                {
+                  "at": "2026-03-04T09:31:05Z",
+                  "kind": "obstacle_over"
+                },
+                {
+                  "at": "2026-03-04T09:31:41Z",
+                  "kind": "sent_again"
+                }
+              ]
+            }
+          ]
+        }
+      ]
     },
     {
       "promise": "half_batch_settled",
@@ -321,7 +523,55 @@
       "broken": 0,
       "undecided": 0,
       "known": 0,
-      "samples": []
+      "groups": [
+        {
+          "name": "batch_unsettled",
+          "result": "broken",
+          "count": 0,
+          "items": []
+        },
+        {
+          "name": "person_unsettled",
+          "result": "broken",
+          "count": 0,
+          "items": []
+        },
+        {
+          "name": "asked_for_nothing",
+          "result": "broken",
+          "count": 0,
+          "items": []
+        },
+        {
+          "name": "person_settled",
+          "result": "kept",
+          "count": 100,
+          "items": []
+        },
+        {
+          "name": "batch_settled",
+          "result": "",
+          "count": 1,
+          "items": [
+            {
+              "batch": "01990000-0000-7000-8000-0000000000d2",
+              "channel": "email",
+              "steps": [
+                {
+                  "at": "2026-03-04T09:30:13Z",
+                  "kind": "requested",
+                  "detail": "held"
+                },
+                {
+                  "at": "2026-03-04T09:31:38Z",
+                  "kind": "asked",
+                  "detail": "found"
+                }
+              ]
+            }
+          ]
+        }
+      ]
     },
     {
       "promise": "goes_on",
@@ -334,7 +584,158 @@
       "took_ms": 32000,
       "limit_ms": 150000,
       "is_leader_dead": true,
-      "samples": []
+      "groups": [
+        {
+          "name": "too_late",
+          "result": "broken",
+          "count": 0,
+          "items": []
+        },
+        {
+          "name": "never_again",
+          "result": "broken",
+          "count": 0,
+          "items": []
+        },
+        {
+          "name": "in_time",
+          "result": "kept",
+          "count": 2,
+          "items": [
+            {
+              "channel": "sms",
+              "took_ms": 27000,
+              "steps": [
+                {
+                  "at": "2026-03-04T09:31:14Z",
+                  "kind": "obstacle_over"
+                },
+                {
+                  "at": "2026-03-04T09:31:41Z",
+                  "kind": "sent_again"
+                }
+              ]
+            },
+            {
+              "channel": "email",
+              "took_ms": 32000,
+              "steps": [
+                {
+                  "at": "2026-03-04T09:31:05Z",
+                  "kind": "obstacle_over"
+                },
+                {
+                  "at": "2026-03-04T09:31:37Z",
+                  "kind": "sent_again"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "promise": "at_most_three",
+      "fault": "late",
+      "result": "known_limit",
+      "checked": 300,
+      "broken": 0,
+      "undecided": 0,
+      "known": 12,
+      "groups": [
+        {
+          "name": "one_message",
+          "result": "kept",
+          "count": 288,
+          "items": []
+        },
+        {
+          "name": "two_messages",
+          "result": "known_limit",
+          "count": 12,
+          "items": [
+            {
+              "delivery": "01990000-0000-7000-8000-0000000000cd",
+              "channel": "sms",
+              "status": "delivered",
+              "steps": [
+                {
+                  "at": "2026-03-04T09:30:06Z",
+                  "kind": "requested",
+                  "detail": "too_late"
+                },
+                {
+                  "at": "2026-03-04T09:30:26Z",
+                  "kind": "asked",
+                  "detail": "unknown"
+                },
+                {
+                  "at": "2026-03-04T09:30:27Z",
+                  "kind": "accepted",
+                  "detail": "delivered"
+                },
+                {
+                  "at": "2026-03-04T09:30:27.1Z",
+                  "kind": "accepted",
+                  "detail": "delivered"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "three_messages",
+          "result": "known_limit",
+          "count": 0,
+          "items": []
+        },
+        {
+          "name": "more_messages",
+          "result": "broken",
+          "count": 0,
+          "items": []
+        },
+        {
+          "name": "no_result",
+          "result": "broken",
+          "count": 0,
+          "items": []
+        },
+        {
+          "name": "wrong_result",
+          "result": "known_limit",
+          "count": 0,
+          "items": []
+        },
+        {
+          "name": "not_hit",
+          "result": "",
+          "count": 2660,
+          "items": []
+        }
+      ]
+    }
+  ],
+  "received": [
+    {
+      "channel": "sms",
+      "people": [
+        40,
+        2948,
+        12,
+        0,
+        0
+      ]
+    },
+    {
+      "channel": "email",
+      "people": [
+        50,
+        4950,
+        0,
+        0,
+        0
+      ]
     }
   ]
 }

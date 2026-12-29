@@ -6,7 +6,7 @@
   "started_at": "2026-03-04T09:29:00Z",
   "ended_at": null,
   "server_time": "2026-03-04T09:30:40Z",
-  "total": 18,
+  "total": 25,
   "runs": [
     {
       "id": "01990000-0000-7000-8000-00000000000a",
@@ -221,7 +221,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "no_second_message",
@@ -230,7 +230,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "numbers_match",
@@ -239,7 +239,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "consent_respected",
@@ -248,7 +248,16 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
+      },
+      {
+        "promise": "within_speed",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "groups": []
       },
       {
         "promise": "completes_itself",
@@ -257,7 +266,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "nobody_failed",
@@ -267,7 +276,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "resumes",
@@ -278,7 +287,7 @@
         "undecided": 0,
         "known": 0,
         "limit_ms": 100000,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "half_batch_settled",
@@ -288,7 +297,7 @@
         "broken": 0,
         "undecided": 0,
         "known": 0,
-        "samples": []
+        "groups": []
       },
       {
         "promise": "goes_on",
@@ -299,8 +308,9 @@
         "undecided": 0,
         "known": 0,
         "limit_ms": 150000,
-        "samples": []
+        "groups": []
       }
-    ]
+    ],
+    "received": []
   }
 }

@@ -87,7 +87,7 @@
       "broken": 0,
       "undecided": 0,
       "known": 0,
-      "samples": []
+      "groups": []
     },
     {
       "promise": "no_needless_paid_call",
@@ -96,7 +96,7 @@
       "broken": 0,
       "undecided": 0,
       "known": 0,
-      "samples": []
+      "groups": []
     },
     {
       "promise": "error_shown",
@@ -107,7 +107,7 @@
       "undecided": 0,
       "known": 0,
       "limit_ms": 105000,
-      "samples": []
+      "groups": []
     },
     {
       "promise": "not_repeated_by_itself",
@@ -117,7 +117,7 @@
       "broken": 0,
       "undecided": 0,
       "known": 0,
-      "samples": []
+      "groups": []
     },
     {
       "promise": "retry_completes",
@@ -127,7 +127,8 @@
       "broken": 0,
       "undecided": 0,
       "known": 0,
-      "samples": []
+      "groups": []
     }
-  ]
+  ],
+  "received": []
 }

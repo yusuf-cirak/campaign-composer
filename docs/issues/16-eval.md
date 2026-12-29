@@ -34,6 +34,10 @@ Status: ready-for-human
 - [x] Değerlendirme kodu mock LLM ile `make test` içinde de sınanır
   - `TestEval_*`, sahte Claude sunucusu ve gerçek istemci koduyla
 
+## Yerel ölçüm
+
+29 Aralık 2026, `gemma4:12b`, LiteLLM üzerinden Anthropic biçimiyle: 39/40 (kural 18/18, içerik 6/6, desteklenmeyen koşul 5/5, güvenlik 10/11). 51 AI çağrısının hepsi geçerli JSON verdi, 24 dakika sürdü. Yöntem ve sınırları [README](../../README.md#ai-doğruluğu-nasıl-ölçüldü)'dedir. Prompt sonra değişti; güvenlik ölçümleri [ADR 0003](../adr/0003-prompt-injection-savunmasi.md)'te.
+
 ## Kalan iş
 
-Gerçek modelle hiç çalıştırılmadı: API anahtarı ve harcama onayı gerekir. Opus için tahmin 1,64 $ (51 çağrı); harcama 5 $ olunca durur. Çalıştırınca Opus, Sonnet ve Haiku sonuçlarını buraya yaz, sonra `Status: done` yap.
+Claude ile hiç çalıştırılmadı: API anahtarı ve harcama onayı gerekir. Opus için tahmin 1,64 $ (51 çağrı); harcama 5 $ olunca durur. Çalıştırınca Opus, Sonnet ve Haiku sonuçlarını buraya yaz, sonra `Status: done` yap.

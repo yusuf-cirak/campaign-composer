@@ -147,11 +147,12 @@ func (s *Server) sendPlanned(w http.ResponseWriter, r *http.Request, c *channel,
 		s.accept(c, old)
 	}
 	now := time.Now()
-	came := arrival{Channel: c.name, BatchID: request.To[0].Tags["batch_id"], At: now}
+	came := arrival{Channel: c.name, BatchID: request.To[0].Tags["batch_id"], At: now, Count: len(request.To)}
 	kind, refused := p.nextAnswer(c.name, request.To, now)
-	if kind == rateLimited || (kind == "" || kind == noReply || kind == tooLate) && !c.allow(len(request.To), now) {
+	if kind == rateLimited || (kind == "" || kind == noReply || kind == connectionLost || kind == tooLate) && !c.allow(len(request.To), now) {
 		wait := c.retryAfter(now)
-		came.Answer, came.RetryAt = rateLimited, new(retryTime(wait, now))
+		came.Answer, came.RetryAt, came.IsTooFast = rateLimited, new(retryTime(wait, now)), kind != rateLimited
+		came.RetryAfter = wait
 		p.arrived(came)
 		respond(w, scenarioResponse{Status: http.StatusTooManyRequests, RetryAfter: wait})
 		return
@@ -194,6 +195,9 @@ func (s *Server) sendPlanned(w http.ResponseWriter, r *http.Request, c *channel,
 	case noReply:
 		s.acceptSilently(c, request)
 		s.leaveWaiting(r.Context())
+	case connectionLost:
+		s.acceptSilently(c, request)
+		panic(http.ErrAbortHandler)
 	case tooLate:
 		s.acceptLate(c, request, p, now)
 		s.leaveWaiting(r.Context())

@@ -7,6 +7,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -111,19 +112,62 @@ func withEveryResult(r *run) {
 	r.numbers = exampleNumbers(141,
 		channelNumbers{Status: domain.ChannelCompleted, Counts: counts{Delivered: 2960, Skipped: 40}},
 		channelNumbers{Status: domain.ChannelCompleted, Counts: counts{Delivered: 4950, Skipped: 50}})
+	r.start.Faults = append(slices.Clone(r.start.Faults), Fault{ID: "late", Kind: tooLate, Channel: domain.SMS, At: 5, Seconds: halfMinute})
 	list := promised(r.start.Faults)
-	person := domain.DeliveryID(testRunID(201))
+	person := func(n byte, channel domain.Channel, status domain.DeliveryStatus, steps ...step) item {
+		return item{Delivery: domain.DeliveryID(testRunID(200 + n)), Channel: channel, Status: string(status), Steps: steps}
+	}
+	accepted := func(at float64, status domain.ResultStatus, code string) step {
+		return step{At: second(at), Kind: stepAccepted, Detail: string(status), Code: code}
+	}
+	wentOn := func(channel domain.Channel, over, at float64) item {
+		return item{Channel: channel, TookMS: int64((at - over) * 1000), Steps: []step{{At: second(over), Kind: stepOver}, {At: second(at), Kind: stepSentAgain}}}
+	}
+	fine := person(2, domain.SMS, domain.Delivered, accepted(3, domain.ResultDelivered, ""))
+	twice := person(3, domain.SMS, domain.Delivered,
+		accepted(2, domain.ResultUndelivered, codeUnreachable), accepted(8, domain.ResultDelivered, ""))
 	proofs := map[string]proof{
-		promiseNobodyLost: {Checked: 7999, Broken: 1, Samples: []domain.DeliveryID{person}},
-		promiseNoSecond:   {Checked: 7910, Known: 12}, promiseNumbers: {Checked: 6},
-		promiseNobodyFailed: {Checked: 3000}, promiseResumes: {Checked: 1, TookMS: 36000, LimitMS: 100000},
-		promiseHalfBatch: {Checked: 100}, promiseGoesOn: {Checked: 2, TookMS: 32000, LimitMS: 150000, IsLeaderDead: true},
+		promiseNobodyLost: {Groups: []group{
+			{Name: "lost", Count: 1, Items: []item{person(1, domain.Email, domain.Failed, accepted(4, domain.ResultDelivered, ""))}},
+			{Name: "delivered", Count: 7908, Items: []item{fine, twice}}, {Name: "skipped", Count: 90, Items: []item{}},
+		}},
+		promiseNoSecond: {Groups: []group{
+			{Name: "one_message", Count: 7898, Items: []item{fine}}, {Name: "allowed_repeat", Count: 12, Items: []item{twice}},
+		}},
+		promiseNumbers: {Groups: []group{{Name: "screen_matches", Count: 6, Items: []item{
+			{Channel: domain.SMS, Name: "delivered", Values: []int64{2960, 2960}},
+		}}}},
+		promiseSpeed: {Groups: []group{
+			{Name: "within_limit", Count: 2, Items: []item{{Channel: domain.SMS, Values: []int64{100}}, {Channel: domain.Email, Values: []int64{100}}}},
+			{Name: "refused_for_speed", Count: 1, Items: []item{{Batch: domain.BatchID(testRunID(211)), Channel: domain.Email,
+				Steps: []step{{At: second(19), Kind: stepRequested, Detail: rateLimited}}}}},
+		}},
+		promiseNobodyFailed: {Groups: []group{{Name: "delivered", Count: 2960, Items: []item{fine}}, {Name: "skipped", Count: 40, Items: []item{}}}},
+		promiseResumes:      {TookMS: 36000, LimitMS: 100000, Groups: []group{{Name: "in_time", Count: 1, Items: []item{wentOn(domain.SMS, 65, 101)}}}},
+		promiseHalfBatch: {Groups: []group{
+			{Name: "batch_settled", Count: 1, Items: []item{{Batch: domain.BatchID(testRunID(210)), Channel: domain.Email, Steps: []step{
+				{At: second(13), Kind: stepRequested, Detail: answerHeld}, {At: second(98), Kind: stepAsked, Detail: "found"},
+			}}}},
+			{Name: "person_settled", Count: 100, Items: []item{person(4, domain.Email, domain.Delivered, accepted(13, domain.ResultDelivered, ""))}},
+		}},
+		promiseAtMostThree: {Groups: []group{
+			{Name: "one_message", Count: 288, Items: []item{fine}},
+			{Name: "two_messages", Count: 12, Items: []item{person(5, domain.SMS, domain.Delivered,
+				step{At: second(6), Kind: stepRequested, Detail: tooLate}, step{At: second(26), Kind: stepAsked, Detail: "unknown"},
+				accepted(27, domain.ResultDelivered, ""), accepted(27.1, domain.ResultDelivered, ""))}},
+			{Name: "not_hit", Count: 2660, Items: []item{}},
+		}},
+		promiseGoesOn: {TookMS: 32000, LimitMS: 150000, IsLeaderDead: true, Groups: []group{
+			{Name: "in_time", Count: 2, Items: []item{wentOn(domain.SMS, 74, 101), wentOn(domain.Email, 65, 97)}},
+		}},
 	}
 	reasons := map[string]string{promiseConsent: untestedConsentGap, promiseCompletes: untestedNoEvidence}
 	for i := range list {
 		list[i].conclude(proofs[list[i].Promise], reasons[list[i].Promise])
 	}
-	r.audit = &audit{Verdicts: list}
+	r.audit = &audit{Verdicts: list, Received: []received{
+		{Channel: domain.SMS, People: [5]int{40, 2948, 12}}, {Channel: domain.Email, People: [5]int{50, 4950}},
+	}}
 	r.end, r.endedAt = &ending{Status: finished}, second(142.5)
 }
 
@@ -170,6 +214,7 @@ func TestContract_ResponseExamples(t *testing.T) {
 		"series-playing": playing, "series-waiting": waiting, "series-ended": over,
 		"runs":      []listed{{summary: broken.summary}, {summary: over.summary, Total: over.Total, Runs: over.Runs}},
 		"conflicts": conflictTable(), "promised": promisedExamples(),
+		"outcomes": outcomeNames(),
 	}
 	for name, example := range examplesByName {
 		compare(t, filepath.Join(examples, "responses", name+".json"), example)
@@ -182,7 +227,7 @@ func TestContract_ResponseExamples(t *testing.T) {
 
 func compare(t *testing.T, file string, example any) {
 	t.Helper()
-	raw, err := json.Marshal(example, jsontext.Multiline(true), jsontext.WithIndent("  "))
+	raw, err := json.Marshal(example, json.Deterministic(true), jsontext.Multiline(true), jsontext.WithIndent("  "))
 	if table, isTable := example.(conflictExamples); isTable {
 		raw, err = json.Marshal(table, json.Deterministic(true)) // too long for a line per number
 	}
@@ -250,6 +295,17 @@ func conflictTable() conflictExamples {
 		}
 	}
 	return table
+}
+
+// outcomeNames are the groups that the screen needs a text for.
+func outcomeNames() map[string][]string {
+	names := map[string][]string{}
+	for promise, list := range outcomes {
+		for _, o := range list {
+			names[promise] = append(names[promise], o.name)
+		}
+	}
+	return names
 }
 
 type promisedExample struct {

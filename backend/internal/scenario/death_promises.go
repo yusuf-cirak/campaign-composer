@@ -1,6 +1,7 @@
 package scenario
 
 import (
+	"cmp"
 	"slices"
 	"time"
 
@@ -74,23 +75,14 @@ func goesOn(e *evidence, f Fault) (p proof, reason string) {
 		at, isAccepted := acceptedAfter(e.requests, c.Channel, over)
 		switch {
 		case isAccepted:
-			took := at.Sub(e.lastObstacle(over, at))
-			p.Checked++
-			p.TookMS = max(p.TookMS, took.Milliseconds())
-			if took > goOnLimit {
-				p.Broken++
-			}
+			p.wentOn(c.Channel, e.lastObstacle(over, at), at, goOnLimit)
 		case c.Counts.Pending+c.Counts.Retry > 0:
-			p.Checked++
-			p.Broken++
+			p.found("never_again", item{Channel: c.Channel, Steps: []step{{At: over, Kind: stepOver}}})
 		default:
-			reason = untestedNobodyLeft
+			p.found("nobody_left", item{Channel: c.Channel})
 		}
 	}
-	if p.Checked > 0 {
-		reason = ""
-	}
-	return p, reason
+	return p, p.nobodyLeft()
 }
 
 // lastObstacle is the latest end of a fault between two moments.
@@ -121,22 +113,27 @@ func neverStops(e *evidence, f Fault) (p proof, reason string) {
 		return p, e.noDeath(f)
 	}
 	p.LimitMS = longest.Milliseconds()
-	last := map[domain.Channel]time.Time{}
+	last := map[domain.Channel]arrival{}
+	var pauses []item
 	for _, r := range e.requests {
 		before, isKnown := last[r.Channel]
-		last[r.Channel] = r.At
+		last[r.Channel] = r
 		if !isKnown || !r.At.After(dead[0].At) {
 			continue
 		}
-		gap := r.At.Sub(before)
-		p.Checked++
-		p.TookMS = max(p.TookMS, gap.Milliseconds())
-		if gap > longest {
-			p.Broken++
-		}
+		pauses = append(pauses, item{Channel: r.Channel, TookMS: r.At.Sub(before.At).Milliseconds(), Steps: []step{before.step(), r.step()}})
 	}
-	if p.Checked == 0 {
+	if len(pauses) == 0 {
 		return p, untestedNobodyLeft
+	}
+	slices.SortStableFunc(pauses, func(a, b item) int { return cmp.Compare(b.TookMS, a.TookMS) })
+	p.TookMS = pauses[0].TookMS
+	for _, i := range pauses { // the longest ones are listed
+		name := "short_pause"
+		if i.TookMS > p.LimitMS {
+			name = "long_pause"
+		}
+		p.found(name, i)
 	}
 	return p, ""
 }
@@ -154,12 +151,9 @@ func missedFound(e *evidence, f Fault) (p proof, reason string) {
 		if !isMissed {
 			continue
 		}
-		p.Checked++
-		if !e.isFound(r.Batch) {
-			p.Broken++
-		}
+		p.askedAbout(e, r)
 	}
-	if p.Checked == 0 {
+	if len(p.Groups) == 0 {
 		return p, untestedNoEffect
 	}
 	return p, ""
@@ -187,12 +181,14 @@ func halfBatch(e *evidence, f Fault) (p proof, reason string) {
 	}
 	if f.Moment == momentChosen {
 		// Nothing was written and nothing left, so there is nothing to ask about.
-		p.Checked = 1
 		for _, q := range e.questions {
 			isSent := slices.ContainsFunc(e.requests, func(r arrival) bool { return r.Batch == q.Batch })
 			if q.Channel == f.Channel && !isSent {
-				p.Broken++
+				p.found("asked_for_nothing", e.batch(q.Batch, q.Channel))
 			}
+		}
+		if len(p.Groups) == 0 {
+			p.found("nothing_to_ask", item{Channel: f.Channel})
 		}
 		return p, ""
 	}
@@ -208,16 +204,17 @@ func halfBatch(e *evidence, f Fault) (p proof, reason string) {
 	case momentAnswered:
 		isRight = hasNotes && !slices.Contains(e.unclear, *c.Batch) || !hasNotes && e.isFound(*c.Batch)
 	}
+	name := "batch_settled"
 	if !isRight {
-		p.Broken++
+		name = "batch_unsettled"
 	}
+	p.found(name, e.batch(*c.Batch, f.Channel))
 	records := e.recordsOf(f.Channel)
 	status := map[domain.DeliveryID]domain.DeliveryStatus{}
 	for _, d := range e.people {
 		status[d.ID] = d.Status
 	}
 	for _, id := range c.People {
-		p.Checked++
 		inBatch, others := 0, 0
 		for _, r := range records[id] {
 			if r.Batch == *c.Batch {
@@ -230,9 +227,11 @@ func halfBatch(e *evidence, f Fault) (p proof, reason string) {
 		if f.Moment == momentRequested {
 			isSettled = inBatch == 0 && (others > 0 || status[id] == domain.Skipped)
 		}
+		name := "person_settled"
 		if !isSettled {
-			p.against(id)
+			name = "person_unsettled"
 		}
+		p.found(name, item{Delivery: id})
 	}
 	return p, ""
 }
@@ -246,23 +245,32 @@ func cancelStops(e *evidence, f Fault) (p proof, reason string) {
 	const onItsWay = time.Second // a request that left just before
 	for _, r := range e.requests {
 		if r.Channel == f.Channel && r.At.After(e.cancelledAt.Add(onItsWay)) {
-			p.Broken++
+			p.found("sent_after_cancel", e.batch(r.Batch, r.Channel))
 		}
 	}
 	for _, c := range e.stats {
-		if c.Channel == f.Channel && (c.Status != domain.ChannelCancelled || c.CancelReason == nil || *c.CancelReason != domain.CancelledByUser) {
-			p.Broken++
+		if c.Channel != f.Channel {
+			continue
 		}
+		name := "cancelled_right"
+		if c.Status != domain.ChannelCancelled || c.CancelReason == nil || *c.CancelReason != domain.CancelledByUser {
+			name = "cancelled_wrong"
+		}
+		p.found(name, item{Channel: c.Channel, Status: string(c.Status)})
 	}
 	records := e.recordsOf(f.Channel)
 	for _, d := range e.people {
-		if d.Channel != f.Channel || len(records[d.ID]) > 0 {
+		if d.Channel != f.Channel {
 			continue
 		}
-		p.Checked++
-		if d.Status != domain.Skipped {
-			p.against(d.ID)
+		name := "still_waits"
+		switch {
+		case len(records[d.ID]) > 0:
+			name = "sent_before"
+		case d.Status == domain.Skipped:
+			name = "skipped"
 		}
+		p.found(name, d.item())
 	}
 	return p, ""
 }

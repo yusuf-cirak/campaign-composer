@@ -67,7 +67,7 @@ var faultCases = map[string]faultCase{
 	}},
 	promiseWaitsAsAsked: {hit(Fault{Kind: rateLimited, Channel: sms, Seconds: 30}, func(e *evidence, _ Fault) {
 		e.arrive(domain.NewBatchID(), time.Second, rateLimited)
-		e.requests[0].RetryAt = new(e.zero.Add(3 * time.Second))
+		e.requests[0].RetryAt, e.requests[0].RetryAfter = new(e.zero.Add(3*time.Second)), "2"
 		e.arrive(domain.NewBatchID(), 3*time.Second, answerAccepted)
 	}), "", map[string]func(*evidence){
 		"came back too early": func(e *evidence) { e.requests[1].At = e.zero.Add(2 * time.Second) },
@@ -163,6 +163,12 @@ var faultCases = map[string]faultCase{
 	}), "", map[string]func(*evidence){
 		"still waits": func(e *evidence) { e.people[3].Status, e.people[3].Reason = domain.Pending, "" },
 		"another end": func(e *evidence) { e.people[3].Reason = string(domain.AddressBlocked) },
+	}},
+	promiseLaunchedOnce: {hit(Fault{Kind: approvedAgain}, func(e *evidence, _ Fault) {
+		e.approvals = []approval{{At: e.zero, Code: domain.ErrAlreadyLaunched.Code}, {At: e.zero}, {At: e.zero.Add(time.Second), Code: domain.ErrStaleVersion.Code}}
+	}), "", map[string]func(*evidence){
+		"both at once":   func(e *evidence) { e.approvals[0].Code = "" },
+		"a later repeat": func(e *evidence) { e.approvals[2].Code = "" },
 	}},
 	promiseGoesOn: {hit(Fault{Kind: postgresDeath, Seconds: 30}, func(e *evidence, _ Fault) {
 		e.die("postgres", 2500*time.Millisecond)
@@ -321,7 +327,7 @@ func TestJudge_FaultWithoutEffectProvesNothing(t *testing.T) {
 	for name, tt := range faultCases {
 		e, f := tt.sound()
 		if !f.spec().ofProvider {
-			e.closings, e.deaths, e.catches, e.calls = nil, nil, nil, nil
+			e.closings, e.deaths, e.catches, e.calls, e.approvals = nil, nil, nil, nil, nil
 		}
 		e.facts = map[string]faultFacts{}
 		if v := verdictOf(e, name); v.Result != untested || v.Reason != untestedNoEffect {
@@ -357,11 +363,11 @@ func TestJudge_GivingUpIsNotLost(t *testing.T) {
 	t.Parallel()
 	e, _ := outage(unavailable)()
 	faultCases[promiseNobodyFailed].breaks["gave up"](e)
-	if p, _ := nobodyLost(e); p.Broken != 0 {
+	if p := verdictOn(e, promiseNobodyLost); p.Broken != 0 {
 		t.Errorf("%+v", p)
 	}
 	e.faults[0].Channel = email
-	if p, _ := nobodyLost(e); p.Broken != 1 {
+	if p := verdictOn(e, promiseNobodyLost); p.Broken != 1 {
 		t.Errorf("another channel: %+v", p)
 	}
 }

@@ -2,7 +2,11 @@ package scenario
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -26,9 +30,12 @@ func (r *run) makeFault(ctx context.Context, f Fault) {
 		return
 	}
 	var err error
-	if f.spec().service != "" {
+	switch {
+	case f.spec().service != "":
 		err = r.makeDeath(ctx, f)
-	} else {
+	case f.Kind == approvedAgain:
+		err = r.step(ctx, faultStep(f), r.approveAgain)
+	default:
 		err = r.step(ctx, faultStep(f), func(ctx context.Context) error { return r.closeConsents(ctx, f) })
 	}
 	if _, isDone := r.has(faultStep(f)); err != nil || !isDone {
@@ -83,6 +90,46 @@ func (d *database) closeConsents(ctx context.Context, id domain.CampaignID, f Fa
 		return nil, fmt.Errorf("closing consents: %w", err)
 	}
 	return list, nil
+}
+
+// approveTwice launches with two equal requests at the same moment, as a double click or two tabs would.
+func (r *run) approveTwice(ctx context.Context, version int64) error {
+	answers, failures := make([]approval, 2), make([]error, 2)
+	var both sync.WaitGroup
+	for i := range answers {
+		both.Go(func() { answers[i], failures[i] = r.answerOf(ctx, version) })
+	}
+	both.Wait()
+	isLaunched := slices.ContainsFunc(answers, func(a approval) bool { return a.Code == "" || a.Code == domain.ErrAlreadyLaunched.Code })
+	if err := errors.Join(failures...); err != nil {
+		return err
+	}
+	if !isLaunched {
+		return errors.New("nobody could launch the campaign")
+	}
+	return r.write(entry{Approvals: answers})
+}
+
+// approveAgain repeats the same request while the campaign is being sent.
+func (r *run) approveAgain(ctx context.Context) error {
+	r.mu.Lock()
+	version := r.approvals[0].Version // the launch wrote it before any fault begins
+	r.mu.Unlock()
+	answer, err := r.answerOf(ctx, version)
+	if err != nil {
+		return err
+	}
+	return r.write(entry{Approvals: []approval{answer}})
+}
+
+func (r *run) answerOf(ctx context.Context, version int64) (approval, error) {
+	err := r.approve(ctx, version)
+	answer := approval{At: time.Now(), Version: version}
+	var refused *refusal
+	if errors.As(err, &refused) && refused.status == http.StatusConflict {
+		answer.Code, err = refused.code, nil
+	}
+	return answer, err
 }
 
 // checkReading is what one look found: messages sent until Through, whose question was brought forward.

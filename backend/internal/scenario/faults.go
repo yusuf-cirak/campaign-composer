@@ -17,6 +17,7 @@ const (
 	unauthorized    = "unauthorized"
 	unclearRefusal  = "unclear_refusal"
 	noReply         = "no_reply"
+	connectionLost  = "connection_lost"
 	tooLate         = "too_late"
 	refusedPeople   = "refused_people"
 	refusedCampaign = "refused_campaign"
@@ -30,7 +31,10 @@ const (
 	webhookTwice    = "webhook_duplicate"
 	webhookShuffled = "webhook_shuffled"
 	webhookLost     = "webhook_lost"
-	consentClosed   = "consent_closed" // the runner does it itself
+
+	// The runner makes these itself.
+	consentClosed = "consent_closed"
+	approvedAgain = "approved_again"
 
 	// The gate makes these.
 	workerDeath   = "worker_death"
@@ -117,6 +121,8 @@ var specs = []spec{
 		promises: []string{promiseNobodyFailed, promiseWaitsOpenly, promiseResumes}},
 	{kind: noReply, title: "Alıp yanıt vermeme", channels: onBoth, lasts: true, ofProvider: true, answers: true,
 		promises: []string{promiseFoundByAsking}},
+	{kind: connectionLost, title: "Kabul edip bağlantıyı koparma", channels: onBoth, lasts: true, ofProvider: true, answers: true,
+		promises: []string{promiseFoundByAsking}},
 	{kind: tooLate, title: "Çok geç işleme", channels: onBoth, lasts: true, ofProvider: true, answers: true,
 		promises: []string{promiseAtMostThree}},
 	{kind: refusedPeople, title: "Bazı kişileri reddetme", channels: onBoth, ofProvider: true, answers: true,
@@ -145,6 +151,7 @@ var specs = []spec{
 		promises: []string{promiseResultsFound}},
 	{kind: consentClosed, title: "İzin kapanması", channels: onBoth,
 		promises: []string{promiseClosingStops}},
+	{kind: approvedAgain, title: "Onayın tekrar gelmesi", promises: []string{promiseLaunchedOnce}},
 	{kind: workerDeath, title: "worker ölümü", channels: onBoth, lasts: true, service: "worker", promises: []string{promiseGoesOn}},
 	{kind: apiDeath, title: "api ölümü", lasts: true, service: "api", promises: []string{promiseMissedFound, promiseNeverStops}},
 	{kind: valkeyDeath, title: "Valkey ölümü", lasts: true, service: serviceValkey, promises: []string{promiseNeverStops}},

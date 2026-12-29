@@ -378,6 +378,26 @@ func TestPlan_OtherAnswers(t *testing.T) {
 	}
 }
 
+func TestPlan_ConnectionLostAfterTheAcceptance(t *testing.T) {
+	t.Parallel()
+	f := start(t, nil)
+	f.plan("p", time.Hour, running(connectionLost, "sms", time.Minute))
+	campaign := uuid.New().String()
+	answer, leave := f.sendAsync("sms", ofCampaign(3, campaign))
+	defer leave()
+	select {
+	case status := <-answer:
+		if status != 0 {
+			t.Errorf("answered with %d", status)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the provider did not hang up by itself")
+	}
+	if got := len(f.accepted(campaign)); got != 3 {
+		t.Errorf("%d accepted, want 3", got)
+	}
+}
+
 func TestPlan_WholeBatches(t *testing.T) {
 	t.Parallel()
 	f := start(t, nil)

@@ -87,6 +87,7 @@ type state struct {
 	Services   []container        `json:"services"`
 	Events     []Event            `json:"events"`
 	Promises   []verdict          `json:"promises"`
+	Received   []received         `json:"received"` // empty before the judgement
 }
 
 type beginRequest struct {
@@ -369,7 +370,7 @@ func (r *run) state(reader domain.OwnerID) state {
 		Promises: []verdict{},
 	}
 	if r.audit != nil {
-		s.Promises, s.Result = r.audit.Verdicts, worst(r.audit.Verdicts)
+		s.Promises, s.Received, s.Result = r.audit.Verdicts, r.audit.Received, worst(r.audit.Verdicts)
 	} else if r.end == nil {
 		s.Promises = promised(r.start.Faults)
 	}

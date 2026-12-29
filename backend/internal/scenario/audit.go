@@ -33,6 +33,7 @@ const (
 	promiseNumbers    = "numbers_match"
 	promiseConsent    = "consent_respected"
 	promiseCompletes  = "completes_itself"
+	promiseSpeed      = "within_speed"
 )
 
 // verdict is the judgement on one promise, with its proof.
@@ -42,29 +43,6 @@ type verdict struct {
 	Result  string `json:"result"`
 	Reason  string `json:"reason,omitzero"` // why it is untested
 	proof
-}
-
-// proof counts what was compared. A person is only a delivery id.
-type proof struct {
-	Checked   int   `json:"checked"`
-	Broken    int   `json:"broken"`
-	Undecided int   `json:"undecided"` // may have happened before or after the last check
-	Known     int   `json:"known"`     // people within a known limit
-	TookMS    int64 `json:"took_ms,omitzero"`
-	LimitMS   int64 `json:"limit_ms,omitzero"`
-	PlannedMS int64 `json:"planned_ms,omitzero"` // what the application would have waited
-	// IsLeaderDead: one of the dead workers led River, which finds the lost jobs.
-	IsLeaderDead bool                `json:"is_leader_dead,omitzero"`
-	Samples      []domain.DeliveryID `json:"samples"`
-}
-
-// against notes a person who proves that the promise was broken.
-func (p *proof) against(person domain.DeliveryID) {
-	const mostSamples = 20
-	p.Broken++
-	if len(p.Samples) < mostSamples {
-		p.Samples = append(p.Samples, person)
-	}
 }
 
 // promise judges the evidence and changes nothing. It returns a reason when the evidence is not enough.
@@ -79,6 +57,7 @@ var catalog = []promise{
 	{promiseNoSecond, noSecondMessage},
 	{promiseNumbers, numbersMatch},
 	{promiseConsent, consentRespected},
+	{promiseSpeed, withinSpeed},
 	{promiseCompletes, completesItself},
 }
 
@@ -102,10 +81,12 @@ func judge(e *evidence) []verdict {
 		}
 		list[i].conclude(found, reason)
 	}
+	e.tellStories(list)
 	return list
 }
 
 func (v *verdict) conclude(found proof, reason string) {
+	found.addUp(v.Promise)
 	v.proof, v.Result, v.Reason = found, kept, reason
 	if v.Reason == "" && v.Checked == 0 {
 		v.Reason = untestedNoEvidence
@@ -117,9 +98,6 @@ func (v *verdict) conclude(found proof, reason string) {
 		v.Result = untested
 	case v.Known > 0:
 		v.Result = knownLimit
-	}
-	if v.Samples == nil {
-		v.Samples = []domain.DeliveryID{}
 	}
 }
 
@@ -138,7 +116,7 @@ var limits = map[string]time.Duration{promiseResumes: resumeLimit, promiseGoesOn
 func promised(faults []Fault) []verdict {
 	list := []verdict{}
 	for _, p := range commonOf(faults) {
-		list = append(list, verdict{Promise: p.name, proof: proof{Samples: []domain.DeliveryID{}}})
+		list = append(list, verdict{Promise: p.name})
 	}
 	for _, f := range faults {
 		if isOfAI(faults) && !f.spec().ofAI {
@@ -152,9 +130,7 @@ func promised(faults []Fault) []verdict {
 			if isEnded && (p == promiseResumes || p == promiseGoesOn) || len(faults) > 1 && p == promiseNeverStops {
 				continue
 			}
-			list = append(list, verdict{Promise: p, Fault: f.ID, proof: proof{
-				Samples: []domain.DeliveryID{}, LimitMS: limits[p].Milliseconds(),
-			}})
+			list = append(list, verdict{Promise: p, Fault: f.ID, proof: proof{LimitMS: limits[p].Milliseconds()}})
 		}
 	}
 	return list
@@ -192,20 +168,23 @@ func nobodyLost(e *evidence) (p proof, reason string) {
 	late := e.lateDeliveries()
 	found := map[domain.Channel]int64{}
 	for _, d := range e.people {
-		p.Checked++
 		found[d.Channel]++
-		isElsewhere := late[d.ID] || d.gaveUp() && e.has(d.Channel, promiseNobodyFailed) // another promise judges it
-		if !isElsewhere && !d.agrees(records[d.ID], slices.Contains(e.refused, d.ID)) {
-			p.against(d.ID)
+		switch {
+		case late[d.ID], d.gaveUp() && e.has(d.Channel, promiseNobodyFailed): // another promise judges it
+			p.found("judged_elsewhere", d.item())
+		case !d.agrees(records[d.ID], slices.Contains(e.refused, d.ID)):
+			p.found("lost", d.item())
+		default:
+			p.found(string(d.Status), d.item()) // delivered, failed or skipped
 		}
 		delete(records, d.ID)
 	}
 	for _, id := range slices.SortedFunc(maps.Keys(records), func(a, b domain.DeliveryID) int { return bytes.Compare(a[:], b[:]) }) {
-		p.against(id) // the provider knows somebody whom we do not
+		p.found("stranger", item{Delivery: id}) // the provider knows somebody whom we do not
 	}
 	for _, c := range e.stats {
-		if c.Target != found[c.Channel] {
-			p.Broken++
+		if n := found[c.Channel]; c.Target != n {
+			p.found("target_differs", item{Channel: c.Channel, Values: []int64{c.Target, n}})
 		}
 	}
 	return p, ""
@@ -227,6 +206,8 @@ var reasonOf = map[domain.Channel]map[string]domain.FailReason{
 		"5.1.1": domain.MailboxNotFound, "5.1.3": domain.InvalidFormat, "5.2.2": domain.MailboxFull, "5.7.1": domain.ContentRejected,
 	},
 }
+
+func (d person) item() item { return item{Delivery: d.ID} }
 
 func failReason(channel domain.Channel, code string) domain.FailReason {
 	return cmp.Or(reasonOf[channel][code], domain.UnrecognizedError)
@@ -268,21 +249,46 @@ type addressKey struct {
 	hash    string
 }
 
-// noSecondMessage counts every acceptance after the first one, delivered or not. Only a phone that was off
-// makes a second one right.
+// noSecondMessage looks at every address: an acceptance after the first one counts, delivered or not. Only a
+// phone that was off makes a second one right.
 func noSecondMessage(e *evidence) (p proof, reason string) {
-	last, late := map[addressKey]record{}, e.lateDeliveries()
+	type address struct {
+		last       record
+		n          int
+		isNeedless bool
+		who        domain.DeliveryID // of the needless one
+	}
+	seen, late := map[addressKey]*address{}, e.lateDeliveries()
+	var order []*address
 	for _, r := range e.records {
 		if late[r.Delivery] {
 			continue // atMostThree judges them
 		}
 		key := addressKey{r.Channel, r.AddressHash}
-		before, isSecond := last[key]
-		if isSecond && (!before.hasFailed() || before.ErrorCode != codeUnreachable) {
-			p.against(r.Delivery)
+		a, isSecond := seen[key]
+		if !isSecond {
+			a = &address{who: r.Delivery}
+			seen[key], order = a, append(order, a)
+		} else if !a.last.hasFailed() || a.last.ErrorCode != codeUnreachable {
+			a.isNeedless, a.who = true, r.Delivery
 		}
-		p.Checked++
-		last[key] = r
+		a.last = r
+		a.n++
+	}
+	for _, a := range order {
+		name := "one_message"
+		switch {
+		case a.isNeedless:
+			name = "needless_second"
+		case a.n > 1:
+			name = "allowed_repeat"
+		}
+		p.found(name, item{Delivery: a.who})
+	}
+	for _, d := range e.people {
+		if late[d.ID] {
+			p.found("judged_elsewhere", d.item())
+		}
 	}
 	return p, ""
 }
@@ -292,29 +298,52 @@ func numbersMatch(e *evidence) (p proof, reason string) {
 	if len(e.stats) == 0 || len(e.shown) == 0 || len(e.counted) == 0 {
 		return p, untestedNoEvidence
 	}
-	stored := maps.Clone(e.tallies)
-	for key, n := range e.counted {
-		p.Checked++
-		if stored[key] != n {
-			p.Broken++
+	keys := slices.Collect(maps.Keys(e.counted))
+	for key, n := range e.tallies {
+		if _, isCounted := e.counted[key]; !isCounted && n != 0 { // campaign_stats keeps used counters
+			keys = append(keys, key)
 		}
-		delete(stored, key)
 	}
-	for _, n := range stored {
-		if n != 0 {
-			p.Broken++
+	slices.SortFunc(keys, func(a, b tally) int {
+		return cmp.Or(cmp.Compare(b.channel, a.channel), cmp.Compare(a.status, b.status), cmp.Compare(a.reason, b.reason))
+	})
+	for _, key := range keys {
+		name, rows, counter := "rows_match", e.counted[key], e.tallies[key]
+		if rows != counter {
+			name = "rows_differ"
 		}
+		p.found(name, item{Channel: key.channel, Status: string(key.status), Reason: key.reason, Values: []int64{rows, counter}})
 	}
 	for _, c := range e.stats {
-		p.Checked++
-		isShown := slices.ContainsFunc(e.shown, func(s channelNumbers) bool {
-			return s.Channel == c.Channel && s.Target == c.Target && s.Counts == c.Counts
-		})
-		if !isShown {
-			p.Broken++
+		var shown channelNumbers
+		if i := slices.IndexFunc(e.shown, func(s channelNumbers) bool { return s.Channel == c.Channel }); i >= 0 {
+			shown = e.shown[i]
+		}
+		seen := shown.byName()
+		for i, n := range c.byName() {
+			if n.count == 0 && seen[i].count == 0 && n.name != "target" {
+				continue
+			}
+			name := "screen_matches"
+			if n != seen[i] {
+				name = "screen_differs"
+			}
+			p.found(name, item{Channel: c.Channel, Name: n.name, Values: []int64{n.count, seen[i].count}})
 		}
 	}
 	return p, ""
+}
+
+type namedNumber struct {
+	name  string
+	count int64
+}
+
+func (c channelNumbers) byName() []namedNumber {
+	return []namedNumber{
+		{"target", c.Target}, {"delivered", c.Counts.Delivered}, {"awaiting", c.Counts.Awaiting}, {"pending", c.Counts.Pending},
+		{"retry", c.Counts.Retry}, {"skipped", c.Counts.Skipped}, {"failed", c.Counts.Failed}, {"unconfirmed", c.Counts.Unconfirmed},
+	}
 }
 
 const (
@@ -332,14 +361,20 @@ func consentRespected(e *evidence) (p proof, reason string) {
 		changes[c.Delivery] = append(changes[c.Delivery], c)
 	}
 	for _, r := range e.records {
-		p.Checked++
 		closed, isClosed := closedAt(changes[r.Delivery], r.AcceptedAt)
+		name := "consent_open"
 		switch {
 		case !isClosed:
 		case closed.Before(r.Batch.Time().Add(-commitTime)):
-			p.against(r.Delivery)
+			name = "closed_before"
 		default:
-			p.Undecided++
+			name = "closed_on_the_way"
+		}
+		p.found(name, item{Delivery: r.Delivery})
+	}
+	for _, d := range e.people { // the other side of the same promise, worth nothing without a message
+		if len(e.records) > 0 && d.Status == domain.Skipped && domain.SkipReason(d.Reason) == domain.ConsentRevoked {
+			p.found("stopped_by_consent", d.item())
 		}
 	}
 	if e.consentGap > mostConsentGap {
@@ -364,9 +399,67 @@ func completesItself(e *evidence) (p proof, reason string) {
 	if e.status == "" {
 		return p, untestedNoEvidence
 	}
-	p.Checked = 1
+	name := "completed"
 	if e.status != domain.CampaignCompleted {
-		p.Broken = 1
+		name = "not_completed"
+	}
+	p.found(name, item{Status: string(e.status)})
+	return p, ""
+}
+
+// mostPerSecond is what a channel may send in any second, however many workers there are.
+const mostPerSecond = 100
+
+// speed is how fast a channel really was, by the clock of the provider.
+type speed struct {
+	channel domain.Channel
+	busiest int       // people in the busiest second
+	at      time.Time // the end of that second
+	tooFast []arrival // refused by the provider, which keeps the same limit
+}
+
+func speedsOf(requests []arrival) (list []speed) {
+	for _, channel := range domain.Channels {
+		s := speed{channel: channel}
+		var taken []arrival
+		for _, r := range requests {
+			switch {
+			case r.Channel != channel:
+			case r.IsTooFast:
+				s.tooFast = append(s.tooFast, r)
+			case slices.Contains([]string{answerAccepted, answerHeld, noReply, connectionLost, tooLate}, r.Answer):
+				taken = append(taken, r)
+			}
+		}
+		slices.SortFunc(taken, func(a, b arrival) int { return a.At.Compare(b.At) })
+		first, sum := 0, 0
+		for _, r := range taken {
+			sum += r.Count
+			for ; r.At.Sub(taken[first].At) >= time.Second; first++ {
+				sum -= taken[first].Count
+			}
+			if sum > s.busiest {
+				s.busiest, s.at = sum, r.At
+			}
+		}
+		if s.busiest > 0 {
+			list = append(list, s)
+		}
+	}
+	return list
+}
+
+// withinSpeed looks at the busiest second of each channel.
+func withinSpeed(e *evidence) (p proof, reason string) {
+	for _, s := range e.speeds {
+		name := "within_limit"
+		if s.busiest > mostPerSecond {
+			name = "over_limit"
+		}
+		p.found(name, item{Channel: s.channel, Values: []int64{int64(s.busiest)}})
+		for _, r := range s.tooFast {
+			p.found("refused_for_speed", item{Batch: r.Batch, Channel: s.channel, Steps: []step{r.step()}})
+		}
 	}
 	return p, ""
 }

@@ -22,9 +22,11 @@ type PromiseText = { text: string; unit?: string }
 const people = 'kişi'
 const promises: Record<string, PromiseText> = {
   nobody_lost: { text: 'Kimse kaybolmaz', unit: people },
-  no_second_message: { text: 'Kimse gereksiz ikinci mesaj almaz', unit: people },
+  no_second_message: { text: 'Kimseye aynı mesaj gereksiz yere iki kez gitmez', unit: people },
   numbers_match: { text: 'Ekrandaki sayılar gerçek kayıtlarla aynıdır', unit: 'sayı' },
   consent_respected: { text: 'İzni kapalı olana mesaj gitmez', unit: people },
+  within_speed: { text: 'Bir kanaldan saniyede en fazla 100 mesaj gider', unit: 'kanal' },
+  launched_once: { text: 'Onay kaç kez gelirse gelsin kampanya bir kez başlar', unit: 'onay' },
   completes_itself: { text: 'Kampanya kendiliğinden tamamlanır' },
   nobody_failed: { text: 'Kimse bu arıza yüzünden başarısız olmaz', unit: people },
   waits_as_asked: { text: "Kanal, provider'ın istediği süre kadar bekler", unit: 'bekleme' },
@@ -32,7 +34,7 @@ const promises: Record<string, PromiseText> = {
   waits_openly: { text: 'Kanal iptal edilmez, neden beklediği ekranda yazar' },
   found_by_asking: { text: "Yanıtsız kalan mesaj provider'a sorularak bulunur, yeniden gönderilmez", unit: 'istek' },
   results_found: { text: "Gelmeyen sonuçlar provider'a sorularak bulunur", unit: 'istek' },
-  at_most_three: { text: 'Kişi en fazla 3 mesaj alır', unit: people },
+  at_most_three: { text: 'Aynı mesaj bir kişiye aynı kanaldan en fazla 3 kez gider', unit: people },
   only_they_fail: { text: 'Yalnızca reddedilen kişiler başarısız olur', unit: people },
   only_this_channel_stops: { text: 'Yalnızca bu kanal iptal olur, diğeri sürer', unit: 'kanal' },
   spaced_retries: { text: 'En fazla 3 kez aralıklarla tekrar denenir, diğer kişiler beklemez', unit: people },
@@ -96,7 +98,7 @@ export function evidence(v: Verdict): string {
     else if (v.took_ms === undefined) parts.push('Beklenen olmadı.')
     else if (!isLate) parts.push('Bir kanal hiç sürmedi.')
   } else if (v.known > 0) {
-    parts.push(`${formatNumber(v.known)} kişi yazılı sınırın içinde birden fazla mesaj aldı veya sonucu belirsiz kaldı.`)
+    parts.push(`${formatNumber(v.known)} kişi yazılı sınırın içinde aynı mesajı birden çok kez aldı veya sonucu belirsiz kaldı.`)
   } else if (unit) {
     parts.push(`${formatNumber(v.checked)} ${unit} denetlendi, hepsi uygun.`)
   } else if (parts.length === 0) {
@@ -127,6 +129,8 @@ const cancelReasons: Record<string, string> = {
   content_rejected: 'Provider metni reddetti',
   request_rejected: 'Provider kampanyayı reddetti',
 }
+
+export const cancelText = (reason: string): string | undefined => cancelReasons[reason]
 
 type ChannelNow = NonNullable<Run['numbers']>['channels'][number]
 export function channelNow({ status, counts, wait, cancel_reason }: ChannelNow, isStopped: boolean): string {

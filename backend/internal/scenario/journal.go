@@ -45,8 +45,10 @@ type entry struct {
 	// Checks are times that the application planned and the run brought forward.
 	Checks   *checkReading `json:"checks,omitzero"`
 	Closings []closing     `json:"closings,omitzero"`
-	Deaths   []death       `json:"deaths,omitzero"`
-	Caught   *caught       `json:"caught,omitzero"`
+	// Approvals are the answers to the launch when a fault repeats it.
+	Approvals []approval `json:"approvals,omitzero"`
+	Deaths    []death    `json:"deaths,omitzero"`
+	Caught    *caught    `json:"caught,omitzero"`
 	// Unclear is a half batch that the application had to ask about.
 	Unclear *domain.BatchID `json:"unclear,omitzero"`
 	Call    *aiCall         `json:"call,omitzero"`
@@ -67,6 +69,8 @@ type start struct {
 type audit struct {
 	Reason   string    `json:"reason,omitzero"` // why the run ended early
 	Verdicts []verdict `json:"verdicts"`
+	// Received is missing when nothing was sent or the evidence is gone.
+	Received []received `json:"received,omitzero"`
 }
 
 type ending struct {

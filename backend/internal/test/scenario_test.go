@@ -265,7 +265,11 @@ type runState struct {
 		Promise, Fault, Result     string
 		Reason                     string
 		Checked, Broken, Undecided int
-		Samples                    []string
+		Groups                     []struct {
+			Name  string
+			Count int
+			Items []struct{ Delivery string }
+		}
 	}
 }
 
@@ -526,13 +530,13 @@ func TestScenario_LostPatienceBreaksPromises(t *testing.T) {
 	results := map[string]string{}
 	for _, p := range got.Promises {
 		results[p.Promise] = p.Result
-		if p.Promise == "nobody_lost" && (p.Broken < 100 || len(p.Samples) != 20) {
+		if p.Promise == "nobody_lost" && (p.Broken < 100 || p.Groups[0].Name != "lost" || p.Groups[0].Count != p.Broken || len(p.Groups[0].Items) != 50) {
 			t.Errorf("%s", toJSON(t, p))
 		}
 	}
 	want := map[string]string{
 		"nobody_lost": "broken", "no_second_message": "kept", "numbers_match": "kept", "consent_respected": "kept",
-		"completes_itself": "broken",
+		"within_speed": "kept", "completes_itself": "broken",
 	}
 	if got.Status != "finished" || got.Reason != "time_limit" || got.Result != "broken" || !maps.Equal(results, want) {
 		t.Errorf("%s", toJSON(t, got))
@@ -557,12 +561,15 @@ func TestScenario_FaultsKeepTheirPromises(t *testing.T) {
 		"people": {[]fields{
 			faultOf("phone_off", domain.SMS, 0, 0), faultOf("landline", domain.SMS, 0, 0), faultOf("stop", domain.SMS, 0, 0),
 			faultOf("refused_people", domain.SMS, 0, 0), faultOf("unknown_error", domain.Email, 0, 0),
-			faultOf("spam", domain.Email, 0, 0), faultOf("consent_closed", domain.Email, 5, 0),
-		}, map[string]int{"fault_started": 7, "first_effect": 6, "fault_ended": 0}, 4},
+			faultOf("spam", domain.Email, 0, 0), faultOf("consent_closed", domain.Email, 5, 0), faultOf("approved_again", "", 2, 0),
+		}, map[string]int{"fault_started": 8, "first_effect": 6, "fault_ended": 0}, 4},
 		"answers": {[]fields{
 			faultOf("rate_limited", domain.SMS, 0, 30), faultOf("webhook_duplicate", domain.SMS, 0, 60),
 			faultOf("unavailable", domain.Email, 0, 30), faultOf("webhook_shuffled", domain.Email, 0, 60),
 		}, map[string]int{"fault_started": 4, "first_effect": 4, "resumed": 2}, 1},
+		"connection": {[]fields{
+			faultOf("connection_lost", domain.SMS, 0, 30), faultOf("connection_lost", domain.Email, 0, 30),
+		}, map[string]int{"fault_started": 2, "first_effect": 2, "asked": 2}, 1},
 		"silence": {[]fields{
 			faultOf("no_reply", domain.SMS, 0, 30), faultOf("webhook_late", domain.SMS, 0, 60),
 			faultOf("unauthorized", domain.Email, 0, 30), faultOf("webhook_lost", domain.Email, 0, 300),
@@ -730,7 +737,7 @@ func TestScenario_MissedMomentIsUntested(t *testing.T) {
 			t.Errorf("%s", toJSON(t, p))
 		}
 	}
-	if len(got.Promises) != 7 || got.Result != "untested" || len(s.gate.requests()) != 1 {
+	if len(got.Promises) != 8 || got.Result != "untested" || len(s.gate.requests()) != 1 {
 		t.Errorf("%s, the gate was asked %v", got.Result, s.gate.requests())
 	}
 }
@@ -1053,33 +1060,35 @@ func TestScenario_AllPresetsInOneSeries(t *testing.T) {
 	testkit.Eventually(t, 2*time.Minute, "the second preset", at(2))
 	stop()
 	s.startRunner()
-	testkit.Eventually(t, 4*time.Minute, "the run after the one that needs Docker", at(6))
+	testkit.Eventually(t, 4*time.Minute, "the run after the one that needs Docker", at(8))
 	s.at(v).post("/runs/"+id+"/stop", "", fields{}, http.StatusOK)
 	testkit.Eventually(t, testWait, "the series to end", func() bool { return s.series(v, id).Status != "running" })
 
 	got := s.series(v, id)
-	if got.Status != "stopped" || got.Result != "untested" || got.Total != 18 || len(got.Runs) != 6 {
+	if got.Status != "stopped" || got.Result != "untested" || got.Total != 25 || len(got.Runs) != 8 {
 		t.Errorf("the series is %s %s with %d of %d runs", got.Status, got.Result, len(got.Runs), got.Total)
 	}
-	// So few people have their messages before the campaign can be refused, unless the computer is slow.
-	want := []string{"kept", "kept", "kept", "untested", "untested", ""}
-	if got.Runs[3].Result == "kept" {
-		want[3] = "kept"
+	want := []string{"kept", "kept", "kept", "kept", "untested", "untested", "untested", ""}
+	// So few people have their messages before the campaign is refused or a consent closes, unless the computer is slow.
+	for _, i := range []int{4, 5} {
+		if got.Runs[i].Result == "kept" {
+			want[i] = "kept"
+		}
 	}
 	for i, r := range got.Runs {
-		if r.Result != want[i] || i < 5 && r.Status != "finished" {
+		if r.Result != want[i] || i < 7 && r.Status != "finished" {
 			t.Errorf("run %d: %s", i+1, toJSON(t, s.run(v, r.ID)))
 		}
 	}
-	if got.Runs[4].Reason != "docker_unavailable" || got.Runs[5].Status != "stopped" {
-		t.Errorf("%s", toJSON(t, got.Runs[4:]))
+	if got.Runs[6].Reason != "docker_unavailable" || got.Runs[7].Status != "stopped" {
+		t.Errorf("%s", toJSON(t, got.Runs[6:]))
 	}
 	s.at(v).post("/runs/"+id+"/stop", "", fields{}, http.StatusConflict)
 	var list []seriesState
 	if err := json.Unmarshal([]byte(s.at(v).get("/runs", http.StatusOK)), &list, json.MatchCaseInsensitiveNames(true)); err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 1 || len(list[0].Runs) != 6 {
+	if len(list) != 1 || len(list[0].Runs) != 8 {
 		t.Errorf("the history shows %s", toJSON(t, list))
 	}
 	if meta := s.at(v).get("/meta", http.StatusOK); strings.Contains(meta, "run_active") {

@@ -666,11 +666,11 @@ Süre sözleri son arıza bitince başlar. "Hiç durmaz" sözleri yalnızca arı
 
 | Arıza | Söz |
 |---|---|
-| 429 | Kimse bu yüzden `failed` olmaz, kanal provider'ın istediği süre kadar bekler |
+| 429 | Kimse bu yüzden `failed` olmaz, kanal provider'ın istediği süre kadar bekler. `Retry-After` sırayla saniye ve tarih olarak gelir, ikisi ayrı sayılır |
 | 503, 500, ulaşılamama | Kimse bu yüzden `failed` olmaz. Kesinti bitince gönderim en geç 100 saniyede sürer |
 | 401, anlaşılmayan ret | Kimse `failed` olmaz, kanal iptal edilmez. Ekran nedenini yazar, düzelince en geç 100 saniyede sürer |
-| Alıp yanıt vermeme | Mesaj provider'a sorularak bulunur, yeniden gönderilmez |
-| Çok geç işleme | Bilinen sınır: kişi en fazla 3 mesaj alır |
+| Alıp yanıt vermeme, kabul edip bağlantıyı koparma | Mesaj provider'a sorularak bulunur, yeniden gönderilmez |
+| Çok geç işleme | Aynı mesaj bir kişiye aynı kanaldan en fazla 3 kez gider (ilk gönderim ve 2 tekrar). 2 ve 3 bilinen sınırdır. SMS ve email ayrı sayılır |
 | Bazı kişileri reddetme | Yalnızca o kişiler `failed` olur |
 | Kampanyayı reddetme, metnin herkeste reddi | Yalnızca o kanal iptal olur, ekran nedenini yazar, diğer kanal sürer |
 | Telefon kapalı | En fazla 3 tekrar, aralıklarına uyulur, diğerleri beklemez |
@@ -685,6 +685,7 @@ Süre sözleri son arıza bitince başlar. "Hiç durmaz" sözleri yalnızca arı
 | Postgres ölümü | Dönünce en geç 2,5 dakikada gönderim sürer |
 | İptal | Yoldaki istek dışında yeni mesaj gitmez, bekleyenler `skipped` olur |
 | İzin kapanması | Son kontrolden önce kapanan izin mesajı durdurur |
+| Onayın tekrar gelmesi | Aynı başlatma isteği aynı anda iki kez, seçilen saniyede bir kez daha gelir. Kampanyayı yalnızca biri başlatır, diğerleri 409 alır |
 | AI hatası | Bir kez kendiliğinden denenir, sonra hata görünür, **Tekrar dene** ile tamamlanır |
 | AI yanıt vermiyor | 105 saniyede hata görünür, çağrı kendiliğinden tekrarlanmaz, **Tekrar dene** ile tamamlanır |
 | AI bozuk yanıt | Tek düzeltme çağrısıyla kendiliğinden düzelir |
@@ -707,7 +708,7 @@ Süre sözleri son arıza bitince başlar. "Hiç durmaz" sözleri yalnızca arı
 
 ### Koşular
 
-AI koşuları dışında her koşu 3.000 SMS ve 5.000 email gönderir. "Hepsini çalıştır" aşağıdaki 18 koşudur; kısa olanlar önce gelir, ✗ veya "denenmedi" çıkınca sıradakine geçilir. Durdurmak kalanları da iptal eder. Ölen `runner` kaldığı koşudan sürdürür. Başka kampanya sürüyorsa sıra bekler.
+AI koşuları dışında her koşu 3.000 SMS ve 5.000 email gönderir. "Hepsini çalıştır" aşağıdaki 25 koşudur; kısa olanlar önce gelir, ✗ veya "denenmedi" çıkınca sıradakine geçilir. Durdurmak kalanları da iptal eder. Ölen `runner` kaldığı koşudan sürdürür. Başka kampanya sürüyorsa sıra bekler.
 
 | Koşu | Arızalar |
 |---|---|
@@ -726,6 +727,15 @@ AI koşuları dışında her koşu 3.000 SMS ve 5.000 email gönderir. "Hepsini 
 | Reddedilen metin | Yalnızca email'de metnin herkeste reddi |
 | Geç kalan istek | Çok geç işleme |
 | Valkey ölümü | Tek başına |
+| Aynı onay iki kez geliyor | Onayın tekrar gelmesi |
+| Birden çok worker, biri ölüyor | SMS'te 3. anda `worker` |
+| Onaydan sonra kapanan izin | İki kanalda izin kapanması |
+| 429 ve Retry-After | İki kanalda 429; başlık sırayla saniye ve tarih |
+| Provider hatası ve gecikme | SMS'te 500, email'de 503, ikisinde de geç webhook |
+| Kabul edip kopan bağlantı | İki kanalda kabul edip bağlantıyı koparma |
+| Temel arızaların hepsi birden | Bu altı koşunun arızaları tek koşuda |
+
+Son yedi koşu case metninin adıyla istediği durumlardır; ekrandaki listede en üstte durur.
 
 Hiçbir koşuda yer almayan arıza `make test`'i düşürür. 30 saniyelik `api` ölümü yalnızca `make test-e2e` içindir, ekranda görünmez.
 
@@ -778,7 +788,11 @@ Provider koşu sürerken yeniden başlarsa (açılış kimliği değişir) koşu
 - **İlk soru:** `runner`, sistemin yazdığı saati kanıt olarak saklar, sonra kendi `provider_sent` satırlarında `next_check_at`'i 20 saniyeye çeker. Kurala uymayan gerçek süre ✗ olur.
 - **AI çağrıları:** Tanık sahte AI'dır. Her çağrı yanıtlanmadan önce koşu dosyasına yazılır. Yazmaya başlanan veya askıda kalan çağrı "ücretli" sayılır, 529 sayılmaz. AI koşusunda süreler kampanyanın açılışından başlar.
 - **Sonuç** `kept`, `known_limit`, `untested` veya `broken` olur. Hüküm temizlikten önce bir kez verilir ve koşu dosyasına yazılır.
-- Söz başına en fazla 20 örnek `delivery` kimliği ve toplam sayı saklanır.
+- **Kanıt grupları** (`groups`): Denetlenen her kişi, istek, kanal veya sayı adlı bir gruba girer ("1 mesaj gitti", "2 kez gitti"). `checked`, `broken`, `known` ve `undecided` bu gruplardan toplanır. Sözü bozan grup boşken de 0 ile yazılır. Tanınmayan grup sözü bozar.
+- Grup başına toplam sayı saklanır. Kişiler yalnızca sorunlu gruplarda (bozulan söz, bilinen sınır, ayırt edilemeyen, mesajı ulaşmayan) listelenir; ilk 50 kayıt tutulur. Kaydın adımları (istek, kabul, soru, izin değişikliği) saatiyle yazılır. Kişi yalnızca `delivery` kimliğidir.
+- **Hız** (`within_speed`): En yoğun saniye, provider'ın istek kayıtlarından kanal başına hesaplanır ve 100 kişiyi aşamaz. Aynı sınırı provider da uygular; geri çevirdiği erken istekler ayrıca sayılır.
+- **Kaç kişi kaç mesaj aldı** (`received`): Teslim edilen mesajlar kanal başına 0, 1, 2, 3 ve daha çok diye sayılır.
+- Her söz ve her grup, listelenen `delivery` kimlikleriyle birlikte `campaign_id` ve `run_id` taşıyan bir log satırı olur.
 
 ### Sahte AI
 

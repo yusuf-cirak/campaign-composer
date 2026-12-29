@@ -56,6 +56,10 @@ const reasonNames: Record<ReasonStatus, Record<string, string>> = {
   unconfirmed: { no_result: 'Sonuç hiç gelmedi' },
 }
 
+/** Why a message was skipped or failed, for a reason that stands alone. */
+export const reasonText = (reason: string): string | undefined =>
+  Object.values(reasonNames).find((names) => Object.hasOwn(names, reason))?.[reason]
+
 export type ReasonLine = { text: string; count: number }
 
 /** Reasons of one status. Codes this screen does not know are added up, so no person is lost. */

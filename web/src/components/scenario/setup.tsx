@@ -25,6 +25,7 @@ import {
   promised,
   titleOf,
 } from '@/lib/scenario-faults'
+import { explain } from '@/lib/scenario-proof'
 import { formatSpan, promiseText, startError } from '@/lib/scenario-texts'
 import { setupLength } from '@/lib/scenario-timeline'
 import { cn } from '@/lib/utils'
@@ -39,7 +40,7 @@ export type Draft = { preset: string; faults: Fault[] }
 
 /** Something worth running at once, so the first look already explains the line. */
 export function firstDraft({ presets, is_docker_available }: ScenarioMeta): Draft {
-  const id = is_docker_available ? 'death_in_outage' : 'unsteady_provider'
+  const id = is_docker_available ? 'case_together' : 'approved_twice'
   const preset = presets.find((p) => p.id === id) ?? presets[0]
   return { preset: preset?.id ?? '', faults: preset?.faults ?? [] }
 }
@@ -250,8 +251,9 @@ function Promised({ meta, faults }: { meta: ScenarioMeta; faults: Fault[] }) {
           <li key={promise} className="grid grid-cols-[1.25rem_1fr] gap-x-2.5 border-t py-2">
             <ResultMark result="open" className="mt-0.5" />
             <div>
-              <p>{promiseText(promise)}</p>
-              {names.size > 0 ? <p className="text-sm text-muted-foreground">{[...names].join(' / ')}</p> : null}
+              <p className="font-medium">{promiseText(promise)}</p>
+              <p className="text-sm text-muted-foreground">{explain(promise)}</p>
+              {names.size > 0 ? <p className="text-sm text-muted-foreground">Arıza: {[...names].join(', ')}</p> : null}
             </div>
           </li>
         ))}

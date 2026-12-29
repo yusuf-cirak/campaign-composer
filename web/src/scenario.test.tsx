@@ -36,7 +36,7 @@ const RUN = '/scenario?run=01990000-0000-7000-8000-000000000002'
 
 test('every answer of the runner fits the schema', () => {
   for (const [name, answer] of Object.entries(answers)) {
-    if (name === 'conflicts' || name === 'promised') continue
+    if (['conflicts', 'promised', 'outcomes'].includes(name)) continue
     const schema = name.startsWith('meta') ? ScenarioMeta : name === 'runs' ? RunList : RunOrSeries
     expect(schema.safeParse(answer).error, name).toBeUndefined()
   }
@@ -156,8 +156,18 @@ test('the result names the broken promise first and shows the proof of each', as
   const [first] = list.getAllByRole('listitem')
   expect(first).toHaveTextContent('Kimse kaybolmaz')
   expect(first).toHaveTextContent('Bozuldu. 7.999 kişi denetlendi, 1 tanesinde bozuldu.')
-  await user.click(within(first!).getByText('Örnek gönderim kimlikleri (1)'))
-  expect(within(first!).getByText(/^01990000-/)).toBeVisible()
+  expect(first).toHaveTextContent('Kişiler tek tek eşleştirilir')
+  await user.click(within(first!).getByText("kişinin sonu yok veya provider'ın kaydıyla çelişiyor"))
+  const people = within(await within(first!).findByRole('region', { name: /^1 kişinin sonu yok/ }))
+  expect(people.getByText(/^gönderim 01990000-/)).toBeVisible()
+  expect(people.getByText('Provider mesajı kabul etti, kişiye ulaştı')).toBeVisible()
+  // An empty bad group is told, because it is what the promise is about.
+  expect(first).toHaveTextContent("0kişi provider'da var, bizde yok")
+
+  const received = within(screen.getByRole('table'))
+  expect(received.getByRole('row', { name: /^SMS 40 kişi 2\.948 kişi 12 kişi/ })).toBeVisible()
+  const events = within(screen.getByRole('region', { name: 'Olaylar' }))
+  expect(events.getByText(/^Kimse kaybolmaz: bozuldu\. 1 kişinin sonu yok.*7\.908 kişiye mesaj ulaştı/)).toBeVisible()
   for (const name of ['Tutuldu.', 'Denenmedi.', 'Bilinen sınır.'])
     expect(list.getAllByText(name)[0]).toBeVisible()
   expect(screen.getByRole('link', { name: 'Kampanyayı aç' })).toHaveAttribute('href', expect.stringContaining('/campaigns/'))
@@ -190,9 +200,9 @@ test('without Docker the commands can be copied, and the blocker is named', asyn
 
 test('all presets start with their count and time, and show how far they are', async () => {
   const { user } = open('/scenario', { run: 'series-playing' })
-  expect(await screen.findByText(/^18 hazır senaryo sırayla, yaklaşık 37 dk\.$/)).toBeVisible()
+  expect(await screen.findByText(/^25 hazır senaryo sırayla, yaklaşık 48 dk\.$/)).toBeVisible()
   await user.click(await button('Hepsini çalıştır'))
-  expect(await screen.findByRole('heading', { name: 'Hepsi çalışıyor: 3 / 18' })).toBeVisible()
+  expect(await screen.findByRole('heading', { name: 'Hepsi çalışıyor: 3 / 25' })).toBeVisible()
   expect(sent[0]!.body).toEqual({ ...(requests.all as object), id: expect.any(String) })
   expect(screen.getByText(/^Yaklaşık \d+ dk kaldı$/)).toBeVisible()
   expect(screen.getByRole('heading', { name: 'Süren koşu: Kesintide ölen worker' })).toBeVisible()

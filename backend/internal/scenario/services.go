@@ -145,6 +145,11 @@ type arrival struct {
 	At      time.Time      `json:"at"`
 	Answer  string         `json:"answer"` // accepted, held or the kind of fault that answered
 	RetryAt *time.Time     `json:"retry_at"`
+	// RetryAfter is the header that came with it.
+	RetryAfter string `json:"retry_after"`
+	Count      int    `json:"count"` // of people
+	// IsTooFast: the limit of a second refused it, not the plan.
+	IsTooFast bool `json:"is_too_fast"`
 }
 
 // question is the application asking what became of a batch.

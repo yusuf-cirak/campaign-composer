@@ -227,10 +227,18 @@ func isOfAI(faults []Fault) bool {
 }
 
 func becomesReady(e *evidence) (p proof, reason string) {
-	p.Checked = 1
+	name := "ready"
 	if e.status != domain.CampaignReady || !e.isWritten {
-		p.Broken = 1
+		name = "not_ready"
 	}
+	i := item{Status: string(e.status)}
+	if !e.failedAt.IsZero() {
+		i.Steps = append(i.Steps, step{At: e.failedAt, Kind: stepError})
+	}
+	for _, at := range e.retriedAt {
+		i.Steps = append(i.Steps, step{At: at, Kind: stepRetried})
+	}
+	p.found(name, i)
 	return p, ""
 }
 
@@ -243,16 +251,23 @@ func noNeedlessCall(e *evidence) (p proof, reason string) {
 		if e.isWritten && !isComplete {
 			reason = untestedNoEvidence // an answer that the record does not know
 		}
-		p.Checked += len(paid)
-		// One call, and at most one more after a crash or a broken answer. A person may ask again.
-		p.Broken += max(len(paid)-2-len(e.retriedAt), 0)
-		for i := 1; i < len(paid); i++ {
-			if before := paid[i-1]; before.Outcome == callAnswered && !e.wasDisturbed(before.At, paid[i].At) {
-				p.Broken++
+		for i, c := range paid {
+			name := "needed_call"
+			// One call, and at most one more after a crash or a broken answer. A person may ask again.
+			if i >= 2+len(e.retriedAt) || i > 0 && paid[i-1].Outcome == callAnswered && !e.wasDisturbed(paid[i-1].At, c.At) {
+				name = "needless_call"
 			}
+			p.found(name, callItem(c))
 		}
 	}
 	return p, reason
+}
+
+func callItem(calls ...aiCall) (i item) {
+	for _, c := range calls {
+		i.Steps = append(i.Steps, step{At: c.At, Kind: stepCall, Detail: c.Outcome, Code: c.Kind})
+	}
+	return i
 }
 
 func (e *evidence) paidCalls(kind string) (list []aiCall) {
@@ -291,19 +306,22 @@ func errorShown(e *evidence, f Fault) (p proof, reason string) {
 	if len(hit) == 0 {
 		return p, untestedNoEffect
 	}
-	p.Checked, p.LimitMS = len(hit), errorLimit.Milliseconds()
+	p.LimitMS = errorLimit.Milliseconds()
+	i := callItem(hit...)
 	if e.failedAt.IsZero() {
-		p.Broken++
+		p.found("error_never", i)
 		return p, ""
 	}
-	took := e.failedAt.Sub(e.lastObstacle(hit[0].At, e.failedAt))
-	p.TookMS = took.Milliseconds()
+	took, name := e.failedAt.Sub(e.lastObstacle(hit[0].At, e.failedAt)), "error_in_time"
 	if took > errorLimit+reading {
-		p.Broken++
+		name = "error_late"
 	}
+	p.TookMS, i.TookMS = took.Milliseconds(), took.Milliseconds()
+	i.Steps = append(i.Steps, step{At: e.failedAt, Kind: stepError})
+	p.found(name, i)
 	// A call that was refused at once may be repeated for free, and only once.
 	if f.Kind == aiError && len(hit) != 2 {
-		p.Broken++
+		p.found("wrong_repeats", callItem(hit...))
 	}
 	return p, ""
 }
@@ -314,11 +332,13 @@ func notByItself(e *evidence, f Fault) (p proof, reason string) {
 	if len(hit) == 0 {
 		return p, untestedNoEffect
 	}
-	p.Checked = len(hit)
 	for _, c := range e.calls {
 		if c.Kind == callText && c.At.After(hit[0].At) && !e.wasDisturbed(hit[0].At, c.At) {
-			p.Broken++
+			p.found("repeated_by_itself", callItem(c))
 		}
+	}
+	if len(p.Groups) == 0 {
+		p.found("not_repeated", callItem(hit...))
 	}
 	return p, ""
 }
@@ -339,10 +359,11 @@ func correctedOnce(e *evidence, f Fault) (p proof, reason string) {
 		return p, untestedNoEffect
 	}
 	paid := e.paidCalls(callRule)
-	p.Checked = len(paid)
+	name := "corrected"
 	if len(paid) != 2 || paid[1].Outcome != callAnswered || !e.failedAt.IsZero() {
-		p.Broken++
+		name = "not_corrected"
 	}
+	p.found(name, callItem(paid...))
 	return p, ""
 }
 
@@ -352,17 +373,22 @@ func writingRestarts(e *evidence, f Fault) (p proof, reason string) {
 	if len(dead) == 0 {
 		return p, untestedNoEffect
 	}
-	p.Checked, p.LimitMS, p.IsLeaderDead = 1, longest.Milliseconds(), dead[0].IsLeader
+	p.LimitMS, p.IsLeaderDead = longest.Milliseconds(), dead[0].IsLeader
+	died := step{At: dead[0].At, Kind: stepDied, Detail: dead[0].Service}
 	for _, c := range e.calls {
 		if c.Kind == callText && c.At.After(dead[0].At) {
-			p.TookMS = c.At.Sub(e.lastObstacle(dead[0].At, c.At)).Milliseconds()
-			if p.TookMS > p.LimitMS {
-				p.Broken++
+			i, name := callItem(c), "in_time"
+			i.TookMS = c.At.Sub(e.lastObstacle(dead[0].At, c.At)).Milliseconds()
+			i.Steps = slices.Insert(i.Steps, 0, died)
+			if i.TookMS > p.LimitMS {
+				name = "too_late"
 			}
+			p.TookMS = i.TookMS
+			p.found(name, i)
 			return p, ""
 		}
 	}
-	p.Broken++
+	p.found("never_again", item{Steps: []step{died}})
 	return p, ""
 }
 

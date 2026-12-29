@@ -1,0 +1,190 @@
+{
+  "at_most_three": [
+    "one_message",
+    "two_messages",
+    "three_messages",
+    "more_messages",
+    "no_result",
+    "wrong_result",
+    "not_hit"
+  ],
+  "campaign_ready": [
+    "not_ready",
+    "ready"
+  ],
+  "cancel_stops_rest": [
+    "sent_after_cancel",
+    "still_waits",
+    "cancelled_wrong",
+    "skipped",
+    "cancelled_right",
+    "sent_before"
+  ],
+  "closing_stops_message": [
+    "not_stopped",
+    "skipped_in_time",
+    "sent_anyway"
+  ],
+  "completes_itself": [
+    "completed",
+    "not_completed"
+  ],
+  "consent_closes": [
+    "consent_still_open",
+    "consent_closed"
+  ],
+  "consent_respected": [
+    "closed_before",
+    "consent_open",
+    "stopped_by_consent",
+    "closed_on_the_way"
+  ],
+  "corrected_once": [
+    "not_corrected",
+    "corrected"
+  ],
+  "counted_once": [
+    "counted_wrong",
+    "counted_right"
+  ],
+  "error_shown": [
+    "error_late",
+    "error_never",
+    "wrong_repeats",
+    "error_in_time"
+  ],
+  "found_by_asking": [
+    "not_found",
+    "found_by_asking"
+  ],
+  "goes_on": [
+    "too_late",
+    "never_again",
+    "in_time",
+    "nobody_left"
+  ],
+  "half_batch_settled": [
+    "batch_unsettled",
+    "person_unsettled",
+    "asked_for_nothing",
+    "person_settled",
+    "nothing_to_ask",
+    "batch_settled"
+  ],
+  "launched_once": [
+    "launched_again",
+    "launched_first",
+    "refused_again"
+  ],
+  "missed_results_found": [
+    "not_found",
+    "found_by_asking"
+  ],
+  "never_stops": [
+    "long_pause",
+    "short_pause"
+  ],
+  "no_needless_paid_call": [
+    "needless_call",
+    "needed_call"
+  ],
+  "no_second_message": [
+    "needless_second",
+    "one_message",
+    "allowed_repeat",
+    "judged_elsewhere"
+  ],
+  "nobody_failed": [
+    "gave_up",
+    "delivered",
+    "failed",
+    "skipped",
+    "no_result",
+    "refused_by_plan"
+  ],
+  "nobody_lost": [
+    "lost",
+    "stranger",
+    "target_differs",
+    "delivered",
+    "failed",
+    "skipped",
+    "judged_elsewhere"
+  ],
+  "not_repeated": [
+    "tried_again",
+    "address_open",
+    "one_try_closed"
+  ],
+  "not_repeated_by_itself": [
+    "repeated_by_itself",
+    "not_repeated"
+  ],
+  "numbers_match": [
+    "rows_differ",
+    "screen_differs",
+    "rows_match",
+    "screen_matches"
+  ],
+  "only_they_fail": [
+    "refused_not_failed",
+    "refused_and_failed",
+    "not_hit"
+  ],
+  "only_this_channel_stops": [
+    "cancelled_wrong",
+    "stopped_too",
+    "cancelled_right",
+    "went_on"
+  ],
+  "results_found": [
+    "not_found",
+    "planned_wrong",
+    "found_by_asking",
+    "planned_right"
+  ],
+  "resumes": [
+    "too_late",
+    "never_again",
+    "in_time",
+    "nobody_left"
+  ],
+  "retry_completes": [
+    "not_ready",
+    "ready"
+  ],
+  "spaced_retries": [
+    "retried_early",
+    "fourth_repeat",
+    "others_waited",
+    "reached_on_retry",
+    "not_reached",
+    "one_try"
+  ],
+  "waits_a_minute": [
+    "did_not_wait",
+    "waited_a_minute"
+  ],
+  "waits_as_asked": [
+    "too_early",
+    "waited_seconds",
+    "waited_until_date"
+  ],
+  "waits_openly": [
+    "cancelled",
+    "silent",
+    "not_cancelled",
+    "reason_shown"
+  ],
+  "within_speed": [
+    "over_limit",
+    "within_limit",
+    "refused_for_speed"
+  ],
+  "writing_restarts": [
+    "too_late",
+    "never_again",
+    "in_time",
+    "nobody_left"
+  ]
+}

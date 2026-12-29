@@ -31,6 +31,8 @@ ADR 0013'teki "ek servis yok" kararıyla çelişmez: orada aynı iş ek servis o
 - **İzin değiştiriciyi kapatmak:** Yeni bir ayar yolu gerektirir ve sistemi gerçeğinden uzaklaştırır.
 - **Sabit süre bekleyip bitirmek:** Kısa süre eksik kanıt, uzun süre boş bekleme üretir. Her şeyin susması beklenir.
 - **Provider dönüşünde 90 saniye sözü:** Hesaplanan en kötü durum 88 saniyedir; sağlam sistemde ✗ verebilirdi. Bağlanma sınırını indirmek yavaş ama çalışan bağlantıyı kesebilir, en uzun beklemeyi 45 saniyeye indirmek provider'a daha sık yük bindirir. Söz 100 saniye oldu.
+- **Yalnızca bozulan sözde örnek kimlik göstermek:** İlk biçim buydu. "Tutuldu, 299 kişi denetlendi" cümlesi kimin kaç mesaj aldığını söylemiyordu; "en fazla 3 mesaj" sözü 2 SMS ve 1 email sanıldı.
+- **Sorunu olmayan kişileri de listelemek:** 8.000 kişinin listesi sorunlu olanı gizler ve dosyayı büyütür (grup başına 50 kişiyle bile 159 KB). Onların yalnızca sayısı yazılır.
 - **Kendiliğinden yeniden denemek:** Tekrar, gerçek bir hatayı gizleyebilir.
 
 ## Kayıt, ekran ve gözlemde elenen seçenekler

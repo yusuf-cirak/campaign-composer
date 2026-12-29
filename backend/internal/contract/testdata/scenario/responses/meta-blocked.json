@@ -7,6 +7,7 @@
     "no_second_message",
     "numbers_match",
     "consent_respected",
+    "within_speed",
     "completes_itself"
   ],
   "ai_promises": [
@@ -136,6 +137,25 @@
     {
       "kind": "no_reply",
       "title": "Alıp yanıt vermeme",
+      "channels": [
+        "sms",
+        "email"
+      ],
+      "durations": [
+        30,
+        60,
+        300
+      ],
+      "promises": [
+        "found_by_asking"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": false
+    },
+    {
+      "kind": "connection_lost",
+      "title": "Kabul edip bağlantıyı koparma",
       "channels": [
         "sms",
         "email"
@@ -378,6 +398,18 @@
       "is_blocking": false
     },
     {
+      "kind": "approved_again",
+      "title": "Onayın tekrar gelmesi",
+      "channels": [],
+      "durations": [],
+      "promises": [
+        "launched_once"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": false
+    },
+    {
       "kind": "worker_death",
       "title": "worker ölümü",
       "channels": [
@@ -505,6 +537,184 @@
   ],
   "workers": 3,
   "presets": [
+    {
+      "id": "approved_twice",
+      "seconds": 57,
+      "faults": [
+        {
+          "id": "approval",
+          "kind": "approved_again",
+          "at": 10
+        }
+      ]
+    },
+    {
+      "id": "many_workers",
+      "seconds": 127,
+      "faults": [
+        {
+          "id": "worker",
+          "kind": "worker_death",
+          "channel": "sms",
+          "at": 10,
+          "seconds": 60,
+          "count": 1,
+          "moment": "accepted"
+        }
+      ]
+    },
+    {
+      "id": "consent_withdrawn",
+      "seconds": 61,
+      "faults": [
+        {
+          "id": "sms",
+          "kind": "consent_closed",
+          "channel": "sms",
+          "at": 5
+        },
+        {
+          "id": "email",
+          "kind": "consent_closed",
+          "channel": "email",
+          "at": 5
+        }
+      ]
+    },
+    {
+      "id": "retry_after",
+      "seconds": 87,
+      "faults": [
+        {
+          "id": "sms",
+          "kind": "rate_limited",
+          "channel": "sms",
+          "at": 5,
+          "seconds": 30
+        },
+        {
+          "id": "email",
+          "kind": "rate_limited",
+          "channel": "email",
+          "at": 5,
+          "seconds": 30
+        }
+      ]
+    },
+    {
+      "id": "errors_and_delay",
+      "seconds": 94,
+      "faults": [
+        {
+          "id": "error",
+          "kind": "server_error",
+          "channel": "sms",
+          "at": 5,
+          "seconds": 30
+        },
+        {
+          "id": "outage",
+          "kind": "unavailable",
+          "channel": "email",
+          "at": 5,
+          "seconds": 30
+        },
+        {
+          "id": "late_sms",
+          "kind": "webhook_late",
+          "channel": "sms",
+          "at": 0,
+          "seconds": 60
+        },
+        {
+          "id": "late_email",
+          "kind": "webhook_late",
+          "channel": "email",
+          "at": 0,
+          "seconds": 60
+        }
+      ]
+    },
+    {
+      "id": "connection_lost",
+      "seconds": 89,
+      "faults": [
+        {
+          "id": "sms",
+          "kind": "connection_lost",
+          "channel": "sms",
+          "at": 5,
+          "seconds": 30
+        },
+        {
+          "id": "email",
+          "kind": "connection_lost",
+          "channel": "email",
+          "at": 5,
+          "seconds": 30
+        }
+      ]
+    },
+    {
+      "id": "case_together",
+      "seconds": 167,
+      "faults": [
+        {
+          "id": "approval",
+          "kind": "approved_again",
+          "at": 10
+        },
+        {
+          "id": "consent_sms",
+          "kind": "consent_closed",
+          "channel": "sms",
+          "at": 5
+        },
+        {
+          "id": "consent_email",
+          "kind": "consent_closed",
+          "channel": "email",
+          "at": 5
+        },
+        {
+          "id": "limit",
+          "kind": "rate_limited",
+          "channel": "sms",
+          "at": 5,
+          "seconds": 30
+        },
+        {
+          "id": "error",
+          "kind": "server_error",
+          "channel": "sms",
+          "at": 35,
+          "seconds": 30
+        },
+        {
+          "id": "late",
+          "kind": "webhook_late",
+          "channel": "sms",
+          "at": 0,
+          "seconds": 60
+        },
+        {
+          "id": "connection",
+          "kind": "connection_lost",
+          "channel": "email",
+          "at": 5,
+          "seconds": 30
+        },
+        {
+          "id": "worker",
+          "kind": "worker_death",
+          "channel": "email",
+          "at": 40,
+          "seconds": 60,
+          "count": 1,
+          "moment": "accepted"
+        }
+      ]
+    },
     {
       "id": "ai_error",
       "seconds": 5,

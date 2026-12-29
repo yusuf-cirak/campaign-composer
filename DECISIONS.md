@@ -866,13 +866,13 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 **Karar:** Test eden kişi ekranda arıza seçer. Koşu kendi kampanyasını gerçek sistemde gönderir, arızaları gerçekten üretir ve sonunda her sözün yanına sonucunu ve kanıtını yazar. Mod `docker compose up` ile açık gelir. Aynı anda tek koşu olur.
 
 - **Dört sonuç:** ✗ (bozuldu), "denenmedi", "bilinen sınır", ✓ (tutuldu). Koşunun sonucu bu sırada en kötüsüdür. Arıza etki etmediyse veya kanıt eksikse ✓ yazılmaz; kanıtlanmış ihlal her zaman ✗ olur.
-- **Ortak sözler:** Kimse kaybolmaz. Kimseye aynı kanaldan iki mesaj gitmez. Ekrandaki sayı provider'ın kaydıyla aynıdır. İzni son kontrolde kapalı olana mesaj gitmez. Kampanya kendiliğinden tamamlanır.
+- **Ortak sözler:** Kimse kaybolmaz. Kimseye aynı kanaldan iki mesaj gitmez. Ekrandaki sayı provider'ın kaydıyla aynıdır. İzni son kontrolde kapalı olana mesaj gitmez. Kanaldan saniyede en fazla 100 mesaj gider. Kampanya kendiliğinden tamamlanır.
 - **Her arızanın kendi sözü** vardır; süreli olanlar: `worker` ölümünden sonra en geç 2,5 dakika, Postgres dönünce en geç 2,5 dakika, provider kesintisi bitince en geç 100 saniye. Valkey veya `api` tek başına ölünce gönderim hiç durmaz. Tam liste [spec §14](docs/spec.md)'tedir.
-- **"Hepsini çalıştır"** her arızayı en az bir kez deneyen 18 koşudur (ölçüldü: 37 dakika).
+- **"Hepsini çalıştır"** her arızayı en az bir kez deneyen 25 koşudur (yaklaşık 48 dakika). Case metninin adıyla istediği altı durumun her biri ayrı koşudur, yedincisi hepsini birden dener.
 
 **Neden:** Dayanıklılık yalnızca testte veya belgede kalırsa onu deneyen kişi göremez. Yeşil işaret ancak arızanın etki ettiği de kanıtlanırsa anlam taşır.
 
-**Bilinen sınır:** Provider isteği çok geç işlerse kişi en fazla 3 mesaj alır (D22). Arızalar o sırada gönderilen diğer kampanyaları da etkiler; ekran bunu yazar.
+**Bilinen sınır:** Provider isteği çok geç işlerse aynı mesaj bir kişiye aynı kanaldan en fazla 3 kez gider (D22). Arızalar o sırada gönderilen diğer kampanyaları da etkiler; ekran bunu yazar.
 
 **Elenen seçenekler:** [ADR 0036](docs/adr/0036-senaryo-modu.md)
 
@@ -909,6 +909,8 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 - **Hüküm** kanıtı alıp sonuç dönen saf bir fonksiyondur. Her sözün, sağlam kanıtı tek yerinden bozan bir testi vardır; bozma örneği olmayan söz `make test`'i düşürür.
 - **İzin:** Mesajın `batch_id` değerindeki saatten önce kapanmış izne mesaj gittiyse ✗ olur. Sonra kapandıysa hüküm verilmez, sayısı yazılır. Bu saatten önceki son 1 saniye de "sonra" sayılır: değişikliğin damgası commit'ten öncedir, kontrol onu henüz göremez.
+
+- **Kanıt okunur:** Hüküm sayıları kişi listelerinden toplanır, ayrıca tutulmaz. Ekran her sözün ne demek olduğunu, kaç kişinin hangi sonuca düştüğünü gösterir. Kişiler yalnızca sorun varsa, gönderim kimliği ve adımlarıyla listelenir (grup başına ilk 50). Aynı liste loga da yazılır.
 
 **Neden:** Yalnızca toplamlara bakmak, birine iki mesaj gidip öbürüne hiç gitmemesini göstermez. Hiç ✗ vermeyen denetim de yeşil görünür.
 

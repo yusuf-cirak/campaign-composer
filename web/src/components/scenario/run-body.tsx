@@ -13,9 +13,11 @@ import {
   resultNames,
   results,
 } from '@/lib/scenario-texts'
+import { explain, proofLine } from '@/lib/scenario-proof'
 import { channelFlow, clockOf, faultSpan, promiseTimer, runLength } from '@/lib/scenario-timeline'
 import { cn } from '@/lib/utils'
 import { useServerNow } from '@/live/server-clock'
+import { Proof, Received } from './promise-proof'
 import { ResultMark } from './result-mark'
 import { FaultBlock, Flow, Timeline, TimelineRow } from './timeline'
 
@@ -61,6 +63,7 @@ export function RunBody({ meta, run }: Props) {
           </TimelineRow>
         ))}
       </Timeline>
+      <Received run={run} />
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
         <Promises meta={meta} run={run} elapsed={elapsed} />
         <Events meta={meta} run={run} />
@@ -173,7 +176,7 @@ function Promises({ meta, run, elapsed }: Props & { elapsed: number }) {
 }
 
 function PromiseRow({ meta, run, verdict, elapsed }: Props & { verdict: Verdict; elapsed: number }) {
-  const { promise, result, limit_ms, samples } = verdict
+  const { promise, result, limit_ms, groups } = verdict
   const fault = run.faults.find((f) => f.id === verdict.fault)
   return (
     <li className="grid grid-cols-[1.25rem_1fr] gap-x-3 border-t py-2">
@@ -183,27 +186,15 @@ function PromiseRow({ meta, run, verdict, elapsed }: Props & { verdict: Verdict;
           {promiseText(promise)}
           {fault ? <span className="font-normal text-muted-foreground"> ({titleOf(meta, fault)})</span> : null}
         </p>
+        <p className="max-w-prose text-sm text-muted-foreground">{explain(promise)}</p>
         {result ? (
-          <p className="text-sm text-muted-foreground">
-            <b className="font-semibold text-foreground">{resultNames[result]}.</b> {evidence(verdict)}
+          <p className="mt-1 text-sm">
+            <b className="font-semibold">{resultNames[result]}.</b> {evidence(verdict)}
           </p>
         ) : (
           <PromiseProgress timer={limit_ms ? promiseTimer(run, verdict, elapsed) : null} limit={(limit_ms ?? 0) / 1000} />
         )}
-        {samples.length > 0 ? (
-          <details className="text-sm">
-            <summary className="w-fit cursor-pointer py-1 underline underline-offset-4">
-              Örnek gönderim kimlikleri ({samples.length})
-            </summary>
-            <ul>
-              {samples.map((id) => (
-                <li key={id}>
-                  <code className="wrap-anywhere">{id}</code>
-                </li>
-              ))}
-            </ul>
-          </details>
-        ) : null}
+        <Proof groups={groups} meta={meta} run={run} />
       </div>
     </li>
   )
@@ -236,7 +227,15 @@ function Events({ meta, run }: Props) {
   }
   const lines = run.events.flatMap((event) => {
     const text = eventText(event, titleOfFault)
-    return text ? [{ key: `${event.at} ${text}`, seconds: at(event.at), text, isStrong: isOfFault(event) }] : []
+    if (!text) return []
+    const seconds = at(event.at)
+    const line = { key: `${event.at} ${text}`, seconds, text, isStrong: isOfFault(event), details: [] as string[] }
+    if (event.kind === 'promises_checked')
+      line.details = run.promises.map((v) => {
+        const proof = proofLine(v)
+        return `${promiseText(v.promise)}: ${v.result ? resultNames[v.result].toLocaleLowerCase('tr') : ''}${proof ? `. ${proof}` : ''}`
+      })
+    return [line]
   })
   // Several faults may end with the same message.
   const once = [...new Map(lines.map((line) => [line.key, line])).values()]
@@ -246,10 +245,19 @@ function Events({ meta, run }: Props) {
         Olaylar
       </h2>
       <ol reversed className="mt-1 text-sm">
-        {once.toSorted((a, b) => b.seconds - a.seconds).map(({ key, seconds, text, isStrong }) => (
+        {once.toSorted((a, b) => b.seconds - a.seconds).map(({ key, seconds, text, isStrong, details }) => (
           <li key={key} className="grid grid-cols-[2.75rem_1fr] gap-2 border-t py-1.5">
             <span className="text-muted-foreground tabular-nums">{clock(seconds)}</span>
-            <span className={cn(isStrong && 'font-semibold')}>{text}</span>
+            <div className={cn(isStrong && 'font-semibold')}>
+              {text}
+              {details.length > 0 ? (
+                <ul className="mt-1 grid gap-1 text-muted-foreground">
+                  {details.map((detail, i) => (
+                    <li key={i}>{detail}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
           </li>
         ))}
       </ol>

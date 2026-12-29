@@ -19,8 +19,9 @@ const (
 	unclearRefusal  = "unclear_refusal"
 	refusedCampaign = "refused_campaign"
 	refusedPeople   = "refused_people"
-	noReply         = "no_reply" // accepts and never answers
-	tooLate         = "too_late" // accepts long after the caller left
+	noReply         = "no_reply"        // accepts and never answers
+	connectionLost  = "connection_lost" // accepts and hangs up without an answer
+	tooLate         = "too_late"        // accepts long after the caller left
 
 	// These keep one request waiting until it is released.
 	holdBefore = "hold_before_accept"
@@ -47,7 +48,7 @@ const (
 const lateFactor = 15
 
 var answerFaults = []string{
-	rateLimited, unavailable, serverError, unauthorized, unclearRefusal, refusedCampaign, refusedPeople, noReply, tooLate,
+	rateLimited, unavailable, serverError, unauthorized, unclearRefusal, refusedCampaign, refusedPeople, noReply, connectionLost, tooLate,
 }
 
 // personFaults hit a fixed number of people, in this order.
@@ -71,7 +72,7 @@ var bothChannels = []string{"sms", "email"}
 var faultChannels = map[string][]string{
 	rateLimited: bothChannels, unavailable: bothChannels, serverError: bothChannels, unauthorized: bothChannels,
 	unclearRefusal: bothChannels, refusedCampaign: bothChannels, refusedPeople: bothChannels, noReply: bothChannels,
-	tooLate: bothChannels, holdBefore: bothChannels, holdAfter: bothChannels, unreachable: {""},
+	connectionLost: bothChannels, tooLate: bothChannels, holdBefore: bothChannels, holdAfter: bothChannels, unreachable: {""},
 	refusedText: bothChannels, unknownError: bothChannels, phoneOff: {"sms"}, landline: {"sms"}, stopReply: {"sms"},
 	spam: {"email"}, webhookLate: bothChannels, webhookDuplicate: bothChannels, webhookShuffled: {"email"},
 	webhookLost: bothChannels,
@@ -453,6 +454,12 @@ type arrival struct {
 	Answer string `json:"answer"`
 	// RetryAt is when the caller may come back after "rate_limited".
 	RetryAt *time.Time `json:"retry_at"`
+	// RetryAfter is the header as it was sent: seconds or a date.
+	RetryAfter string `json:"retry_after,omitzero"`
+	// Count is how many people the request is for.
+	Count int `json:"count"`
+	// IsTooFast: it was refused because of the limit of a second, not by the plan.
+	IsTooFast bool `json:"is_too_fast,omitzero"`
 }
 
 const (

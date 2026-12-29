@@ -59,6 +59,30 @@ const summary = {
 }
 export const RunSummary = z.object(summary)
 
+const Step = z.object({ at: instant, kind: z.string(), detail: z.string().optional(), code: z.string().optional() })
+
+/** A person, request, channel or number. A person is only a delivery id. */
+const Item = z.object({
+  delivery: z.string().optional(),
+  batch: z.string().optional(),
+  channel: Channel.optional(),
+  status: z.string().optional(),
+  reason: z.string().optional(),
+  name: z.string().optional(),
+  values: z.array(z.int()).optional(),
+  took_ms: z.int().optional(),
+  steps: z.array(Step).optional(),
+})
+
+const Group = z.object({
+  name: z.string(),
+  /** What the group means for the promise; empty when it is only told. */
+  result: z.string(),
+  count,
+  /** The first ones only. */
+  items: z.array(Item),
+})
+
 export const Verdict = z.object({
   promise: z.string(),
   fault: z.string().optional(),
@@ -73,7 +97,8 @@ export const Verdict = z.object({
   limit_ms: count.optional(),
   planned_ms: count.optional(),
   is_leader_dead: z.boolean().optional(),
-  samples: z.array(z.string()),
+  /** Where everything ended that was looked at. The numbers above are added up from them. */
+  groups: z.array(Group),
 })
 
 export const Run = z.object({
@@ -131,6 +156,8 @@ export const Run = z.object({
     }),
   ),
   promises: z.array(Verdict),
+  /** People by the number of messages that reached them: 0, 1, 2, 3, more. Empty before the judgement. */
+  received: z.array(z.object({ channel: Channel, people: z.array(count).length(5) })),
 })
 
 /** All presets, one after the other. It lives at the same addresses as a run. */
