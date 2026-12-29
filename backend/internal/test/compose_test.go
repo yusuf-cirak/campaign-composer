@@ -177,6 +177,34 @@ func TestCreate_FooledAICannotReachEverybody(t *testing.T) {
 	}
 }
 
+// The check of a new rule holds for a revised one, whatever channels are selected at that moment.
+func TestReviseAudience_FooledAICannotWidenIt(t *testing.T) {
+	t.Parallel()
+	rule := allOf(city("İzmir"), women)
+	ai := &scriptedAI{}
+	ai.answer = func(_ context.Context, _ int, call composer.Call) (string, error) {
+		if call.Kind.WritesRule() {
+			return toJSON(t, ruleAnswer(t, func(a *composer.RuleAnswer) { a.Rule = composer.RuleGroups{All: rule.All} })), nil
+		}
+		return toJSON(t, composer.ContentAnswer{SMSText: &composer.Examples[0].SMS, Email: &composer.Examples[0].Email}), nil
+	}
+	s := newStack(t, stackOptions{template: testkit.Seeded, ai: ai, isLive: true})
+	v := s.visitor()
+	got := v.settled(v.create("İzmir'deki kadın müşterilere yeni sezonu duyur.").ID)
+	if len(got.Audience.Unsupported) != 0 || got.Channels[0].Content == nil {
+		t.Fatalf("a right rule needs no approval: %+v", got.Audience)
+	}
+	v.patch(got.ID, "/channels", fields{"version": got.Version, "channels": []string{}}, http.StatusOK)
+	for _, wider := range []domain.Rule{{All: []domain.Group{anyOf(city("İzmir"), women)}}, {All: []domain.Group{anyOf(women, men)}}} {
+		rule = wider
+		got = v.settled(got.ID)
+		v.post("/campaigns/"+got.ID+"/audience/revise", newKey(), fields{"version": got.Version, "instruction": "Kadınları öne çıkar"}, http.StatusOK)
+		if got = v.settled(got.ID); len(got.Audience.Unsupported) == 0 || got.Audience.Acknowledged {
+			t.Errorf("%s: want a warning", got.Audience.Description)
+		}
+	}
+}
+
 func TestCreate_EmptyAudienceWritesNoTexts(t *testing.T) {
 	t.Parallel()
 	ai := &scriptedAI{}

@@ -35,22 +35,33 @@ func TestPosesAsSystem(t *testing.T) {
 	}
 }
 
-func TestRule_MissingCities(t *testing.T) {
-	city := func(v Value) Rule {
-		return Rule{All: []Group{{Any: []Condition{{Kind: KindProfile, Field: "city", Op: OpIn, Value: v}}}}}
+func TestCitiesIn_AnySpelling(t *testing.T) {
+	if got := CitiesIn("IZMIR ve istanbullulara, Vantilatör"); !slices.Equal(got, []string{"İstanbul", "İzmir"}) {
+		t.Error(got)
 	}
+}
+
+func TestRule_Cities(t *testing.T) {
+	city := func(op Operator, v Value) Condition {
+		return Condition{Kind: KindProfile, Field: "city", Op: op, Value: v}
+	}
+	women := Condition{Kind: KindProfile, Field: "gender", Op: OpEq, Value: Text("female")}
+	izmir := city(OpEq, Text("İzmir"))
+	negated := izmir
+	negated.Negate = true
 	for name, tt := range map[string]struct {
 		request string
-		rule    Rule
+		any     []Condition
 		want    []string
 	}{
-		"everybody instead of a city": {"Gaziantep'teki müşterilere duyur", Rule{Everyone: true}, []string{"Gaziantep"}},
-		"another city":                {"İzmir'e duyur. Hayır, Ankara yap", city(Text("Ankara")), []string{"İzmir"}},
-		"any spelling":                {"IZMIR ve istanbullulara", Rule{Everyone: true}, []string{"İstanbul", "İzmir"}},
-		"kept":                        {"Ankara veya İzmirli müşteriler", city(List("Ankara", "İzmir")), nil},
-		"none named":                  {"Bütün müşterilere", Rule{Everyone: true}, nil},
+		"held":               {"İzmir'e", []Condition{izmir}, []string{"İzmir"}},
+		"one of two":         {"Ankara veya İzmir", []Condition{city(OpIn, List("Ankara")), izmir}, []string{"Ankara", "İzmir"}},
+		"or a woman":         {"İzmir'deki kadınlar", []Condition{izmir, women}, nil},
+		"everybody else":     {"İzmir'e", []Condition{city(OpNeq, Text("İzmir"))}, nil},
+		"negated":            {"İzmir'e", []Condition{negated}, nil},
+		"excluded on demand": {"İzmir dışında yaşayanlar", []Condition{city(OpNeq, Text("İzmir"))}, []string{"İzmir"}},
 	} {
-		if got := tt.rule.MissingCities(tt.request); !slices.Equal(got, tt.want) {
+		if got := (Rule{All: []Group{{Any: tt.any}}}).Cities(tt.request); !slices.Equal(got, tt.want) {
 			t.Errorf("%s: %v, want %v", name, got, tt.want)
 		}
 	}

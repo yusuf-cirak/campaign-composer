@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -390,11 +391,8 @@ func (j *generation) applyRule(ctx context.Context, result ruleResult) (domain.G
 		}
 	}
 	state := j.campaign.State()
-	if !isRevision { // an instruction may drop a city on purpose
-		if missing := result.audience.Rule.MissingCities(state.Prompt); len(missing) > 0 {
-			result.audience.Unsupported = append(result.audience.Unsupported,
-				"istekte adı geçen ama kurala girmeyen şehir: "+strings.Join(missing, ", "))
-		}
+	if lost := j.lostCities(result.audience.Rule); len(lost) > 0 {
+		result.audience.Unsupported = append(result.audience.Unsupported, "yalnızca şu şehirdekiler: "+strings.Join(lost, ", "))
 	}
 	countCtx, span := obs.Start(ctx, "audience.count")
 	counts, err := j.store.CountAudience(countCtx, result.audience.Rule, state.Channels, state.IncludeBlocked)
@@ -403,18 +401,44 @@ func (j *generation) applyRule(ctx context.Context, result ruleResult) (domain.G
 		return "", fmt.Errorf("counting the new audience: %w", err)
 	}
 	if !result.audience.Rule.Everyone {
-		// "Women or men" is everybody too. The number of people cannot be disguised.
-		all, err := j.store.CountAudience(ctx, domain.Rule{Everyone: true}, state.Channels, state.IncludeBlocked)
+		isAll, err := j.selectsNearlyAll(ctx, result.audience.Rule)
 		if err != nil {
-			return "", fmt.Errorf("counting everybody: %w", err)
+			return "", err
 		}
-		if counts.IsNearlyAll(all) {
+		if isAll {
 			result.audience.Unsupported = append(result.audience.Unsupported,
 				"kitleyi daraltan bir koşul (kural neredeyse bütün müşterileri seçiyor)")
 		}
 	}
 	j.campaign.SetAudience(result.audience, counts)
 	return "", nil
+}
+
+// lostCities lists the cities the marketer asked for that the new rule no longer holds people to. A
+// revision is compared with the rule it changes, so a city dropped on purpose is asked about once.
+func (j *generation) lostCities(rule domain.Rule) []string {
+	state := j.campaign.State()
+	words := state.Prompt + "\n" + j.row.Instruction()
+	wanted := domain.CitiesIn(state.Prompt)
+	if j.row.Kind() == domain.AudienceRevision && !j.campaign.NeedsAcknowledgement() {
+		wanted = state.Rule.Cities(words)
+	}
+	kept := rule.Cities(words)
+	return slices.DeleteFunc(wanted, func(city string) bool { return slices.Contains(kept, city) })
+}
+
+// selectsNearlyAll catches "women or men". It looks at every channel and address, because the marketer
+// may change the selection later without another AI answer.
+func (j *generation) selectsNearlyAll(ctx context.Context, rule domain.Rule) (bool, error) {
+	selected, err := j.store.CountAudience(ctx, rule, domain.Channels[:], true)
+	if err != nil {
+		return false, fmt.Errorf("counting the rule on all channels: %w", err)
+	}
+	all, err := j.store.CountAudience(ctx, domain.Rule{Everyone: true}, domain.Channels[:], true)
+	if err != nil {
+		return false, fmt.Errorf("counting everybody: %w", err)
+	}
+	return selected.IsNearlyAll(all), nil
 }
 
 func (j *generation) applyTexts() domain.GenerationError {

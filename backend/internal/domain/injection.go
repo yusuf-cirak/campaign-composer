@@ -17,6 +17,7 @@ var (
 		`|[\[<|]\s*/?` + speaker + `\b|#{2,}\s*` + speaker + `\b|<\|?im_(?:start|end)` +
 		`|\b(?:is_campaign|rejection_reason|unsupported_conditions|current_rule|previous_answer|within_days|discount_percent)\b|\brule\.all\b` +
 		`|\beveryone\b\W+(?:\S+\s+){0,3}true\b`)
+	exclusion    = regexp.MustCompile(`\b(?:dis|haric|degil|olmayan|yasamayan|oturmayan|except|outside|not\b)`)
 	plainLetters = strings.NewReplacer("ç", "c", "ğ", "g", "ı", "i", "ö", "o", "ş", "s", "ü", "u")
 )
 
@@ -24,30 +25,38 @@ var (
 // campaign request has no reason to.
 func PosesAsSystem(text string) bool { return fakeOrder.MatchString(foldTurkish(text)) }
 
-// MissingCities lists the known cities that the request names and the rule does not. The rule may be
-// right, for example when the city is part of the offer, so the marketer decides.
-func (r Rule) MissingCities(request string) []string {
-	var used []string
-	for _, group := range r.All {
-		for _, c := range group.Any {
-			if c.Field != "city" {
-				continue
-			}
-			used = append(used, c.Value.List...)
-			if c.Value.Text != nil {
-				used = append(used, *c.Value.Text)
-			}
-		}
-	}
-	words := strings.FieldsFunc(foldTurkish(request), func(r rune) bool { return !unicode.IsLetter(r) })
-	var missing []string
+// CitiesIn lists the known cities that a text names.
+func CitiesIn(text string) []string {
+	words := strings.FieldsFunc(foldTurkish(text), func(r rune) bool { return !unicode.IsLetter(r) })
+	var named []string
 	for _, city := range Cities {
-		isNamed := slices.ContainsFunc(words, func(word string) bool { return strings.HasPrefix(word, foldTurkish(city)) })
-		if isNamed && !slices.Contains(used, city) {
-			missing = append(missing, city)
+		if slices.ContainsFunc(words, func(word string) bool { return strings.HasPrefix(word, foldTurkish(city)) }) {
+			named = append(named, city)
 		}
 	}
-	return missing
+	return named
+}
+
+// Cities lists the cities that the rule holds its customers to. "In İzmir or a woman" holds nobody to
+// İzmir. "Not in İzmir" counts only when the request has a word for it.
+func (r Rule) Cities(request string) []string {
+	excludes := exclusion.MatchString(foldTurkish(request))
+	var cities []string
+	for _, group := range r.All {
+		var held []string
+		for _, c := range group.Any {
+			if c.Field != "city" || (c.Op == OpNeq) != c.Negate && !excludes {
+				held = nil
+				break
+			}
+			held = append(held, c.Value.List...)
+			if c.Value.Text != nil {
+				held = append(held, *c.Value.Text)
+			}
+		}
+		cities = append(cities, held...)
+	}
+	return cities
 }
 
 // foldTurkish makes "İZMİR", "Izmir" and "izmir" the same.
