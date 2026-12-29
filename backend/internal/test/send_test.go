@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"smart-campaign-composer/internal/application/composer"
 	"smart-campaign-composer/internal/application/delivery"
 	"smart-campaign-composer/internal/domain"
 	"smart-campaign-composer/internal/infrastructure/river"
@@ -105,6 +106,73 @@ func TestSend_FiveThousandPeopleAndFiveWorkers(t *testing.T) {
 	if len(owners) != 5050 || len(times) != 5050 || seen[big] != 5000 || seen[small] != 50 {
 		t.Errorf("the provider accepted %v, %d different people, for %d deliveries", seen, len(times), len(owners))
 	}
+}
+
+func TestSend_TwentyCampaignsLaunchedAtOnce(t *testing.T) {
+	t.Parallel()
+	const campaigns = 20
+	s := sendStack(t)
+	// A few people a campaign: every one of them then needs a single turn on each channel.
+	testkit.Exec(t, s.db, "UPDATE customer_consents SET allowed = false WHERE customer_id % 20 <> 0")
+	for _, channel := range domain.Channels {
+		s.provider.scenario(channel, fields{}) // results come back, because sms ends only with them
+	}
+	for range 3 {
+		s.work()
+	}
+	var wg sync.WaitGroup
+	visitors, drafts := make([]*visitor, campaigns), make([]state, campaigns)
+	for i := range campaigns {
+		visitors[i] = s.visitor()
+		wg.Go(func() { drafts[i] = visitors[i].create(composer.Examples[0].Prompt) })
+	}
+	wg.Wait()
+	replies := make([]reply, campaigns)
+	for i := range campaigns {
+		wg.Go(func() { replies[i] = visitors[i].launch(drafts[i]) })
+	}
+	wg.Wait()
+	for i, r := range replies {
+		if r.status != http.StatusOK {
+			t.Fatalf("launch %d got %d: %s", i, r.status, r.body)
+		}
+	}
+	testkit.Eventually(t, 2*testWait, "all campaigns to end", func() bool {
+		s.checkCounters()
+		return testkit.Query[int](t, s.db, "SELECT count(*) FROM campaigns WHERE status = 'completed'") == campaigns
+	})
+
+	owners, times := s.campaignOf(), map[string]int{}
+	for _, channel := range domain.Channels {
+		people, turns := map[string]int64{}, map[string]int{}
+		for i, p := range checkLimit(t, s.requestsOf(channel)) {
+			inRequest := map[string]bool{}
+			for _, id := range p.to {
+				people[owners[id]]++
+				times[id]++
+				inRequest[owners[id]] = true
+			}
+			if len(inRequest) != 1 {
+				t.Errorf("%s request %d mixes %d campaigns", channel, i, len(inRequest))
+			}
+			turns[owners[p.to[0]]]++
+		}
+		for _, d := range drafts {
+			if want := d.recipients(channel); want == 0 || people[d.ID] != want || turns[d.ID] != 1 {
+				t.Errorf("%s: %d people in %d turns, the draft counted %d", channel, people[d.ID], turns[d.ID], want)
+			}
+		}
+	}
+	for id, n := range times {
+		if n != 1 {
+			t.Errorf("delivery %s was accepted %d times", id, n)
+		}
+	}
+	if len(times) != len(owners) {
+		t.Errorf("%d of %d people were served", len(times), len(owners))
+	}
+	testkit.Eventually(t, testWait, "every result", func() bool { return s.count("status <> 'delivered'") == 0 })
+	s.checkCounters()
 }
 
 func TestSend_LaunchedCampaignReachesEverybodyCounted(t *testing.T) {

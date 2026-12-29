@@ -650,6 +650,7 @@ DECISIONS.md D28'deki durumlara ek olarak kanıtlanacaklar:
 - Sayaçların toplamı her zaman `deliveries` satır sayısına eşittir.
 - Açık (`sending` veya `cancelling`) kanalda her zaman yapılacak iş vardır. Tek sorgu, her eşzamanlılık testinin sonunda çalışır.
 - Son iki sonuç aynı anda işlenince kanal ve kampanya kapanır.
+- Aynı anda başlatılan 20 kampanya 3 worker ile biter: turlar sırayla alınır, istekler karışmaz, kimse iki mesaj almaz.
 
 ## 13. Bilinçli olarak yapılmayanlar
 
