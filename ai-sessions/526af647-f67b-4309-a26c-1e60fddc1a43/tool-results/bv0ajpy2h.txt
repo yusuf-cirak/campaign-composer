@@ -1,0 +1,416 @@
+ok  	smart-campaign-composer/internal/test	0.381s
+ok  	smart-campaign-composer/internal/infrastructure/postgres	5.154s
+# 08: Gerçekçi mock provider
+
+Status: ready-for-agent
+
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Webhook), §9; D21, D22, D42, D59
+
+## Ne yapılacak
+
+Twilio'yu örnek alan bağımsız SMS ve email servisi. İsteği kabul eder, sonucu imzalı webhook ile sonradan bildirir. Zaman zaman hata, gecikme ve 429 üretir. Testler davranışını senaryoyla belirler.
+
+## Önce bitmesi gerekenler
+
+- [02: Proje iskeleti tek komutla açılır](02-proje-iskeleti.md)
+
+## Dikkat
+
+- Uygulama kodunu paylaşmaz; gerçek bir dış servis gibi davranır.
+
+## Kabul kriterleri
+
+- [ ] Tek içerik ve kişi başına değişken alır, 202 ve `operationId` döner; yanıtta kişi sonucu bulunmaz
+- [ ] Her kişinin sonucunu etiketleriyle birlikte imzalı webhook olarak yollar
+- [ ] Kayan 1 saniyelik pencerede kanal başına 100 alıcıyı aşan istek 429 alır; iki kanal birbirini etkilemez
+- [ ] `Retry-After` hem saniye hem HTTP tarihi olarak döner
+- [ ] `batch_id` sorgusu kabul edilen kişileri ve durumlarını döner; sorgunun hata vermesi senaryoyla üretilebilir
+- [ ] Sorgu varsayılan 50'şer kişi döner ve sayfalama çalışır
+- [ ] Senaryo sorgunun sayfa boyutunu düşürebilir ve seçilen sayfaya hata verdirebilir
+- [ ] Yeniden başlayan mock, tanımadığı eski batch için boş liste değil 503 döner
+- [ ] İstek, hata, sorgu ve webhook ortak örnek dosyalarına, imza sabit örneğe uyar; uygulama paketleri import edilmez
+- [ ] Yeniden denenen webhook yeni zaman damgasıyla imzalanır
+- [ ] Senaryo varken rastgele hata çıkmaz; `DELETE /admin/scenario` normal davranışa döner
+- [ ] "Kabul et ama yanıt verme" durumu üretilebilir
+- [ ] 400 yanıtı hatalı kişiyi göstererek veya göstermeden üretilebilir
+- [ ] Webhook geç, çift, sırasız veya hiç gelmeyecek şekilde ayarlanabilir
+- [ ] Webhook 5xx alınca SMS olayı yeniden yollanmaz, email olayı yollanır
+- [ ] Spec §9'daki bütün kişi sonuçları üretilebilir; kalıcı adres hataları aynı adreste hep aynıdır
+- [ ] Oranlar ayardan gelir; aynı rastgelelik anahtarı aynı sırayı üretir
+- [ ] `/admin` dışarıdan erişilemez
+### D21. Hatalar sınıflarına göre ele alınır
+Hatanın bir kısmı istek yanıtında, kişiye ait olanlar webhook ile sonradan gelir (D43).
+
+| Durum | Davranış | Neden |
+|---|---|---|
+| SMS: telefona ulaşılamadı | 1, 5 ve 15 dakika arayla 3 tekrar, sonra `failed` | Kapalı telefon birkaç saniyede açılmaz |
+| Email: gecikti | Biz tekrar etmeyiz, sonuç beklenir | Twilio [72 saate kadar kendisi dener](https://www.twilio.com/docs/email/concepts/deliverability/deferrals); biz de denersek iki email gidebilir |
+| Kalıcı adres hatası | Tekrar yok, `failed`; adres D45'e göre kapatılır | Tekrar sonucu değiştirmez |
+| STOP | `skipped`, o kanalın izni kapanır | Alıcı mesaj istemiyor |
+| Spam şikâyeti | Gönderim `delivered` kalır, o kanalın izni kapanır | Mesaj ulaşmıştır, kişi yenisini istemiyor |
+| İçerik reddi | Tekrar yok, `failed`; metin herkeste reddedilirse D44 | Aynı metin yine reddedilir |
+| 429 | Kanal `Retry-After` kadar durur, kimsenin hakkı yanmaz | Sorun kişide değil kanalda |
+| 503, bağlantı kurulamadı | Kanal 60 saniyeye kadar uzayan aralıklarla dener, kimsenin hakkı yanmaz | Kesinti sağlam kişileri `failed` yapmamalı |
+| Belirsiz: timeout, 500, 502, 504, çökme | D22 | Gidip gitmediği bilinmiyor |
+| 401, 403 | Kanal durur, alarm verir | Hata bizde; alıcılar `failed` olmamalı |
+| Tüm istek 400, bütün hatalar kişi gösteriyor | O kişiler `failed`, kalanlar yeniden sıraya girer | Bozuk kayıtlar diğerlerini engellemez |
+| Tüm istek 400, neden provider'ın hata biçiminde ama kişi belli değil | Kampanyanın o kanalı iptal edilir (D44) | İstek tek kampanyaya aittir, sorun içeriktedir |
+| Tüm istek reddedildi, neden tanınmıyor: okunamayan 400, 3xx, diğer 4xx | Kanal durur, dakikada bir denenir, kimsenin hakkı yanmaz | Nedeni bilinmeyen hatada geri alınamaz iptal yapılmaz |
+| Batch'teki herkes sonradan tanınmayan hata aldı, kanalda hiç teslim yok | O kişiler `failed`, kanal bir dakika durur | Aynı hatayla binlerce kişi harcanmaz |
+
+Başlatmadan 24 saat sonra hâlâ gönderilememiş kişi `failed` olur. `Retry-After` saniye ve HTTP tarihi formatlarında okunur. Sınıf yalnızca HTTP koduna değil, provider'ın hata koduna da bakılarak seçilir.
+
+**Elenen seçenekler:** [ADR 0010](docs/adr/0010-retry-ve-belirsiz-sonuc.md)
+
+### D22. Belirsiz sonuç önce provider'a sorulur, bulunamazsa tekrar gönderilir
+### D42. Mock provider Twilio'yu örnek alır
+**Karar:** SMS ve email, Twilio'nun toplu gönderim biçimini kullanır: istek başına tek içerik, kişiye özel değişkenler ve etiketler. Yanıt 202 ve `operationId` değeridir; kişilerin sonucu sonradan gelir. Bizim isteğimiz en fazla 100 kişiliktir. Email webhook'u, yine Twilio'nun olan SendGrid'i örnek alır.
+
+**Neden:** Gerçek servisler mesajın telefona ulaştığını istek anında bilmez. Bütün hataları anında dönen bir mock, gerçek hayattaki en zor durumları gizler. İki kanal aynı biçimde çalıştığı için tek istemci yeter.
+
+**Bilinen sınırlar:**
+- Twilio'nun toplu SMS API'si [beta](https://www.twilio.com/docs/bulk-messaging) durumundadır. Yalnızca davranışı örnek alınır.
+- Kişi etiketinin webhook'ta geri geldiği SendGrid'de yazılıdır, Twilio SMS dokümanında bulunamadı. Mock'ta geri geldiği varsayılır.
+
+**Elenen seçenekler:** [ADR 0017](docs/adr/0017-twilio-ornek-alindi.md)
+
+### D59. Provider sözleşmesi tek biçimdir, mock kendi tiplerini yazar
+### D59. Provider sözleşmesi tek biçimdir, mock kendi tiplerini yazar
+**Karar:** SMS ve email aynı istek, sorgu ve webhook biçimini kullanır. Alanlar [spec §9](docs/spec.md)'dadır.
+**Karar:** SMS ve email aynı istek, sorgu ve webhook biçimini kullanır. Alanlar [spec §9](docs/spec.md)'dadır.
+
+
+- **Ayrı kod:** Mock provider uygulamanın tiplerini kullanmaz. İki taraf elle yazılmış aynı örnek JSON dosyalarına ve sabit bir imza örneğine karşı test edilir.
+- **Ayrı kod:** Mock provider uygulamanın tiplerini kullanmaz. İki taraf elle yazılmış aynı örnek JSON dosyalarına ve sabit bir imza örneğine karşı test edilir.
+- **"Bulunamadı"** yalnızca bütün sayfalar okunduktan sonra söylenir. 404 ve diğer hatalar "bulunamadı" değildir.
+- **"Bulunamadı"** yalnızca bütün sayfalar okunduktan sonra söylenir. 404 ve diğer hatalar "bulunamadı" değildir.
+- **Webhook** olay dizisidir. Bozuk tek olay atlanır ve sayılır, kalanlar işlenir. Yeniden denenen webhook yeni zamanla imzalanır.
+- **Webhook** olay dizisidir. Bozuk tek olay atlanır ve sayılır, kalanlar işlenir. Yeniden denenen webhook yeni zamanla imzalanır.
+- **İsimler** email'e HTML kaçışıyla yazılır; bunu göndermeden önce biz yaparız.
+- **İsimler** email'e HTML kaçışıyla yazılır; bunu göndermeden önce biz yaparız.
+- **Mock'un durumu** bellektedir. Yeniden başlayınca, tanımadığı eski batch için "yok" demez, 503 döner.
+- **Mock'un durumu** bellektedir. Yeniden başlayınca, tanımadığı eski batch için "yok" demez, 503 döner.
+
+
+**Neden:** Ortak tip, sözleşme hatasını iki tarafta birden gizler. Yanlış bir "bulunamadı" kişiye ikinci mesajı yollatır. Provider ismi HTML'e olduğu gibi koyar; kaçış yapılmazsa isim alanı email'e link ekleyebilir.
+**Neden:** Ortak tip, sözleşme hatasını iki tarafta birden gizler. Yanlış bir "bulunamadı" kişiye ikinci mesajı yollatır. Provider ismi HTML'e olduğu gibi koyar; kaçış yapılmazsa isim alanı email'e link ekleyebilir.
+
+
+**Bilinen sınır:** Mock yeniden başlayınca bekleyen webhook'ları kaybolur; o kişiler süresi dolunca `unconfirmed` olur.
+**Bilinen sınır:** Mock yeniden başlayınca bekleyen webhook'ları kaybolur; o kişiler süresi dolunca `unconfirmed` olur.
+
+
+**Elenen seçenekler:** [ADR 0032](docs/adr/0032-provider-sozlesmesi.md)
+**Elenen seçenekler:** [ADR 0032](docs/adr/0032-provider-sozlesmesi.md)
+
+
+### D43. Sonuç webhook ile gelir, gelmezse kontrol işi sorar
+### D43. Sonuç webhook ile gelir, gelmezse kontrol işi sorar
+**Karar:** Kabul edilen gönderim `provider_sent` olur. `api` webhook'un imzasını doğrular, olayı ve onu işleyecek River işini aynı transaction'da yazar, 200 döner. `worker` olayları toplu işler. Olay kimliği unique'tir.
+
+**Kontrol işi:** Dakikada bir, uzun süredir `provider_sent` kalanları provider'a sorar. SMS'te 1 saat, email'de 72 saat sonuç gelmezse gönderim `unconfirmed` olur ve tekrar gönderilmez.
+
+**Sıra karışırsa:** `delivered`, hangi denemeden gelirse gelsin geçerlidir. Hata yalnızca kişinin son denemesine aitse işlenir. Kesin sonuç geri alınmaz. `unconfirmed` sonradan `delivered` veya `failed` olabilir, ama yeni tekrar başlatmaz.
+
+**Neden:** Twilio webhook'larda [sıra garantisi vermez](https://www.twilio.com/docs/messaging/guides/track-outbound-message-status) ve sunucumuz 500 dönerse [varsayılan olarak yeniden denemez](https://www.twilio.com/docs/usage/webhooks/webhooks-connection-overrides). Yalnızca webhook'a güvenmek kişileri sonsuza kadar "bekliyor" bırakır.
+
+**Elenen seçenekler:** [ADR 0017](docs/adr/0017-twilio-ornek-alindi.md)
+
+### D44. Kampanyanın bir kanalı iptal edilebilir
+**Pazarlamacı:** Süren gönderimde **İptal et** düğmesiyle. İptal geri alınamaz; duraklatma ve devam ettirme yoktur.
+
+**Sistem**, iki durumda kendisi iptal eder:
+- Kanalda henüz hiç teslim yokken bir batch'in tamamı içerik nedeniyle (örneğin spam filtresi) reddedilirse.
+- Provider isteğin tamamını kendi hata biçimiyle reddeder ve hatalardan en az biri kişi göstermezse.
+
+Nedeni tanınmayan toplu hatada iptal etmez; kanal durur ve dakikada bir denenir (D21).
+
+**Sonra:** Bekleyenler `skipped` olur, yoldaki mesajların sonucu işlenir. Diğer kanal ve diğer kampanyalar sürer. Ekran iptal nedenini gösterir.
+
+**Tamamlanma:** Gönderilecek ve tekrar denenebilecek kimse kalmayınca kanal `completed` olur. SMS sonuçları beklenir, çünkü tekrar gerektirebilir. Email sonuçları beklenmez, çünkü email'i biz tekrar etmeyiz. İptal edilen kanalda tekrar açılmadığı için hiçbir kanalın sonucu beklenmez. İki kanal da kapanınca kampanya `completed` olur. Sonradan gelen sonuçlar sayıları günceller.
+
+**Neden:** Reddedilen metni binlerce kişiye daha denemek boşunadır. Tek ve kesin bir karar, yarım kalmış gönderim, karar süresi ve unutulan kampanya sorunlarını hiç doğurmaz. İptal geri alınamadığı için, metni daha önce birine ulaşmış kampanyayı sistem iptal etmez; son turda tek kalan kişinin reddi bütün kanalı kapatmamalıdır.
+
+**Bilinen sınır:** Ret sonradan geldiği için iptalden önce birkaç tur daha gidebilir. Provider'a verilmiş mesaj geri alınamaz. Teslimler başladıktan sonra gelen retlerde kararı pazarlamacı verir.
+
+**Elenen seçenekler:** [ADR 0010](docs/adr/0010-retry-ve-belirsiz-sonuc.md)
+
+### D45. Kalıcı hata veren adres kapatılır
+### D45. Kalıcı hata veren adres kapatılır
+**Karar:** Adres kanal bazında kapatılır; neden, provider kodu, kampanya ve tarih saklanır. Kapalı adres kitleye girmez.
+**Karar:** Adres kanal bazında kapatılır; neden, provider kodu, kampanya ve tarih saklanır. Kapalı adres kitleye girmez.
+
+
+| Neden | Ne zaman kapanır |
+| Neden | Ne zaman kapanır |
+|---|---|
+|---|---|
+| Sabit hat, geçersiz biçim, var olmayan email | Hemen |
+| Sabit hat, geçersiz biçim, var olmayan email | Hemen |
+| Numara bilinmiyor ([30005](https://www.twilio.com/docs/api/errors/30005)) | İki ayrı kampanyada olursa |
+| Numara bilinmiyor ([30005](https://www.twilio.com/docs/api/errors/30005)) | İki ayrı kampanyada olursa |
+| Telefon kapalı, posta kutusu dolu, içerik reddi, bizim hatalarımız | Hiçbir zaman |
+| Telefon kapalı, posta kutusu dolu, içerik reddi, bizim hatalarımız | Hiçbir zaman |
+
+
+**Ekranda:** Hedef sayının altında kapalı kişi sayısı nedenleriyle görünür. Kişi listesi gösterilmez.
+**Ekranda:** Hedef sayının altında kapalı kişi sayısı nedenleriyle görünür. Kişi listesi gösterilmez.
+
+
+**Yeniden deneme:** Kampanyadaki "Kapalı adresleri de dene" anahtarı bu kişileri kitleye ekler. Varsayılan kapalıdır ve yalnızca başlatmadan önce değişir. Teslim edilirse adres açılır, hata alırsa kapalı kalır. Adres değişirse kapatma geçersiz olur. İzni kapalı kişi hiçbir zaman eklenmez.
+**Yeniden deneme:** Kampanyadaki "Kapalı adresleri de dene" anahtarı bu kişileri kitleye ekler. Varsayılan kapalıdır ve yalnızca başlatmadan önce değişir. Teslim edilirse adres açılır, hata alırsa kapalı kalır. Adres değişirse kapatma geçersiz olur. İzni kapalı kişi hiçbir zaman eklenmez.
+
+
+**Neden:** Ulaşılamayan adrese her kampanyada yeniden yollamak boşa gönderimdir ve gerçek hayatta gönderenin itibarını düşürür. Twilio 30005 için yeniden deneyip doğrulamayı önerir.
+**Neden:** Ulaşılamayan adrese her kampanyada yeniden yollamak boşa gönderimdir ve gerçek hayatta gönderenin itibarını düşürür. Twilio 30005 için yeniden deneyip doğrulamayı önerir.
+
+
+### D41. Yardımcı bellek Valkey'dir
+### D41. Yardımcı bellek Valkey'dir
+**Karar:** Canlı AI metni (D27) ve provider'ın kabul kaydı (D22) Valkey'de durur. Diske saniyede bir yazılır (AOF `everysec`). Gerçek kayıt her zaman Postgres'tedir.
+**Karar:** Canlı AI metni (D27) ve provider'ın kabul kaydı (D22) Valkey'de durur. Diske saniyede bir yazılır (AOF `everysec`). Gerçek kayıt her zaman Postgres'tedir.
+
+
+**Neden:** Redis protokolüyle uyumludur, BSD lisanslıdır ve varsayılan Docker ayarlarıyla çalışır. `docker compose up` her bilgisayarda ek ayar istememelidir.
+**Neden:** Redis protokolüyle uyumludur, BSD lisanslıdır ve varsayılan Docker ayarlarıyla çalışır. `docker compose up` her bilgisayarda ek ayar istememelidir.
+
+
+**Bilinen sınır:** Elektrik kesintisinde son yaklaşık 1 saniyenin kaydı [kaybolabilir](https://valkey.io/topics/persistence/). Bu durumda provider'a sorulur.
+**Bilinen sınır:** Elektrik kesintisinde son yaklaşık 1 saniyenin kaydı [kaybolabilir](https://valkey.io/topics/persistence/). Bu durumda provider'a sorulur.
+
+
+**Elenen seçenekler:** [ADR 0016](docs/adr/0016-valkey-secildi.md)
+**Elenen seçenekler:** [ADR 0016](docs/adr/0016-valkey-secildi.md)
+
+
+## Güvenlik
+## Güvenlik
+
+
+### D23. Login yoktur, anonim kimlik vardır
+### D23. Login yoktur, anonim kimlik vardır
+**Karar:** Sunucu kimliği üretir ve imzalı, `HttpOnly` cookie olarak verir. Kampanyayı yalnızca oluşturan kimlik görür. AI çağrısı başlatabilen isteklerin limiti kimliğe ve IP'ye göredir. Tüm sistem için günlük AI harcama tavanı vardır.
+**Karar:** Sunucu kimliği üretir ve imzalı, `HttpOnly` cookie olarak verir. Kampanyayı yalnızca oluşturan kimlik görür. AI çağrısı başlatabilen isteklerin limiti kimliğe ve IP'ye göredir. Tüm sistem için günlük AI harcama tavanı vardır.
+
+
+**Neden:** Case login istemiyor. Tarayıcının ürettiği ID değiştirilebilir. Cookie de silinebildiği için asıl maliyet koruması IP limiti ve harcama tavanıdır.
+**Neden:** Case login istemiyor. Tarayıcının ürettiği ID değiştirilebilir. Cookie de silinebildiği için asıl maliyet koruması IP limiti ve harcama tavanıdır.
+
+
+## Teslim
+## Teslim
+
+
+### D24. Teslim edilecekler
+### D24. Teslim edilecekler
+`docker compose up` (seed ve mock provider dahil), `make test`, `README.md`, `DECISIONS.md`, `ai-sessions/`.
+`docker compose up` (seed ve mock provider dahil), `make test`, `README.md`, `DECISIONS.md`, `ai-sessions/`.
+
+
+### D25. Seed 10.000 müşteri ve hazır kitleler içerir
+### D25. Seed 10.000 müşteri ve hazır kitleler içerir
+**Karar:** Sabit rastgelelik anahtarıyla her kurulumda aynı müşteriler oluşur. Tarihler kurulum anına göre hesaplanır. Davranış verisi, katalogdaki değerleri kullanan örnek prompt'ların şu büyüklükte kitleler seçeceği şekilde üretilir:
+**Karar:** Sabit rastgelelik anahtarıyla her kurulumda aynı müşteriler oluşur. Tarihler kurulum anına göre hesaplanır. Davranış verisi, katalogdaki değerleri kullanan örnek prompt'ların şu büyüklükte kitleler seçeceği şekilde üretilir:
+
+
+| Örnek prompt'un seçtiği | Mesaj |
+| Örnek prompt'un seçtiği | Mesaj |
+|---|---|
+|---|---|
+| Case'teki İstanbul örneği, SMS ve email toplamı | 1.000 |
+| Case'teki İstanbul örneği, SMS ve email toplamı | 1.000 |
+| SMS isteyen kampanya | 3.000 |
+| SMS isteyen kampanya | 3.000 |
+| Email isteyen kampanya | 5.000 |
+| Email isteyen kampanya | 5.000 |
+| İki kanalı isteyen kampanya | 3.000 SMS ve 5.000 email |
+| İki kanalı isteyen kampanya | 3.000 SMS ve 5.000 email |
+| Kimsenin uymadığı kural | 0 |
+| Kimsenin uymadığı kural | 0 |
+| Desteklenmeyen koşul ve prompt injection | uyarı veya ret |
+| Desteklenmeyen koşul ve prompt injection | uyarı veya ret |
+
+
+Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değişikliği 2 dakika sonra geri alır ve ayarla kapatılabilir.
+Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değişikliği 2 dakika sonra geri alır ve ayarla kapatılabilir.
+
+
+**Neden:** Rate limit, retry ve canlı takip ancak binlerce mesajlık gönderimlerde gözlemlenebilir. Sabit tarihler "son 30 gün" kurallarını zamanla boşa düşürür. İzin worker'ı açıkken kesin sayı bekleyen testler çalışamaz. Değişiklikler geri alınmazsa izin oranı saatler içinde %50'ye kayar ve hazır kitleler bozulur. Arada STOP diyen kişinin izni geri açılmaz (D56).
+**Neden:** Rate limit, retry ve canlı takip ancak binlerce mesajlık gönderimlerde gözlemlenebilir. Sabit tarihler "son 30 gün" kurallarını zamanla boşa düşürür. İzin worker'ı açıkken kesin sayı bekleyen testler çalışamaz. Değişiklikler geri alınmazsa izin oranı saatler içinde %50'ye kayar ve hazır kitleler bozulur. Arada STOP diyen kişinin izni geri açılmaz (D56).
+
+
+## Canlı takip
+## Canlı takip
+
+
+### D26. Ekrana akış SSE ile yapılır
+### D26. Ekrana akış SSE ile yapılır
+**Karar:** AI metni ve gönderim durumu SSE ile gider. Başlatma ve talimatlar normal HTTP isteğidir. Ekran yeniden bağlanınca gönderim durumunu veritabanından, süren AI metnini Valkey'den kaldığı yerden alır. İzlenen kampanyanın sayılarını `api` saniyede bir veritabanından okur.
+**Karar:** AI metni ve gönderim durumu SSE ile gider. Başlatma ve talimatlar normal HTTP isteğidir. Ekran yeniden bağlanınca gönderim durumunu veritabanından, süren AI metnini Valkey'den kaldığı yerden alır. İzlenen kampanyanın sayılarını `api` saniyede bir veritabanından okur.
+
+
+**Neden:** Akış yalnızca sunucudan ekranadır. SSE, Fiber v3 içinde yerleşiktir ve tarayıcı kopunca kendisi yeniden bağlanır.
+**Neden:** Akış yalnızca sunucudan ekranadır. SSE, Fiber v3 içinde yerleşiktir ve tarayıcı kopunca kendisi yeniden bağlanır.
+
+
+**Bilinen sınır:** HTTP/2 yoksa tarayıcı, domain başına tüm sekmelerde toplam 6 bağlantı açar (D52).
+**Bilinen sınır:** HTTP/2 yoksa tarayıcı, domain başına tüm sekmelerde toplam 6 bağlantı açar (D52).
+
+
+**Elenen seçenekler:** [ADR 0011](docs/adr/0011-canli-ekran-sse.md)
+**Elenen seçenekler:** [ADR 0011](docs/adr/0011-canli-ekran-sse.md)
+
+
+### D27. AI üretimi River işidir, canlı metin Valkey'den akar
+### D27. AI üretimi River işidir, canlı metin Valkey'den akar
+**Karar:** AI'ı `worker` çağırır. Üretim satırı, kampanya kilidi ve River işi aynı transaction'da yazılır. `worker` gelen metni bir Valkey Stream'ine, tamamlanan ham yanıtı doğrulamadan önce Postgres'e yazar. `api` yalnızca Valkey'den okuyup ekrana iletir.
+**Karar:** AI'ı `worker` çağırır. Üretim satırı, kampanya kilidi ve River işi aynı transaction'da yazılır. `worker` gelen metni bir Valkey Stream'ine, tamamlanan ham yanıtı doğrulamadan önce Postgres'e yazar. `api` yalnızca Valkey'den okuyup ekrana iletir.
+
+
+**Neden:** Sekme kapansa veya `api` çökse de üretim sürer; pazarlamacı döndüğünde sonucu hazır bulur. Parası ödenmiş yanıt kaybolmaz.
+**Neden:** Sekme kapansa veya `api` çökse de üretim sürer; pazarlamacı döndüğünde sonucu hazır bulur. Parası ödenmiş yanıt kaybolmaz.
+
+
+**Çökmeden sonra sıra:** Postgres'te ham yanıt varsa oradan, yoksa Valkey'de tamamlanmış yanıt varsa oradan devam edilir. İkisi de yoksa AI otomatik olarak en fazla bir kez daha çağrılır.
+**Çökmeden sonra sıra:** Postgres'te ham yanıt varsa oradan, yoksa Valkey'de tamamlanmış yanıt varsa oradan devam edilir. İkisi de yoksa AI otomatik olarak en fazla bir kez daha çağrılır.
+
+
+**Tekrar dene:** Başarısız üretimi aynı satırla yeniden kuyruğa koyar. Yanıt kayıtlıysa ve sorun yanıtta değilse AI çağrılmaz. Çalıştırma numarası hiç sıfırlanmaz; önceki denemenin Valkey'deki yanıtı yeni denemede kullanılmaz.
+**Tekrar dene:** Başarısız üretimi aynı satırla yeniden kuyruğa koyar. Yanıt kayıtlıysa ve sorun yanıtta değilse AI çağrılmaz. Çalıştırma numarası hiç sıfırlanmaz; önceki denemenin Valkey'deki yanıtı yeni denemede kullanılmaz.
+
+
+**Valkey kapalıysa:** Üretim durmaz. Canlı metin görünmez, sonuç bitince Postgres'ten gelir.
+**Valkey kapalıysa:** Üretim durmaz. Canlı metin görünmez, sonuç bitince Postgres'ten gelir.
+
+
+**Bilinen sınır:** `worker`, AI yazarken çökerse yarım yanıt kullanılamaz ve ikinci çağrının parası ödenir. Claude'un kopan akışına [yeniden bağlanma yolu bulunamadı](https://platform.claude.com/docs/en/build-with-claude/streaming).
+**Bilinen sınır:** `worker`, AI yazarken çökerse yarım yanıt kullanılamaz ve ikinci çağrının parası ödenir. Claude'un kopan akışına [yeniden bağlanma yolu bulunamadı](https://platform.claude.com/docs/en/build-with-claude/streaming).
+
+
+**Elenen seçenekler:** [ADR 0015](docs/adr/0015-ai-uretimi-river-valkey.md)
+**Elenen seçenekler:** [ADR 0015](docs/adr/0015-ai-uretimi-river-valkey.md)
+
+
+## Arayüz
+## Arayüz
+
+
+### D46. Arayüz iki sayfadır
+### D46. Arayüz iki sayfadır
+**Karar:** `/` istek kutusunu, örnek istekleri ve geçmiş kampanyaları gösterir. `/campaigns/$id` kampanyanın durumuna göre hazırlık veya canlı takip görünümünü açar; başlatma onayı bu sayfada bir penceredir. Her işlem telefonda da çalışır, ama tasarım masaüstü önceliklidir. Telefonda takip ve **İptal et** ayrıca tasarlanır.
+
+**Kampanyanın adı yoktur.** Listede isteğin başı, oluşturma tarihi ve saati, kanallar ve durum görünür; alıcıları hazırlanmış kampanyada kanal başına hedef de yazar. Elenen seçenekler: [ADR 0021](docs/adr/0021-kampanya-adi-yoktur.md)
+
+**Neden:** Tek adres, sayfa yenilenince kampanyanın güncel halini açar. Dashboard'da gösterilecek toplu veri yoktur. Sohbet ekranı, kitle, SMS ve email'in ayrı talimat kutularına (D8) uymaz. Telefonda acil olan iş, süren gönderime müdahaledir.
+
+### D47. Arayüz hazır template üzerine kurulmaz
+**Karar:** Boş bir Vite projesine shadcn'in yalnızca gereken bileşenleri eklenir. Template'ler kod düzeni ve görsel kalite için referanstır, kodları kopyalanmaz.
+
+**Neden:** Uygun template'ler 10-30 sayfalık admin panelleridir, bizde iki sayfa vardır. Kodun çoğu silinir ve seçmediğimiz kütüphaneler devralınırdı.
+
+**Elenen seçenekler:** [ADR 0018](docs/adr/0018-hazir-template-kullanilmaz.md)
+
+### D48. Hazırlık ekranı üretim bitene kadar bekler
+**Karar:**
+- **`generating` yalnızca ilk kural çağrısıdır.** Kural geçerliyse kampanya `ready` olur. İçerik hatası bütün sayfada değil, yalnızca metin kartlarında görünür.
+- **Anahtarlar AI çağrısı başlatmaz.** Kanal veya kapalı adres anahtarı metni eksik bırakırsa kart **Metni üret** düğmesi gösterir. Düğme bütün eksik metinleri tek çağrıda üretir. Kapatılan kanalın metni saklanır.
+- **Üretim sürerken** diğer kartlara yazılabilir, ama kaydetme, talimat, anahtarlar ve başlatma bitene kadar kapalıdır. Beklerken basılan işlem sıraya alınmaz.
+- **Elle düzenleme** Kaydet ve Vazgeç ile yapılır. Kaydedilmemiş değişiklik varken başlatma ve o kartın talimatı kapalıdır; sayfadan çıkmak onay ister.
+- **409 gelince** yazılan metin silinmez. Başlatma hiçbir zaman otomatik tekrarlanmaz.
+- **Başlat** ve **İptal et** onay penceresi ister.
+
+**Neden:** Hazır kitle, içerik hatası yüzünden kaybolmamalıdır. Bir anahtar habersiz para harcamamalıdır. Sıraya alınan işlem, AI'ın yeni metni görülmeden onu silebilir veya binlerce kişiye gönderebilirdi. Otomatik kayıt, üretimle ve `version` ile sürekli çakışırdı.
+
+**Ayrıntı:** [Ekranların durumları ve akışı](docs/wayfinder/frontend/issues/01-ekran-durumlari.md)
+
+### D49. Görsel yön "Sayım"dır, yalnızca açık tema vardır
+**Karar:**
+- **Ana fikir:** Kitledeki her kişinin hesabı verilir. Kitle kartındaki hedef sayı, gönderimde durumlara göre dolan çubuğa dönüşür. Durum sayılarının toplamı her an hedefe eşittir. Çubuk tek başına kullanılmaz, yanında işaretli liste durur.
+- **Durumlar renksiz de ayrılır:** Her durumun kendi şekli, dolgu deseni ve yazısı vardır. İptal kişinin değil kanalın durumudur; sayı olarak değil, kanalın üstünde şerit olarak görünür.
+- **Her rengin tek anlamı vardır:** Petrol teslim, çizgili petrol sonuç bekleyen, kırmızı başarısızlık ve form hatası, hardal doğrulanamayandır. Düğmeler koyu yazı rengindedir. Kanalların kendi rengi yoktur.
+- **"Sonuç bekleniyor"** sayısı kabul edilenleri (`provider_sent`), yoldakileri (`sending`) ve belirsizleri (`unknown`) birlikte gösterir.
+- **Tema:** Yalnızca açık. Renkler anlamlarıyla adlandırılır, koyu tema sonradan ekran kodu değişmeden eklenebilir.
+- **Yazı tipi:** Geologica. `@fontsource-variable/geologica` paketiyle uygulamanın içinden yüklenir.
+- **Hareket:** Yalnızca bir değişikliği anlatır. Rakamlar sayarak artmaz, sayfa açılışında animasyon yoktur.
+
+**Neden:** Gönderim binlerce kişiye gider ve geri alınamaz; pazarlamacı kimin ne olduğunu eksiksiz görmelidir. "Kabul edildi" müşterinin kabulü, "gönderildi" ise ulaştı sanılır. Yoldaki kişi "gönderilecek" sayılsaydı **İptal et** penceresi, mesajı alabilecek kişiler için "gönderilmeyecek" derdi. Tek tema, her durumun iki kez denetlenmesini önler.
+
+**Bilinen sınır:** Çubukta çok küçük parçalar zor görünür. Doğru sayı listeden okunur. Belirsiz kişi provider'da bulunamazsa yeniden sıraya girer ve "Sonuç bekleniyor" sayısı azalır.
+
+**Ayrıntı:** [Görsel yön ve tema](docs/wayfinder/frontend/issues/02-gorsel-yon.md)
+
+**Elenen seçenekler:** [ADR 0019](docs/adr/0019-gorsel-yon-sayim.md)
+
+### D50. Hazırlık önce canlı yazılır, sonra üç adımda kontrol edilir
+**Karar:**
+- **Canlı yazım:** İstek gönderilince kitle, SMS ve email aynı ekranda açılır ve sırayla dolar: önce kitle, sonra SMS, sonra email. Yazılan metin hep görünür; dar ekranda sayfa yazıyı izler, pazarlamacı kaydırınca bırakır. Yazım bitince ekran kendiliğinden değişmez.
+- **Daktilo görünümü:** Gelen metin parçası ekrana birkaç harflik adımlarla dökülür. Gelmemiş metin gösterilmez.
+- **Üç adım:** 1 Kitle, 2 Mesajlar (SMS ve email yan yana), 3 Kontrol. Adımların durumu üstte hep görünür, geri dönmek serbesttir. İleri gidilemiyorsa nedeni düğmenin yanında yazar.
+- **Kart düğmeleri:** Metnin altında **Düzenleme iste** ve **Elle düzelt** durur; kitle kartında yalnızca **Düzenleme iste** vardır. Talimat kutusu ve örnekleri **Düzenleme iste**'ye basınca açılır, kapatılınca yazılan kaybolmaz. Düğmeler yazım bitince canlı ekranda da görünür.
+- **Kaydırma:** Masaüstünde sayfa kaymaz, uzun içerik kendi kartında kayar. Küçük pencerede ve telefonda sayfa kayabilir.
+- **Başlatma:** Son metinler, sayılar ve uyarılar Kontrol adımındadır. Onay penceresi yalnızca sayıyı, mesajın geri alınamayacağını ve **Vazgeç** ile **Gönder** düğmelerini gösterir.
+
+**Neden:** Metnin yazılışı canlı görünmelidir; yalnızca adımlar olsaydı pazarlamacı 1. adımdayken metinler görünmeden yazılırdı. Sıralı akış tek AI çağrısıyla olur. Onay penceresi kalır, çünkü **Kontrole geç** ve **Gönderimi başlat** aynı yerdedir; çift tıklama gönderimi başlatmamalıdır.
+
+**Elenen seçenekler:** [ADR 0023](docs/adr/0023-hazirlik-yerlesimi.md)
+
+### D51. Takip ekranında her kanalın kendi kartı vardır
+**Karar:**
+- **Kart:** SMS ve email yan yana iki karttır; telefonda SMS üstte, email altta durur. Kartta sırayla kanalın durumu ve **İptal et**, varsa iptal nedeni veya bekleme notu, çubuk ve yedi durumun listesi bulunur.
+- **Kanal satırı:** Kartlar alt altayken üstte iki kanalın adı ve durumu yan yana durur, kaydırınca da görünür kalır. İptal edilen kanal "İptal edildi" yazar. Dokununca ekran o kanalın kartına iner.
+- **Liste:** Sayısı 0 olan durum da soluk olarak görünür. Atlanan, başarısız ve doğrulanamayan sayılarının nedenleri kendi satırının altındadır.
+- **Onay penceresi:** **İptal et**, kaç kişiye gönderilmeyeceğini ve geri alınamayacağını yazar. Odak **Vazgeç** düğmesinde başlar.
+- **Metinler ve kural:** **Giden metinler ve kural** bağlantısıyla salt okunur pencerede açılır.
+- **Bağlantı koparsa** son sayılar saatleriyle kalır ve gönderimin bu ekrandan bağımsız sürdüğü yazılır.
+
+**Neden:** Kanallar ayrı iptal edilir ve ayrı biter (D14, D44). Kararı verirken gereken sayılar aynı kartta olur. Kanal satırı olmasaydı telefonda SMS sürerken iptal edilen email, kaydırılmadan görülmezdi.
+
+**Elenen seçenekler:** [ADR 0024](docs/adr/0024-takip-yerlesimi.md)
+
+### D52. Canlı veri tek bağlantıdan gelir, bağlantı her açılışta kendine yeter
+**Karar:**
+- **Açılış:** Her bağlantı önce kampanyanın tam durumunu, sonra AI yazıyorsa taslağı yollar. Ekran kaldığı yeri bildirirse yalnızca eksik parçalar, bildirmezse taslağın tamamı gelir. Önceden yazılmış metin harf harf oynatılmaz, hemen görünür.
+- **Değişiklikler:** Durum, metin, kanal veya sayı değişince tam durum yeniden gelir. Başka sekmenin veya sistemin yaptığı değişiklik de böyle görünür. Yazılmakta olan metin silinmez.
+- **Ekranda tek yer:** Kampanyanın durumu ve sayıları TanStack Query cache'indedir. Akan taslak yalnızca hazırlık ekranının kendi state'indedir ve kesin metin gelince silinir. Bağlantı açıkken cache'e bağlantı yazar; Query kendiliğinden yeniden çekmez, yoldaki eski istek yazmadan önce iptal edilir. Ekrandakinden önce okunmuş durum (`server_time`) atılır; yoksa **İptal et**'ten hemen sonra gelen eski durum kanalı yeniden sürüyor gösterir.
+- **Kopma:** Tarayıcı denemeyi bıraktıysa ekran 1, 2, 4, 8 ve en fazla 15 saniye arayla, rastgele sapmayla yeni bağlantı açar. 3 saniye sonra şerit çıkar. Üç başarısız denemeden sonra durum ayrıca 5 saniyede bir API'den alınır. API 404 dönerse deneme biter.
+- **Susan bağlantı:** Sunucu 15 saniyede bir sinyal yollar. 35 saniye hiçbir şey gelmezse bağlantı yenilenir.
+- **Sekmeler:** Gizli sekme 10 saniye sonra bağlantısını kapatır, görününce açar. Sonucu kesinleşmiş kampanyada bağlantı açık tutulmaz.
+- **AI yeniden çağrılırsa** yarım metin silinir ve "Yazım yarıda kaldı, baştan yazılıyor" yazar. Bunu ekranın bağlantısı değil, sunucunun olayı bildirir. Ekran o sırada kopuksa dönünce süren yazımı, bittiyse son hali alır.
+- **Ekran okuyucu:** Akan metin ve sayılar duyurulmaz. Yalnızca dönüm noktaları duyurulur: metnin yazılmaya başlaması ve hazır olması, kanalın iptal edilmesi, kampanyanın tamamlanması.
+
+**Neden:** Sayfa yenilenince tarayıcı kaldığı yeri bildirmez, yeniden bağlanırken gelen tek bir 502 denemeyi bitirir ve geç gelen API yanıtı yeni veriyi ezer ([ölçümler](docs/wayfinder/frontend/issues/04-sse-arastirmasi.md)). Yeniden bağlanmak AI'ı hiçbir zaman çağırmaz.
+
+**Bilinen sınır:** Aynı anda görünen altı pencere bütün istekleri bekletir. Süreler başlangıç değeridir, ölçülmedi.
+
+**Elenen seçenekler:** [ADR 0025](docs/adr/0025-canli-veri.md)
+
+### D60. API sözleşmesi spec'tedir, iki taraf aynı örnekleri okur
+# Provider sözleşmesi: tek biçim, paylaşılmayan tipler
+
+Uygulama ile mock provider arasındaki istek, yanıt, sorgu ve webhook biçimi. Twilio'nun neden örnek alındığı ayrı karardır: [ADR 0017](0017-twilio-ornek-alindi.md).
+
+Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D59, D22 ve D42.
+
+## Elenen seçenekler
+
+- **Mock'un istemciyle aynı Go tiplerini kullanması (önceki karar):** Yanlış yazılan bir alan adı iki tarafta birden yanlış olur ve testler geçerdi.
+- **SMS ve email için ayrı webhook biçimi:** Gerçeğe daha yakındır (form gövdesi ve JSON dizisi), ama aynı işi yapan iki okuyucu ister. Zor olan geç, çift ve kayıp olaylardır; onlar tek biçimde de sınanır.
+- **Etiketleri Twilio gibi istek düzeyinde ve şablonla vermek:** Kişinin eşlemesi şablonun doğru işlenmesine bağlı kalırdı.
+- **SendGrid'in ECDSA imzası:** İki taraf da bizimdir, ortak anahtarlı HMAC yeter.
+- **Bozuk tek olay için bütün webhook'u reddetmek:** SMS webhook'u yeniden denenmediği için sağlam 99 sonuç kaybolurdu.
+- **Mock'un durumunu diske veya Postgres'e yazmak:** Ek iş; Postgres'i paylaşsaydı bizim kesintimiz provider'ı da düşürürdü. Asıl tehlike olan yanlış "bulunamadı" yanıtını 503 kuralı önler.
+- **Yanıt alınamayan belirsiz kişiyi `failed` yapmak:** Mesaj gitmiş olabilir. Geç gelen `delivered`, `failed` satırı düzeltemez, `unconfirmed` satırı düzeltir.
+
+## Dayanaklar
+
+Resmi dokümanlardan okundu, 27 Aralık 2026. Hiçbiri gerçek Twilio hesabıyla denenmedi.
+
+- Mesaj listesi varsayılan olarak [50'şer, en fazla 1.000'er](https://www.twilio.com/docs/bulk-messaging/api/message-resource) döner. 100 kişilik batch'te ikinci sayfa okunmazsa 50 kişi yanlışlıkla yeniden gönderilirdi.
+- Hata gövdesi `errors[]` dizisidir; her öğede `code`, `message`, `infoUrl` ve `context` bulunur. `Retry-After` 429 ve 503'te yazılıdır (aynı sayfa).
+- Değişkenler [Liquid](https://www.twilio.com/docs/bulk-messaging/personalization) ile yerleştirilir, bu yüzden `{%` de komuttur.
+- SendGrid olayları JSON dizisi olarak yollar, 24 saate kadar yeniden dener ve [çift olay gelebileceğini](https://www.twilio.com/docs/sendgrid/for-developers/tracking-events/twilio-sendgrid-event-webhook-overview) yazar. İmzaladığı veri [zaman damgası ve ham gövdedir](https://www.twilio.com/docs/sendgrid/for-developers/tracking-events/getting-started-event-webhook-security-features).
+
+## Gerçekten bilerek ayrıldığımız yerler
+
+- Toplu SMS olayları gerçekte [Event Streams](https://www.twilio.com/docs/events) ile gelir ve dört saate kadar yeniden denenir. Mock SMS'i hiç yeniden denemez, çünkü kontrol işi en zor durumda sınanmalıdır.
+- Etiketler kişi başınadır ve webhook'ta geri gelir. Twilio'nun toplu SMS olaylarında etiketin geri geldiği dokümanda bulunamadı.

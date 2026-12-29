@@ -1,0 +1,457 @@
+
+Name               Length
+----               ------
+__pycache__        
+go.log             194
+go.sh              1077
+lab.py             4860
+override.yaml      160
+run.py             12066
+scc-outage-a.jsonl 3914
+scc-outage-a.log   3914
+scc-outage-a.up    2692
+scc-outage-b.jsonl 4342
+scc-outage-b.log   4342
+scc-outage-b.up    2692
+scc-outage-c.jsonl 1618
+scc-outage-c.log   1663
+scc-outage-c.up    2692
+scc-outage-d.jsonl 2162
+scc-outage-d.log   2207
+scc-outage-d.up    2692
+
+=== a
+{"kind": "disconnect", "hold": 318.4, "channels": {"sms": {"requests_in_fault": 8, "gaps": [42.83, 65.2, 70.13, 72.63, 78.71], "median_gap": 42.83, "first_accepted_after_up": 68.2, "outcomes": {"accepted": 22, "unavailable": 9}, "bad_turns": [[-0.2, "unavailable", 10.0], [14.5, "unavailable", 3.97], [23.5, "unavailable", 3.93], [35.9, "unavailable", 3.87], [57.1, "unavailable", 3.93], [99.9, "unavailable", 3.79], [178.6, "unavailable", 3.99], [248.8, "unavailable", 3.94], [314.0, "unavailable", 3.97]]}, "email": {"requests_in_fault": 8, "gaps": [37.05, 66.14, 66.46, 70.86, 73.2], "median_gap": 37.05, "first_accepted_after_up": 54.2, "outcomes": {"accepted": 36, "unavailable": 9}, "bad_turns": [[-0.2, "unavailable", 10.0], [14.5, "unavailable", 3.97], [23.2, "unavailable", 3.98], [35.8, "unavailable", 3.92], [58.9, "unavailable", 3.83], [96.0, "unavailable", 3.41], [162.4, "unavailable", 3.86], [233.3, "unavailable", 3.83], [299.4, "unavailable", 3.98]]}}, "ended_badly": {}, "worker_messages": {"channel paused: ": 18, "telemetry export failed: failed to upload metrics: Post \"http://otel-lgtm:4318/v1/metrics\": dial tcp: lookup otel-lgtm on 127.0.0.11:53: no such host": 17, "telemetry export failed: traces export: Post \"http://otel-lgtm:4318/v1/traces\": dial tcp: lookup otel-lgtm on 127.0.0.11:53: no such host": 1}, "worker_restarts": [0, 0, 0]}
+{"kind": "disconnect", "hold": 244.1, "channels": {"sms": {"requests_in_fault": 8, "gaps": [23.92, 40.08, 65.84, 69.07, 78.46], "median_gap": 23.92, "first_accepted_after_up": 61.5, "outcomes": {"accepted": 24, "unavailable": 8}, "bad_turns": [[0.5, "unavailable", 3.98], [7.3, "unavailable", 3.93], [15.7, "unavailable", 3.88], [28.2, "unavailable", 3.93], [52.2, "unavailable", 3.81], [92.2, "unavailable", 3.99], [170.7, "unavailable", 3.96], [239.8, "unavailable", 3.93]]}, "email": {"requests_in_fault": 8, "gaps": [21.83, 41.91, 66.5, 70.19, 78.16], "median_gap": 21.83, "first_accepted_after_up": 62.9, "outcomes": {"accepted": 22, "unavailable": 8}, "bad_turns": [[0.2, "unavailable", 3.93], [7.3, "unavailable", 3.93], [16.7, "unavailable", 2.93], [28.4, "unavailable", 3.76], [50.2, "unavailable", 3.81], [92.1, "unavailable", 3.98], [162.3, "unavailable", 3.91], [240.5, "unavailable", 3.19]]}}, "ended_badly": {}, "worker_messages": {"channel paused: ": 16, "telemetry export failed: failed to upload metrics: Post \"http://otel-lgtm:4318/v1/metrics\": dial tcp: lookup otel-lgtm on 127.0.0.11:53: no such host": 15}, "worker_restarts": [0, 0, 0]}
+{"kind": "disconnect", "hold": 240.3, "channels": {"sms": {"requests_in_fault": 7, "gaps": [22.36, 42.48, 66.96, 69.73, 76.83], "median_gap": 42.48, "first_accepted_after_up": 65.6, "outcomes": {"accepted": 22, "unavailable": 8}, "bad_turns": [[-0.1, "unavailable", 3.98], [6.7, "unavailable", 3.94], [15.0, "unavailable", 3.89], [27.6, "unavailable", 3.93], [49.9, "unavailable", 3.81], [92.4, "unavailable", 3.88], [159.4, "unavailable", 2.54], [236.2, "unavailable", 3.82]]}, "email": {"requests_in_fault": 8, "gaps": [23.8, 41.76, 68.35, 68.76, 70.43], "median_gap": 23.8, "first_accepted_after_up": 60.9, "outcomes": {"accepted": 26, "unavailable": 8}, "bad_turns": [[0.3, "unavailable", 3.63], [6.7, "unavailable", 3.93], [15.4, "unavailable", 3.5], [28.1, "unavailable", 3.35], [51.9, "unavailable", 3.81], [93.7, "unavailable", 2.6], [164.1, "unavailable", 2.25], [232.5, "unavailable", 3.98]]}}, "ended_badly": {}, "worker_messages": {"telemetry export failed: failed to upload metrics: Post \"http://otel-lgtm:4318/v1/metrics\": dial tcp: lookup otel-lgtm on 127.0.0.11:53: no such host": 14, "channel paused: ": 16, "telemetry export failed: traces export: Post \"http://otel-lgtm:4318/v1/traces\": dial tcp: lookup otel-lgtm on 127.0.0.11:53: no such host": 2, "the provider did not answer a question: provider: no answer to a query": 10}, "worker_restarts": [0, 0, 0]}
+=== b
+{"kind": "disconnect", "hold": 362.5, "channels": {"sms": {"requests_in_fault": 8, "gaps": [41.15, 64.02, 65.9, 72.5, 74.11], "median_gap": 5.13, "first_accepted_after_up": 6.2, "outcomes": {"accepted": 80, "unavailable": 9, "not_sent": 1}, "bad_turns": [[-0.1, "unavailable", 2.58], [5.0, "unavailable", 3.77], [13.8, "unavailable", 3.91], [27.9, "unavailable", 3.83], [51.0, "unavailable", 3.82], [92.2, "unavailable", 3.87], [156.2, "unavailable", 3.88], [228.7, "unavailable", 3.98], [302.8, "unavailable", 3.77], [391.8, "not_sent", 0.0]]}, "email": {"requests_in_fault": 9, "gaps": [64.74, 69.01, 69.2, 71.34, 71.96], "median_gap": 64.74, "first_accepted_after_up": 69.7, "outcomes": {"accepted": 21, "unavailable": 10}, "bad_turns": [[-0.1, "unavailable", 2.58], [5.0, "unavailable", 3.78], [13.9, "unavailable", 3.91], [27.0, "unavailable", 3.83], [48.7, "unavailable", 3.98], [86.0, "unavailable", 3.93], [150.7, "unavailable", 3.9], [219.9, "unavailable", 2.52], [288.9, "unavailable", 3.98], [360.3, "unavailable", 3.94]]}}, "ended_badly": {}, "worker_messages": {"channel paused: ": 19, "telemetry export failed: failed to upload metrics: Post \"http://otel-lgtm:4318/v1/metrics\": dial tcp: lookup otel-lgtm on 127.0.0.11:53: no such host": 18, "telemetry export failed: traces export: Post \"http://otel-lgtm:4318/v1/traces\": dial tcp: lookup otel-lgtm on 127.0.0.11:53: no such host": 3, "the provider did not answer a question: provider: no answer to a query": 2}, "worker_restarts": [0, 0, 0]}
+{"kind": "disconnect", "hold": 229.3, "channels": {"sms": {"requests_in_fault": 8, "gaps": [20.1, 37.37, 65.12, 72.88, 78.29], "median_gap": 20.1, "first_accepted_after_up": 73.2, "outcomes": {"accepted": 21, "unavailable": 8, "not_sent": 1}, "bad_turns": [[0.0, "unavailable", 2.51], [7.2, "unavailable", 3.4], [15.5, "unavailable", 3.93], [28.8, "unavailable", 2.5], [48.9, "unavailable", 3.47], [86.2, "unavailable", 3.93], [151.3, "unavailable", 3.95], [223.2, "not_sent", 0.0], [224.2, "unavailable", 3.99]]}, "email": {"requests_in_fault": 8, "gaps": [22.73, 36.4, 65.98, 72.64, 72.73], "median_gap": 22.73, "first_accepted_after_up": 70.2, "outcomes": {"accepted": 24, "unavailable": 8}, "bad_turns": [[0.6, "unavailable", 3.88], [7.2, "unavailable", 3.82], [16.3, "unavailable", 3.99], [29.1, "unavailable", 3.87], [51.8, "unavailable", 3.84], [88.2, "unavailable", 1.96], [160.9, "unavailable", 3.98], [226.9, "unavailable", 3.83]]}}, "ended_badly": {}, "worker_messages": {"channel paused: ": 16, "telemetry export failed: traces export: Post \"http://otel-lgtm:4318/v1/traces\": dial tcp: lookup otel-lgtm on 127.0.0.11:53: no such host": 4, "telemetry export failed: failed to upload metrics: Post \"http://otel-lgtm:4318/v1/metrics\": dial tcp: lookup otel-lgtm on 127.0.0.11:53: no such host": 11}, "worker_restarts": [0, 0, 0]}
+{"kind": "disconnect", "hold": 236.7, "channels": {"sms": {"requests_in_fault": 6, "gaps": [14.24, 21.14, 40.19, 69.08, 75.87], "median_gap": 1.05, "first_accepted_after_up": 4.8, "outcomes": {"accepted": 79, "unavailable": 7}, "bad_turns": [[-0.4, "unavailable", 10.0], [12.4, "unavailable", 3.82], [21.1, "unavailable", 3.99], [35.3, "unavailable", 3.94], [56.4, "unavailable", 3.84], [96.6, "unavailable", 3.79], [165.7, "unavailable", 3.82]]}, "email": {"requests_in_fault": 7, "gaps": [23.62, 39.41, 69.06, 69.12, 74.47], "median_gap": 39.41, "first_accepted_after_up": 66.5, "outcomes": {"accepted": 20, "unavailable": 8}, "bad_turns": [[-0.2, "unavailable", 3.94], [6.6, "unavailable", 3.89], [15.1, "unavailable", 3.82], [27.6, "unavailable", 3.93], [51.2, "unavailable", 3.99], [90.6, "unavailable", 7.78], [159.7, "unavailable", 3.98], [234.1, "unavailable", 2.56]]}}, "ended_badly": {}, "worker_messages": {"channel paused: ": 15, "telemetry export failed: Post \"http://otel-lgtm:4318/v1/logs\": dial tcp: lookup otel-lgtm on 127.0.0.11:53: no such host": 2, "telemetry export failed: traces export: Post \"http://otel-lgtm:4318/v1/traces\": dial tcp: lookup otel-lgtm on 127.0.0.11:53: no such host": 1, "telemetry export failed: failed to upload metrics: Post \"http://otel-lgtm:4318/v1/metrics\": dial tcp: lookup otel-lgtm on 127.0.0.11:53: no such host": 12, "the provider did not answer a question: provider: no answer to a query": 4}, "worker_restarts": [0, 0, 0]}
+=== c
+{"kind": "error500", "hold": 300.1, "channels": {"sms": {"requests_in_fault": 10, "gaps": [46.98, 63.77, 64.29, 70.21, 71.87], "median_gap": 24.97, "first_accepted_after_up": 58.2, "outcomes": {"accepted": 21, "unknown": 9}, "bad_turns": [[1.4, "unknown", 0.0], [2.3, "unknown", 0.0], [3.5, "unknown", 0.0], [16.2, "unknown", 0.0], [41.2, "unknown", 0.0], [88.2, "unknown", 0.0], [158.4, "unknown", 0.0], [230.3, "unknown", 0.0], [294.0, "unknown", 0.0]]}, "email": {"requests_in_fault": 10, "gaps": [41.82, 61.66, 68.23, 69.07, 73.17], "median_gap": 23.23, "first_accepted_after_up": 53.3, "outcomes": {"accepted": 26, "unknown": 9}, "bad_turns": [[1.4, "unknown", 0.0], [2.3, "unknown", 0.0], [3.5, "unknown", 0.0], [16.2, "unknown", 0.0], [39.5, "unknown", 0.0], [81.3, "unknown", 0.0], [150.4, "unknown", 0.0], [223.5, "unknown", 0.0], [285.2, "unknown", 0.0]]}}, "ended_badly": {}, "worker_messages": {"channel paused: ": 14, "telemetry export failed: failed to upload metrics: Post \"http://otel-lgtm:4318/v1/metrics\": dial tcp: lookup otel-lgtm on 127.0.0.11:53: no such host": 14, "telemetry export failed: Post \"http://otel-lgtm:4318/v1/logs\": dial tcp: lookup otel-lgtm on 127.0.0.11:53: no such host": 2, "telemetry export failed: traces export: Post \"http://otel-lgtm:4318/v1/traces\": dial tcp: lookup otel-lgtm on 127.0.0.11:53: no such host": 2}, "worker_restarts": [0, 0, 0]}
+{"kind": "error500 drained", "seconds": 341, "still_open": {}, "provider_messages": 68000, "people": 68000, "people_by_times_received": {"1": 68000}, "statuses": {"email/delivered/": "35000", "sms/delivered/": "33000"}}
+write /dev/stdout: The pipe is being closed.
+=== d
+{"kind": "error500", "hold": 900.1, "channels": {"sms": {"requests_in_fault": 19, "gaps": [68.66, 70.56, 71.33, 73.06, 73.75], "median_gap": 62.75, "first_accepted_after_up": 46.3, "outcomes": {"accepted": 24, "unknown": 18}, "bad_turns": [[1.4, "unknown", 0.0], [2.5, "unknown", 0.0], [3.6, "unknown", 0.0], [15.9, "unknown", 0.0], [40.8, "unknown", 0.0], [82.4, "unknown", 0.0], [147.7, "unknown", 0.0], [211.3, "unknown", 0.0], [281.9, "unknown", 0.0], [343.6, "unknown", 0.0], [411.2, "unknown", 0.0], [479.9, "unknown", 0.0], [553.6, "unknown", 0.0], [614.2, "unknown", 0.0], [687.3, "unknown", 0.0], [750.2, "unknown", 0.0], [812.3, "unknown", 0.0], [875.0, "unknown", 0.0]]}, "email": {"requests_in_fault": 19, "gaps": [67.17, 68.67, 70.34, 70.5, 74.77], "median_gap": 61.12, "first_accepted_after_up": 38.7, "outcomes": {"accepted": 31, "unknown": 18, "not_sent": 3}, "bad_turns": [[1.4, "unknown", 0.0], [2.5, "unknown", 0.0], [3.6, "unknown", 0.0], [15.9, "unknown", 0.0], [40.8, "unknown", 0.0], [88.0, "unknown", 0.0], [156.7, "unknown", 0.0], [227.0, "unknown", 0.0], [297.6, "unknown", 0.0], [362.7, "unknown", 0.0], [423.4, "unknown", 0.0], [484.4, "unknown", 0.0], [545.3, "unknown", 0.0], [609.9, "unknown", 0.0], [673.9, "not_sent", 0.0], [675.0, "not_sent", 0.0], [676.0, "not_sent", 0.0], [677.0, "unknown", 0.0], [741.5, "unknown", 0.0], [802.6, "unknown", 0.0], [864.0, "unknown", 0.0]]}}, "ended_badly": {}, "worker_messages": {"channel paused: ": 32, "telemetry export failed: failed to upload metrics: Post \"http://otel-lgtm:4318/v1/metrics\": dial tcp: lookup otel-lgtm on 127.0.0.11:53: no such host": 37, "telemetry export failed: Post \"http://otel-lgtm:4318/v1/logs\": dial tcp: lookup otel-lgtm on 127.0.0.11:53: no such host": 2, "telemetry export failed: traces export: Post \"http://otel-lgtm:4318/v1/traces\": dial tcp: lookup otel-lgtm on 127.0.0.11:53: no such host": 6}, "worker_restarts": [0, 0, 0]}
+{"kind": "error500 drained", "seconds": 330, "still_open": {}, "provider_messages": 68000, "people": 68000, "people_by_times_received": {"1": 68000}, "statuses": {"email/delivered/": "35000", "sms/delivered/": "33000"}}
+write /dev/stdout: The pipe is being closed.
+=== go.sh
+cd "C:/Users/user/orca/projects/smart-campaign-composer-case"
+S=C:/Users/user/AppData/Local/Temp/claude/s/573264749687/scratchpad/outage
+export AI_API_KEY= SCC_AI_PROVIDER= SCC_AI_MODEL= WEB_PORT=0 GRAFANA_PORT=0 SCC_CONSENT_TOGGLER=false SCC_OWNER_RATE_LIMIT=10000 SCC_IP_RATE_LIMIT=10000 \
+  SCC_REQUEST_ERROR_RATE=0 SCC_RATE_LIMITED_RATE=0 SCC_PERSON_ERROR_RATE=0 SCC_WEBHOOK_FAULT_RATE=0
+C="-f compose.yaml -f $S/override.yaml"
+docker compose -p scc-outage-a $C build -q api web || exit 1
+one() { # project align cases...
+  export LAB=$1 ALIGN=$2; shift 2
+  docker compose -p $LAB $C up -d --no-build --wait web api worker mock-provider > $S/$LAB.up 2>&1 || { echo "$LAB did not start"; tail -5 $S/$LAB.up; return; }
+  (cd $S && python -u run.py "$@" > $LAB.log 2>&1)
+  docker compose -p $LAB $C down -v > /dev/null 2>&1; echo "$LAB done"
+}
+one scc-outage-a after:sms disconnect:300 disconnect:200:2 &
+one scc-outage-b during:email disconnect:300 disconnect:200:2 &
+one scc-outage-c "" error500:300 drain:error500 &
+one scc-outage-d "" error500:900 drain:error500 &
+wait
+=== lab.py
+"""Shared helpers: start campaigns, read the workers' logs, hurt containers. Standard library only.
+
+Every time in the results comes from the Docker VM's clock (container logs, docker events), because the
+host's clock and the VM's clock drift apart."""
+import json, os, re, subprocess, sys, threading, time, urllib.error, urllib.request, uuid
+from datetime import datetime
+
+PROJECT = os.environ["LAB"]
+NETWORK = PROJECT + "_default"
+CHANNELS = ("sms", "email")
+
+
+def docker(*args, check=True, timeout=120):
+    r = subprocess.run(["docker", *args], capture_output=True, timeout=timeout)
+    if check and r.returncode:
+        raise RuntimeError(f"docker {args}: {r.stderr.decode()}")
+    return r.stdout.decode("utf-8", "replace")
+
+
+def name(service, n=1):
+    return f"{PROJECT}-{service}-{n}"
+
+
+def port():
+    return docker("port", name("web"), "80").strip().rsplit(":", 1)[1]
+
+
+def stamp(text):
+    """RFC 3339 with nanoseconds to epoch seconds."""
+    m = re.match(r"(.*T\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)$", text)
+    return datetime.fromisoformat(m[1] + m[3].replace("Z", "+00:00")).timestamp() + float(m[2] or 0)
+
+
+def vm_now():
+    return float(docker("exec", name("postgres"), "date", "+%s", check=False) or
+                 docker("exec", name("web"), "date", "+%s"))
+
+
+def call(method, path, body=None, cookie=None, key=None, timeout=15):
+    headers = {"Content-Type": "application/json"}
+    if cookie:
+        headers["Cookie"] = cookie
+    if key:
+        headers["Idempotency-Key"] = key
+    request = urllib.request.Request(f"http://127.0.0.1:{port()}{path}", method=method, headers=headers,
+                                     data=body and json.dumps(body).encode())
+    with urllib.request.urlopen(request, timeout=timeout) as r:
+        cookies = "; ".join(c.split(";")[0] for c in r.headers.get_all("Set-Cookie") or [])
+        return json.load(r), cookies or cookie
+
+
+def launch(count=1, example=3):
+    """Starts campaigns and returns their (id, cookie). Example 3 reaches 3,000 people by SMS and 5,000 by email."""
+    prompt = call("GET", "/api/meta")[0]["example_prompts"][example]["text"]
+    drafts = []
+    for _ in range(count):
+        key = str(uuid.uuid7())
+        made, cookie = call("POST", "/api/campaigns", {"prompt": prompt}, key=key)
+        drafts.append((made["id"], cookie, key))
+    for campaign, cookie, key in drafts:
+        for _ in range(240):
+            now, _ = call("GET", f"/api/campaigns/{campaign}", cookie=cookie)
+            if now["status"] == "ready" and now["generation"]["status"] == "succeeded":
+                break
+            time.sleep(0.5)
+        else:
+            raise RuntimeError(f"no draft: {now}")
+        call("POST", f"/api/campaigns/{campaign}/launch", {"version": now["version"]}, cookie, key)
+    return [d[:2] for d in drafts]
+
+
+def sql(query):
+    return docker("exec", name("postgres"), "psql", "-U", "scc", "-d", "scc", "-AtF", " ", "-c", query).split("\n")[:-1]
+
+
+def pending():
+    rows = dict(r.split() for r in sql("SELECT channel, count(*) FROM deliveries WHERE status = 'pending' GROUP BY 1"))
+    return {c: int(rows.get(c, 0)) for c in CHANNELS}
+
+
+def logs(since, service="worker", numbers=(1, 2, 3)):
+    """All JSON log lines of the service since an epoch time, in time order."""
+    out = []
+    for n in numbers:
+        raw = subprocess.run(["docker", "logs", "-t", "--since", str(int(since)), name(service, n)],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout.decode("utf-8", "replace")
+        for line in raw.splitlines():
+            at, _, rest = line.partition(" ")
+            try:
+                entry = json.loads(rest)
+            except ValueError:
+                entry = {"msg": rest}
+            if isinstance(entry, dict):
+                out.append((stamp(at), n, entry))
+    return sorted(out, key=lambda x: x[0])
+
+
+def turns(lines, channel):
+    """(moment the request left, outcome, seconds it took, raw) of every request of the channel."""
+    out = []
+    for at, n, e in lines:
+        if e.get("msg") == "batch finished" and e.get("channel") == channel:
+            took = seconds(e.get("took", 0))
+            out.append((at - took, e["outcome"], took, e))
+    return sorted(out, key=lambda x: x[0])
+
+
+def seconds(value):
+    if isinstance(value, (int, float)):
+        return float(value)
+    units = {"h": 3600, "m": 60, "s": 1, "ms": 1e-3, "us": 1e-6, "µs": 1e-6, "ns": 1e-9}
+    return sum(float(n) * units[u] for n, u in re.findall(r"([\d.]+)(ms|us|µs|ns|h|m|s)", value))
+
+
+def summary(values):
+    values = sorted(values)
+    if not values:
+        return "none"
+    return f"{values[0]:.1f} / {values[len(values) // 2]:.1f} / {values[-1]:.1f} (n={len(values)})"
+=== run.py
+"""Kills or cuts off one service while campaigns are being sent, and writes one JSON line per case to
+results.jsonl. Usage: python run.py KIND:SECONDS:TIMES ..., for example `python run.py valkey:30:5`."""
+from lab import *
+
+OUT = PROJECT + ".jsonl"
+SPEED = 100 / 1.05  # people per second and channel
+
+
+def ensure(seconds):
+    """Launches campaigns until both channels have enough people for the case."""
+    need = SPEED * seconds
+    for _ in range(12):
+        left = pending()
+        if all(left[c] >= need for c in CHANNELS):
+            return
+        both = max(0, need - left["email"]) / 5000
+        launch(max(1, min(8, int(both + 1)))) if both else launch(4, example=1)
+    raise RuntimeError(f"not enough people: {pending()}")
+
+
+def firewall(action):
+    """Adds or removes a rule inside the provider's network: its port refuses, the process keeps running.
+    Needs the image: printf 'FROM alpine:3.23\\nRUN apk add --no-cache iptables\\n' | docker build -t scc-research-hang-net -"""
+    docker("run", "--rm", "--name", PROJECT + "-net", "--cap-add", "NET_ADMIN", "--network", "container:" + name("mock-provider"),
+           PROJECT + "-net", "iptables", action, "INPUT", "-p", "tcp", "--dport", "8090", "-j", "REJECT", "--reject-with", "tcp-reset")
+
+
+def script(responses):
+    for c in CHANNELS:
+        body = json.dumps({"channel": c, "responses": responses})
+        docker("exec", name("mock-provider"), "wget", "-qO-", "--header=Content-Type: application/json", "--post-data=" + body,
+               "http://127.0.0.1:8090/admin/scenario")
+
+
+def failures(channel):
+    return int(sql(f"SELECT consecutive_failures FROM channel_state WHERE channel = '{channel}'")[0])
+
+
+def align():
+    """Waits for the worst moment to come back: AFTER a failed attempt, or DURING one."""
+    mode, _, channel = os.environ.get("ALIGN", "").partition(":")
+    if mode == "after":
+        seen = failures(channel)
+        while failures(channel) == seen:
+            time.sleep(0.1)
+    if mode == "during":
+        while True:
+            left = float(sql(f"SELECT coalesce(extract(epoch FROM paused_until - now()), -1) FROM channel_state WHERE channel = '{channel}'")[0])
+            if left > 3:
+                time.sleep(left + 2.5)
+                return
+            time.sleep(0.5)
+
+
+DOWN = {
+    "error500": lambda: script([{"status": 500}] * 400),
+    "refuse": lambda: firewall("-I"),
+    "valkey": lambda: docker("kill", name("valkey")),
+    "api": lambda: docker("kill", name("api")),
+    "postgres": lambda: docker("kill", name("postgres")),
+    "disconnect": lambda: docker("network", "disconnect", NETWORK, name("mock-provider")),
+    "pause": lambda: docker("pause", name("mock-provider")),
+    "none": lambda: None,
+}
+UP = {
+    "error500": lambda: script([]),
+    "refuse": lambda: firewall("-D"),
+    "valkey": lambda: docker("start", name("valkey")),
+    "api": lambda: docker("start", name("api")),
+    "postgres": lambda: docker("start", name("postgres")),
+    "disconnect": lambda: docker("network", "connect", "--alias", "mock-provider", NETWORK, name("mock-provider")),
+    "pause": lambda: docker("unpause", name("mock-provider")),
+    "none": lambda: None,
+}
+# Docker event of the kind that marks each end.
+EVENTS = {"disconnect": ("disconnect", "connect"), "pause": ("pause", "unpause")}
+
+
+class Probe:
+    """What a visitor sees through nginx while api is gone: one new request every 2 seconds, and one stream."""
+
+    def __init__(self, campaign, cookie):
+        self.answers, self.threads, self.stop = [], [], threading.Event()
+        self.began, self.campaign, self.cookie = time.time(), campaign, cookie
+        self.url, self.stream_ended = f"http://127.0.0.1:{port()}", None
+        self.threads.append(threading.Thread(target=self.stream))
+        self.threads.append(threading.Thread(target=self.feed))
+        for t in list(self.threads):
+            t.start()
+
+    def feed(self):
+        while not self.stop.wait(2):
+            t = threading.Thread(target=self.ask)
+            self.threads.append(t)
+            t.start()
+
+    def ask(self):
+        at = time.time()
+        try:
+            with urllib.request.urlopen(self.url + "/api/meta", timeout=100) as r:
+                status = r.status
+        except urllib.error.HTTPError as e:
+            status = e.code
+        except Exception as e:
+            status = type(e).__name__
+        self.answers.append((at, status, time.time() - at))
+
+    def stream(self):
+        request = urllib.request.Request(f"{self.url}/api/campaigns/{self.campaign}/events", headers={"Cookie": self.cookie})
+        try:
+            with urllib.request.urlopen(request, timeout=100) as r:
+                while r.readline():
+                    if self.stop.is_set():
+                        return
+        except Exception:
+            pass
+        self.stream_ended = time.time()
+
+    def finish(self, down, up):
+        """Times are of the host's clock, relative to the host's moments of the fault."""
+        self.stop.set()
+        for t in self.threads:
+            t.join()
+        return {
+            "stream_ended_after": self.stream_ended and round(self.stream_ended - down, 2),
+            "answers": [(round(at - down, 1), status, round(took, 2)) for at, status, took in sorted(self.answers)],
+            "up_at": round(up - down, 1),
+            "first_ok_after_up": next((round(at + took - up, 2) for at, s, took in sorted(self.answers, key=lambda a: a[0] + a[2])
+                                       if s == 200 and at + took > up), None),
+        }
+
+
+class Watch:
+    """Records when faults begin and end, by the VM's clock. It listens from before the fault, because Docker
+    keeps only a short history and health checks push everything else out of it."""
+
+    def __init__(self):
+        actions = [f"--filter=event={e}" for e in ("kill", "start", "pause", "unpause", "connect", "disconnect")]
+        self.seen = []
+        self.process = subprocess.Popen(["docker", "events", *actions, "--format", "{{json .}}"], stdout=subprocess.PIPE)
+        threading.Thread(target=self.read, daemon=True).start()
+        time.sleep(1)
+
+    def read(self):
+        for line in self.process.stdout:
+            self.seen.append(json.loads(line))
+
+    def times(self, kind):
+        service = "mock-provider" if kind in EVENTS else kind
+        found = {}
+        if kind == "refuse":
+            rules = [e["timeNano"] / 1e9 for e in self.seen
+                     if e["Actor"]["Attributes"].get("name") == PROJECT + "-net" and e["Action"] == "start"]
+            self.process.kill()
+            return rules[0], rules[-1]
+        for e in list(self.seen):
+            attributes = e["Actor"]["Attributes"]
+            who = service_of.get(attributes.get("container")) if e["Type"] == "network" else attributes.get("name")
+            if who == name(service):
+                found[e["Action"]] = e["timeNano"] / 1e9
+        self.process.kill()
+        first, last = EVENTS.get(kind, ("kill", "start"))
+        return found[first], found[last]
+
+
+service_of = {}
+
+
+def statuses():
+    return dict(tuple(r.rsplit(" ", 1)) for r in sql(
+        "SELECT channel || '/' || status || '/' || reason, count(*) FROM deliveries GROUP BY 1"))
+
+
+def went_on(kind, since):
+    """True once both channels had an accepted request at least 15 seconds of sending after the return."""
+    lines = logs(since)
+    return all(sum(o == "accepted" for _, o, _, _ in turns(lines, c)) >= 10 for c in CHANNELS)
+
+
+def case(kind, hold):
+    service_of[docker("inspect", "-f", "{{.Id}}", name("mock-provider")).strip()] = name("mock-provider")
+    ensure(hold * (kind in ("valkey", "api", "none")) + 110)
+    before = statuses()
+    began = vm_now()
+    campaign = launch(1)[0]
+    time.sleep(5 + 5 * (time.time() % 1))  # another moment of the turn every time
+    probe = Probe(*campaign) if kind == "api" else None
+    if probe:
+        time.sleep(4)
+    watch = Watch()
+    down_host = time.time()
+    DOWN[kind]()
+    extra = {}
+    if kind == "valkey" and hold > 60:
+        asked = time.time()
+        launch(1)
+        extra["draft_and_launch_without_valkey_s"] = round(time.time() - asked, 1)
+    time.sleep(max(0, hold - (time.time() - down_host)))
+    if kind == "disconnect":
+        align()
+    up_vm, up_host = vm_now(), time.time()
+    UP[kind]()
+    if kind in ("none", "error500"):
+        down, up = up_vm - (up_host - down_host), up_vm
+        time.sleep(1)
+    else:
+        time.sleep(1)
+        down, up = watch.times(kind)
+    time.sleep(12)
+    for _ in range(80):
+        if went_on(kind, up):
+            break
+        time.sleep(3)
+    if probe:
+        extra["web"] = probe.finish(down_host, up_host)
+    lines = logs(began)
+    result = {"kind": kind, "hold": round(up - down, 1), **extra, "channels": {}}
+    for c in CHANNELS:
+        all_turns = turns(lines, c)
+        sent = [at for at, o, _, _ in all_turns if o == "accepted"]
+        left = [at for at, o, _, _ in all_turns if o != "not_sent"]
+        window = [b - a for a, b in zip(left, left[1:]) if b >= down and a <= up + 15]
+        result["channels"][c] = {
+            "requests_in_fault": sum(down <= at <= up for at in left),
+            "gaps": [round(g, 2) for g in sorted(window)[-5:]], "median_gap": round(sorted(window)[len(window) // 2], 2) if window else None,
+            "first_accepted_after_up": next((round(at - up, 1) for at in sent if at >= up), None),
+            "outcomes": count(o for at, o, _, _ in all_turns if at >= down - 11),
+            "bad_turns": [(round(at - down, 1), o, round(t, 2)) for at, o, t, _ in all_turns if o != "accepted" and at >= down - 11],
+        }
+    after = statuses()
+    result["ended_badly"] = {k: int(v) - int(before.get(k, 0)) for k, v in after.items()
+                             if k.split("/")[1] in ("failed", "unconfirmed", "skipped") and v != before.get(k)}
+    result["worker_messages"] = count(short(e) for at, _, e in lines if at >= down and e.get("level") in ("warn", "error"))
+    result["worker_restarts"] = [int(docker("inspect", "-f", "{{.RestartCount}}", name("worker", n))) for n in (1, 2, 3)]
+    with open(OUT, "a", encoding="utf-8") as f:
+        f.write(json.dumps(result) + "\n")
+    print(json.dumps(result), flush=True)
+
+
+def short(e):
+    return f"{e.get('msg')}: {e.get('error', '')}"[:160]
+
+
+def count(items):
+    out = {}
+    for i in items:
+        out[i] = out.get(i, 0) + 1
+    return out
+
+
+def drain(kind):
+    """Waits until nobody is left to send to, then compares the provider's own memory with the database."""
+    began, open_ = time.time(), {}
+    while time.time() - began < 2400:
+        open_ = {k: v for k, v in statuses().items() if k.split("/")[1] in ("pending", "sending", "unknown")}
+        if not open_:
+            break
+        time.sleep(5)
+    ids = re.findall(r'"delivery_id":"([^"]+)"', docker(
+        "exec", name("mock-provider"), "sh", "-c",
+        """wget -qO- http://127.0.0.1:8090/admin/received | grep -o '"delivery_id":"[^"]*"'""", timeout=600))
+    times = count(ids)
+    result = {"kind": kind + " drained", "seconds": round(time.time() - began), "still_open": open_, "provider_messages": len(ids),
+              "people": len(times), "people_by_times_received": count(times.values()), "statuses": statuses()}
+    with open(OUT, "a", encoding="utf-8") as f:
+        f.write(json.dumps(result) + "\n")
+    print(json.dumps(result), flush=True)
+
+
+for argument in sys.argv[1:]:
+    kind, _, rest = argument.partition(":")
+    if kind == "drain":
+        drain(rest)
+        continue
+    hold, _, times = rest.partition(":")
+    for _ in range(int(times or 1)):
+        try:
+            case(kind, int(hold))
+        except Exception as e:
+            print("case failed", argument, repr(e), flush=True)

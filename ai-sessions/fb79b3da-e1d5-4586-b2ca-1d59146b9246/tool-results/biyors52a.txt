@@ -1,0 +1,1052 @@
+=== backlog
+package delivery
+
+import (
+	"context"
+	"time"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// Backlog is the work that is not finished yet.
+type Backlog struct {
+	// Open counts the people without a final result.
+	Open map[domain.Channel]map[domain.DeliveryStatus]int64
+	// OldestJob is how long the oldest job waits that could run.
+	OldestJob time.Duration
+}
+
+type BacklogStore interface {
+	Backlog(ctx context.Context) (Backlog, error)
+}
+
+// Monitor publishes the backlog. Only one process may run it, or the numbers would add up.
+type Monitor struct {
+	store BacklogStore
+	log   *zap.Logger
+}
+
+func NewMonitor(store BacklogStore, log *zap.Logger) *Monitor {
+	return &Monitor{store: store, log: log}
+}
+
+// Run measures until ctx ends. A failed measurement keeps the last numbers.
+func (m *Monitor) Run(ctx context.Context) error {
+	const interval = 15 * time.Second
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		if err := m.Measure(ctx); err != nil && ctx.Err() == nil {
+			m.log.Warn("backlog not measured", zap.Error(err))
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
+}
+
+func (m *Monitor) Measure(ctx context.Context) error {
+	const longest = 5 * time.Second
+	ctx, cancel := context.WithTimeout(ctx, longest)
+	defer cancel()
+	b, err := m.store.Backlog(ctx)
+	if err != nil {
+		return err
+	}
+	for _, channel := range domain.Channels {
+		for _, status := range domain.OpenStatuses {
+			obs.OpenDeliveries.Record(ctx, b.Open[channel][status], obs.Labels("channel", string(channel), "status", string(status)))
+		}
+	}
+	obs.OldestJob.Record(ctx, b.OldestJob.Seconds())
+	return nil
+}
+=== cleanup
+// Package delivery sends launched campaigns and follows every message to its result.
+package delivery
+
+import (
+	"context"
+	"time"
+
+	"smart-campaign-composer/internal/obs"
+)
+
+// keepFor is how long finished work stays readable row by row. The counters stay forever.
+const keepFor = 7 * 24 * time.Hour
+
+type CleanupStore interface {
+	// DeleteOld removes at most limit deliveries of campaigns that finished before the time, and
+	// at most limit webhook events processed before it. It reports whether anything was left.
+	DeleteOld(ctx context.Context, before time.Time, limit int) (hasMore bool, err error)
+}
+
+// Cleanup deletes old rows in small steps, so no lock is held for long.
+type Cleanup struct{ store CleanupStore }
+
+func NewCleanup(store CleanupStore) *Cleanup { return &Cleanup{store: store} }
+
+func (c *Cleanup) Run(ctx context.Context) (err error) {
+	ctx, span := obs.Start(ctx, "delivery.cleanup")
+	defer func() { obs.End(span, err) }()
+	const step = 5000
+	before := time.Now().Add(-keepFor)
+	for {
+		hasMore, err := c.store.DeleteOld(ctx, before, step)
+		if err != nil || !hasMore {
+			return err
+		}
+	}
+}
+=== inbox
+package delivery
+
+import (
+	"context"
+	"time"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+type InboxStore interface {
+	// StoreEvents keeps every event once and makes sure a job works on them. It returns how many are new.
+	StoreEvents(ctx context.Context, events []domain.WebhookEvent) (int, error)
+}
+
+// Inbox stores what the provider reports. A job applies it later, so the provider gets its answer fast.
+type Inbox struct {
+	store InboxStore
+	log   *zap.Logger
+}
+
+func NewInbox(store InboxStore, log *zap.Logger) *Inbox { return &Inbox{store: store, log: log} }
+
+// Receive stores the events of one request. broken is how many others were not usable.
+func (i *Inbox) Receive(ctx context.Context, events []domain.WebhookEvent, broken int) (err error) {
+	ctx, span := obs.Start(ctx, "webhook.receive")
+	defer func() { obs.End(span, err) }()
+	if broken > 0 {
+		i.log.Warn("webhook events were not usable", obs.Ctx(ctx), zap.Int("events", broken))
+		obs.Count(ctx, obs.WebhookEvents, broken, "kind", "broken")
+	}
+	if len(events) == 0 {
+		return nil
+	}
+	fresh, err := i.store.StoreEvents(ctx, events)
+	if err != nil {
+		return err
+	}
+	for _, e := range events {
+		obs.WebhookDelay.Record(ctx, max(0, time.Since(e.OccurredAt).Seconds()))
+	}
+	obs.Count(ctx, obs.WebhookEvents, fresh, "kind", "new")
+	obs.Count(ctx, obs.WebhookEvents, len(events)-fresh, "kind", "duplicate")
+	return nil
+}
+=== toggle
+package delivery
+
+import (
+	"context"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+type ToggleStore interface {
+	// ToggleConsents turns one consent of so many random customers around and plans the way back in
+	// the same transaction. A consent that already waits for its way back is left alone.
+	ToggleConsents(ctx context.Context, customers int, revertAfter time.Duration) error
+	// RevertConsents turns back the consents nobody has written since.
+	RevertConsents(ctx context.Context, changes []domain.ConsentChange) error
+}
+
+// Toggler changes consents at random during the demo, so the check before each send has work to do.
+type Toggler struct{ store ToggleStore }
+
+func NewToggler(store ToggleStore) *Toggler { return &Toggler{store: store} }
+
+func (t *Toggler) Toggle(ctx context.Context) error {
+	const customers, revertAfter = 10, 2 * time.Minute
+	return t.store.ToggleConsents(ctx, customers, revertAfter)
+}
+
+func (t *Toggler) Revert(ctx context.Context, changes []domain.ConsentChange) (err error) {
+	ctx, span := obs.Start(ctx, "consent.revert")
+	defer func() { obs.End(span, err) }()
+	return t.store.RevertConsents(ctx, changes)
+}
+=== send
+package delivery
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// Job is the running job of a chain. Saving a turn completes it and adds the next one.
+type Job struct {
+	ID      int64
+	Attempt int
+}
+
+// Turn is whom a channel serves next: up to 100 people of one campaign.
+type Turn struct {
+	Campaign domain.CampaignState
+	Channel  domain.Channel
+	People   []domain.DeliveryID
+}
+
+type SendStore interface {
+	Transactor
+
+	// NextTurn returns nil when the channel is paused or nobody is due.
+	NextTurn(ctx context.Context, channel domain.Channel) (*Turn, error)
+	// TakeSlot reserves the channel's next free second for one request and returns the time until then.
+	TakeSlot(ctx context.Context, channel domain.Channel) (time.Duration, error)
+	// InterruptedBatches lists batches with people still on the way.
+	InterruptedBatches(ctx context.Context, channel domain.Channel) ([]domain.BatchID, error)
+	// WakeChannel starts the chain if somebody waits and no job is on its way. It reports whether it did.
+	WakeChannel(ctx context.Context, channel domain.Channel) (bool, error)
+}
+
+type Provider interface {
+	// Send never repeats a request on its own.
+	Send(ctx context.Context, m Message) domain.Outcome
+}
+
+// Sender runs the turns of the send chains.
+type Sender struct {
+	store     SendStore
+	provider  Provider
+	receipts  Receipts
+	results   *Results
+	buttonURL string
+	log       *zap.Logger
+	notes     sync.WaitGroup // receipts being written
+}
+
+func NewSender(
+	store SendStore, provider Provider, receipts Receipts, results *Results, buttonURL string, log *zap.Logger,
+) *Sender {
+	return &Sender{store: store, provider: provider, receipts: receipts, results: results, buttonURL: buttonURL, log: log}
+}
+
+// slotTolerance is how late a request may leave. Later it could share a second with the next one.
+const slotTolerance = 50 * time.Millisecond
+
+// SendTurn sends one request of the channel at most.
+func (s *Sender) SendTurn(ctx context.Context, job Job, channel domain.Channel) (err error) {
+	if err := s.recover(ctx, channel); err != nil {
+		return err
+	}
+	turn, err := s.store.NextTurn(ctx, channel)
+	if err != nil {
+		return err
+	}
+	if turn == nil {
+		return s.endTurn(ctx, job, channel)
+	}
+	batch := domain.NewBatchID()
+	ctx, span := obs.StartRoot(ctx, "delivery.batch", batch,
+		obs.Batch(batch), obs.Campaign(turn.Campaign.ID), obs.Channel(channel))
+	defer func() { obs.End(span, err) }()
+
+	latest, err := s.waitForSlot(ctx, channel)
+	if err != nil {
+		return err
+	}
+	message, checked, err := s.claimBatch(ctx, *turn, batch)
+	if err != nil {
+		return err
+	}
+	if len(message.To) == 0 {
+		s.log.Info("batch had nobody left", obs.Ctx(ctx), zap.Int("skipped", checked))
+		span.SetAttributes(attribute.String("outcome", "nobody_left"), attribute.Int("selected", checked), attribute.Int("skipped", checked))
+		return s.endTurn(ctx, job, channel)
+	}
+	outcome, took := domain.Outcome{Kind: domain.NotSent}, time.Duration(0)
+	if time.Now().Before(latest) {
+		outcome, took = s.send(ctx, message)
+	}
+	rows, err := s.SaveTurn(ctx, job, *turn, batch, outcome)
+	s.report(ctx, turn.Channel, outcome, took, checked, rows)
+	return err
+}
+
+func (s *Sender) send(ctx context.Context, m Message) (domain.Outcome, time.Duration) {
+	ctx, span := obs.Start(ctx, "provider.send")
+	defer span.End()
+	began := time.Now()
+	outcome := s.provider.Send(ctx, m)
+	took := time.Since(began)
+	if outcome.Kind == domain.Accepted {
+		s.note(ctx, m.Batch, outcome.OperationID)
+	} else {
+		obs.Fail(span, string(outcome.Kind))
+	}
+	obs.ProviderDuration.Record(ctx, took.Seconds(),
+		obs.Labels("operation", "send", "channel", string(m.Channel), "outcome", string(outcome.Kind)))
+	return outcome, took
+}
+
+// report describes a batch in its span, in one log line and in the counters. rows is empty when the
+// result could not be saved.
+func (s *Sender) report(
+	ctx context.Context, channel domain.Channel, o domain.Outcome, took time.Duration, checked int, rows []domain.Delivery,
+) {
+	counts := map[domain.DeliveryStatus]int{}
+	for _, d := range rows {
+		counts[d.Status]++
+		obs.Count(ctx, obs.Turns, 1, "channel", string(channel), "status", string(d.Status), "reason", d.Reason)
+	}
+	obs.Count(ctx, obs.Retries, counts[domain.Pending], "channel", string(channel), "cause", string(o.Kind))
+	fields := []zap.Field{obs.Ctx(ctx), zap.String("outcome", string(o.Kind)),
+		zap.String("operation_id", o.OperationID), zap.Duration("took", took)}
+	span := trace.SpanFromContext(ctx)
+	span.SetAttributes(attribute.String("outcome", string(o.Kind)), attribute.Int64("provider_ms", took.Milliseconds()))
+	for _, c := range []struct {
+		name string
+		n    int
+	}{
+		{"selected", checked}, {"skipped", checked - len(rows) + counts[domain.Skipped]},
+		{"accepted", counts[domain.ProviderSent]}, {"refused", counts[domain.Failed]},
+		{"returned", counts[domain.Pending]}, {"unclear", counts[domain.Unknown]},
+	} {
+		fields = append(fields, zap.Int(c.name, c.n))
+		span.SetAttributes(attribute.Int(c.name, c.n))
+	}
+	s.log.Info("batch finished", fields...)
+}
+
+// waitForSlot returns the time after which the slot is lost. The database measured the wait somewhere
+// between asking and hearing the answer, so the start counts from the later end and the loss from the
+// earlier one.
+func (s *Sender) waitForSlot(ctx context.Context, channel domain.Channel) (latest time.Time, err error) {
+	asked := time.Now()
+	wait, err := s.store.TakeSlot(ctx, channel)
+	if err != nil {
+		return time.Time{}, err
+	}
+	select {
+	case <-ctx.Done():
+		return time.Time{}, ctx.Err()
+	case <-time.After(wait):
+		return asked.Add(wait + slotTolerance), nil
+	}
+}
+
+// WakeChannels is the safety net for a chain that broke.
+func (s *Sender) WakeChannels(ctx context.Context) error {
+	for _, channel := range domain.Channels {
+		isWoken, err := s.store.WakeChannel(ctx, channel)
+		if err != nil {
+			return err
+		}
+		if isWoken {
+			s.log.Info("send chain started by the timer", obs.Ctx(ctx), zap.String("channel", string(channel)))
+			obs.Count(ctx, obs.RestartedChains, 1, "channel", string(channel))
+		}
+	}
+	return nil
+}
+=== results
+package delivery
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+type ResultStore interface {
+	Transactor
+	// WakeResults starts the job again if events wait without one.
+	WakeResults(ctx context.Context) error
+	// DueBatches lists batches with a message that waits for its result too long.
+	DueBatches(ctx context.Context, channel domain.Channel, limit int) ([]domain.BatchID, error)
+	// UnclearBatches lists batches whose messages were maybe sent and whose next question is due.
+	UnclearBatches(ctx context.Context, channel domain.Channel, limit int) ([]domain.BatchID, error)
+	// OverdueChannels lists where people still wait although the launch was before the time.
+	OverdueChannels(ctx context.Context, launchedBefore time.Time) ([]ChannelRef, error)
+}
+
+// ChannelRef names one channel of a campaign.
+type ChannelRef struct {
+	Campaign domain.CampaignID
+	Channel  domain.Channel
+}
+
+type Lookup interface {
+	// Lookup returns everybody of the batch whom the provider knows. A partial answer is an error.
+	Lookup(ctx context.Context, channel domain.Channel, batch domain.BatchID) ([]domain.Result, error)
+}
+
+// Codes gives the provider's error codes a meaning.
+type Codes interface {
+	// Explain returns UnrecognizedError for a code nobody knows. isStop: the person wants no more messages.
+	Explain(channel domain.Channel, code string) (reason domain.FailReason, isStop bool)
+}
+
+// Results turns the provider's reports into final states.
+type Results struct {
+	store  ResultStore
+	lookup Lookup
+	codes  Codes
+	waits  []time.Duration
+	log    *zap.Logger
+}
+
+func NewResults(
+	store ResultStore, lookup Lookup, codes Codes, retryWaits []time.Duration, log *zap.Logger,
+) *Results {
+	return &Results{store: store, lookup: lookup, codes: codes, waits: retryWaits, log: log}
+}
+
+func (r *Results) Wake(ctx context.Context) error { return r.store.WakeResults(ctx) }
+
+// Process works until no stored event is left.
+func (r *Results) Process(ctx context.Context) (err error) {
+	ctx, span := obs.Start(ctx, "webhook.process")
+	defer func() { obs.End(span, err) }()
+	const step = 1000
+	for {
+		if taken, err := r.ProcessSome(ctx, step); err != nil || taken < step {
+			return err
+		}
+	}
+}
+
+// ProcessSome applies at most limit stored events in one transaction.
+func (r *Results) ProcessSome(ctx context.Context, limit int) (taken int, err error) {
+	j := r.judge(time.Now())
+	var applied appliedResults
+	err = r.store.Transact(ctx, func(tx Tx) (err error) {
+		taken, applied, err = processEvents(ctx, tx, limit, j)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	applied.report(ctx, r.log, "webhook")
+	return taken, nil
+}
+
+func (r *Results) judge(now time.Time) judge { return judge{codes: r.codes, waits: r.waits, now: now} }
+
+// Check asks the provider about messages whose result is late, and ends what waited too long.
+func (r *Results) Check(ctx context.Context) error {
+	expired, err := r.expire(ctx)
+	if expired > 0 {
+		r.log.Warn("people were not reached within a day", obs.Ctx(ctx), zap.Int("people", expired))
+		obs.Count(ctx, obs.Expired, expired)
+	}
+	for _, channel := range domain.Channels {
+		err = errors.Join(err, r.checkChannel(ctx, channel))
+	}
+	return err
+}
+
+// expire fails the people who waited too long.
+func (r *Results) expire(ctx context.Context) (total int, err error) {
+	channels, err := r.store.OverdueChannels(ctx, time.Now().Add(-domain.ExpireAfter))
+	if err != nil {
+		return 0, err
+	}
+	for _, c := range channels {
+		n, err := endWaiting(ctx, r.store, r.log, c.Campaign, c.Channel, func(d domain.Delivery) domain.Delivery {
+			return d.Failed(domain.Expired)
+		})
+		if total += n; err != nil {
+			return total, err
+		}
+	}
+	return total, nil
+}
+
+// checkChannel asks about one batch after the other. shortcut: a provider that lets every question time
+// out gets three a minute, ask in parallel if a thousand batches ever wait at once.
+func (r *Results) checkChannel(ctx context.Context, channel domain.Channel) error {
+	const step, longest = 100, 25 * time.Second
+	for end := time.Now().Add(longest); time.Now().Before(end); {
+		batches, err := r.store.DueBatches(ctx, channel, step)
+		if err != nil || len(batches) == 0 {
+			return err
+		}
+		for _, batch := range batches {
+			if time.Now().After(end) {
+				return nil
+			}
+			if err := r.checkBatch(ctx, channel, batch); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// AskUnclear asks about messages that were maybe sent. It takes a part of a send job's time only; the
+// next job of the chain goes on with the rest.
+func (r *Results) AskUnclear(ctx context.Context, channel domain.Channel) error {
+	const most, longest = 100, 10 * time.Second
+	batches, err := r.store.UnclearBatches(ctx, channel, most)
+	if err != nil {
+		return err
+	}
+	for end := time.Now().Add(longest); len(batches) > 0 && time.Now().Before(end); batches = batches[1:] {
+		if err := r.checkBatch(ctx, channel, batches[0]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Results) checkBatch(ctx context.Context, channel domain.Channel, batch domain.BatchID) (err error) {
+	ctx, span := obs.StartRoot(ctx, "delivery.check", [16]byte{}, obs.Channel(channel), obs.Batch(batch))
+	defer func() { obs.End(span, err) }()
+	obs.LinkToTrace(ctx, batch)
+	results, askErr := r.ask(ctx, channel, batch)
+	j, asked := r.judge(time.Now()), question{batch: batch, isAnswered: askErr == nil}
+	var applied appliedResults
+	if err := r.store.Transact(ctx, func(tx Tx) (err error) {
+		applied, err = applyResults(ctx, tx, asked, results, j)
+		return err
+	}); err != nil {
+		return err
+	}
+	applied.report(ctx, r.log, "check")
+	return nil
+}
+
+func (r *Results) ask(ctx context.Context, channel domain.Channel, batch domain.BatchID) (results []domain.Result, err error) {
+	ctx, span := obs.Start(ctx, "provider.lookup")
+	defer func() { obs.End(span, err) }()
+	began := time.Now()
+	results, err = r.lookup.Lookup(ctx, channel, batch)
+	outcome := "answered"
+	if err != nil {
+		outcome = "failed"
+		r.log.Warn("the provider did not answer a question", obs.Ctx(ctx), zap.Error(err))
+	}
+	obs.ProviderDuration.Record(ctx, time.Since(began).Seconds(),
+		obs.Labels("operation", "lookup", "channel", string(channel), "outcome", outcome))
+	obs.Count(ctx, obs.ProviderLookups, 1, "channel", string(channel), "outcome", outcome)
+	return results, err
+}
+=== recover
+package delivery
+
+import (
+	"context"
+	"time"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// Receipts remembers acceptances outside the database. Sending works without it.
+type Receipts interface {
+	Note(ctx context.Context, batch domain.BatchID, operationID string) error
+	// Find proves an acceptance. A missing record means nothing.
+	Find(ctx context.Context, batch domain.BatchID) (operationID string, isFound bool, err error)
+}
+
+// note keeps the acceptance in case the database write after it fails. Sending does not wait for it.
+func (s *Sender) note(ctx context.Context, batch domain.BatchID, operationID string) {
+	const longest = 100 * time.Millisecond
+	s.notes.Go(func() {
+		defer func() {
+			if cause := recover(); cause != nil {
+				s.log.Error("writing a receipt panicked", obs.Ctx(ctx), zap.Any("cause", cause), zap.Stack("stack"))
+				obs.Count(ctx, obs.LostReceipts, 1)
+			}
+		}()
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), longest)
+		defer cancel()
+		if err := s.receipts.Note(ctx, batch, operationID); err != nil {
+			s.log.Warn("receipt not written", obs.Ctx(ctx), zap.Error(err))
+			obs.Count(ctx, obs.LostReceipts, 1)
+		}
+	})
+}
+
+// Wait returns once the last receipts are written. Call it when no job runs any more.
+func (s *Sender) Wait() { s.notes.Wait() }
+
+// recover finds out what became of messages without a known answer. Only one job sends on a channel, so
+// people still on the way at its start belong to a run that ended halfway.
+func (s *Sender) recover(ctx context.Context, channel domain.Channel) error {
+	batches, err := s.store.InterruptedBatches(ctx, channel)
+	if err != nil {
+		return err
+	}
+	for _, batch := range batches {
+		if err := s.settleInterrupted(ctx, batch); err != nil {
+			return err
+		}
+	}
+	return s.results.AskUnclear(ctx, channel)
+}
+
+func (s *Sender) settleInterrupted(ctx context.Context, batch domain.BatchID) error {
+	const longest = time.Second
+	finding, cancel := context.WithTimeout(ctx, longest)
+	defer cancel()
+	operationID, isFound, err := s.receipts.Find(finding, batch)
+	if err != nil {
+		s.log.Warn("receipt not readable", obs.Ctx(ctx), zap.Error(err))
+	}
+	outcome := domain.Outcome{Kind: domain.Unanswered}
+	if isFound {
+		outcome = domain.Outcome{Kind: domain.Accepted, OperationID: operationID}
+	}
+	var changes []settled
+	if err := s.store.Transact(ctx, func(tx Tx) (err error) {
+		changes, err = closeInterrupted(ctx, tx, batch, outcome, time.Now())
+		return err
+	}); err != nil {
+		return err
+	}
+	for _, c := range changes {
+		c.report(ctx, s.log)
+	}
+	s.log.Warn("batch of an interrupted run", obs.Ctx(ctx), zap.Stringer("batch_id", batch), zap.Bool("has_receipt", isFound))
+	obs.Count(ctx, obs.InterruptedBatches, 1, "receipt", map[bool]string{true: "found", false: "missing"}[isFound])
+	return nil
+}
+
+// closeInterrupted ends the sending state of a batch. A batch belongs to one campaign, which may be gone.
+func closeInterrupted(
+	ctx context.Context, tx Tx, batch domain.BatchID, o domain.Outcome, now time.Time,
+) ([]settled, error) {
+	channels, err := tx.LockChannels(ctx, batch, nil)
+	if err != nil {
+		return nil, err
+	}
+	var changes []settled
+	for _, ch := range channels {
+		people, err := tx.LockBatch(ctx, batch, domain.Sending)
+		if err != nil {
+			return nil, err
+		}
+		s, err := settle(ctx, tx, ch, people, domain.CloseTurn(ch, people, o, now).Rows, now)
+		if err != nil {
+			return nil, err
+		}
+		changes = append(changes, s)
+	}
+	return changes, nil
+}
+=== claim_batch
+package delivery
+
+import (
+	"context"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// claimed is a batch after the last check.
+type claimed struct {
+	settled
+
+	checked []domain.Delivery  // everybody who was looked at
+	leaving []domain.Recipient // those who passed
+}
+
+// claimBatch makes the last check and reserves the people who pass it.
+func (s *Sender) claimBatch(ctx context.Context, turn Turn, batch domain.BatchID) (m Message, checked int, err error) {
+	m, isReady, err := newMessage(turn.Campaign, turn.Channel, s.buttonURL)
+	if err != nil {
+		return m, 0, err
+	}
+	m.Batch = batch
+	var c claimed
+	if err := s.store.Transact(ctx, func(tx Tx) (err error) {
+		c, err = claim(ctx, tx, turn, batch, isReady, time.Now())
+		return err
+	}); err != nil {
+		return m, 0, err
+	}
+	c.report(ctx, s.log)
+	for _, d := range c.checked {
+		if d.Status == domain.Skipped {
+			obs.Count(ctx, obs.Turns, 1, "channel", string(turn.Channel), "status", string(d.Status), "reason", d.Reason)
+		}
+	}
+	for _, person := range c.leaving {
+		m.add(person)
+	}
+	return m, len(c.checked), nil
+}
+
+// claim does nothing on a channel that no longer sends.
+func claim(
+	ctx context.Context, tx Tx, turn Turn, batch domain.BatchID, isTextReady bool, now time.Time,
+) (c claimed, err error) {
+	ch, err := tx.LockChannel(ctx, turn.Campaign.ID, turn.Channel)
+	if err != nil || !ch.IsSending() {
+		return c, err
+	}
+	if err := tx.NoteTurn(ctx, turn.Campaign.ID, turn.Channel); err != nil {
+		return c, err
+	}
+	waiting, err := tx.LockWaiting(ctx, turn.People)
+	if err != nil {
+		return c, err
+	}
+	people, err := tx.Recipients(ctx, turn, waiting)
+	if err != nil {
+		return c, err
+	}
+	c.checked = domain.CheckRecipients(people, batch, turn.Campaign.IncludeBlocked, isTextReady)
+	for i, d := range c.checked {
+		if d.Status == domain.Sending {
+			c.leaving = append(c.leaving, people[i])
+		}
+	}
+	c.settled, err = settle(ctx, tx, ch, waiting, c.checked, now)
+	return c, err
+}
+=== save_turn
+package delivery
+
+import (
+	"context"
+	"time"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// savedTurn is what one transaction changed, reported after the commit.
+type savedTurn struct {
+	settled
+
+	people []domain.Delivery
+	pause  *pause
+}
+
+// SaveTurn tries hard: after an answer the database is the only thing between a person and "maybe sent".
+func (s *Sender) SaveTurn(
+	ctx context.Context, job Job, turn Turn, batch domain.BatchID, o domain.Outcome,
+) ([]domain.Delivery, error) {
+	const tries, firstWait, longest = 5, 200 * time.Millisecond, 15 * time.Second
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), longest)
+	defer cancel()
+	now := time.Now()
+	for try, wait := 1, firstWait; ; try, wait = try+1, wait*2 {
+		var saved savedTurn
+		err := s.store.Transact(ctx, func(tx Tx) (err error) {
+			saved, err = closeTurn(ctx, tx, job, turn, batch, o, now)
+			return err
+		})
+		if err == nil {
+			saved.report(ctx, s.log)
+			saved.pause.report(ctx, s.log)
+			return saved.people, nil
+		}
+		if try == tries {
+			return nil, err
+		}
+		s.log.Warn("saving a batch failed", obs.Ctx(ctx), zap.Int("try", try), zap.Error(err))
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(wait):
+		}
+	}
+}
+
+// closeTurn writes what the provider's answer means and continues the chain.
+func closeTurn(
+	ctx context.Context, tx Tx, job Job, turn Turn, batch domain.BatchID, o domain.Outcome, now time.Time,
+) (saved savedTurn, err error) {
+	ch, err := tx.LockChannel(ctx, turn.Campaign.ID, turn.Channel)
+	if err != nil {
+		return saved, err
+	}
+	// A run that froze may find its people settled, on their way with a newer batch, or called unclear by
+	// its replacement. Its answer is still the truth about this batch.
+	people, err := tx.LockBatch(ctx, batch, domain.Sending, domain.Unknown)
+	if err != nil {
+		return saved, err
+	}
+
+	result := domain.CloseTurn(ch, people, o, now)
+	isCancelled := result.Cancel != nil && ch.IsSending()
+	if isCancelled {
+		ch.Cancel(*result.Cancel)
+	}
+	if saved.settled, err = settle(ctx, tx, ch, people, result.Rows, now); err != nil {
+		return saved, err
+	}
+	saved.people, saved.isCancelled = result.Rows, isCancelled
+
+	if result.IsHealthy {
+		if err := tx.ResetFailures(ctx, turn.Channel); err != nil {
+			return saved, err
+		}
+	}
+	if result.Interruption != nil {
+		if saved.pause, err = pauseChain(ctx, tx, turn.Channel, *result.Interruption); err != nil {
+			return saved, err
+		}
+	}
+	if isCancelled {
+		if err := tx.SkipWaitingLater(ctx, turn.Campaign.ID, turn.Channel); err != nil {
+			return saved, err
+		}
+	}
+	return saved, tx.ContinueChain(ctx, job, turn.Channel)
+}
+
+// endTurn completes a job that sent nothing and adds the next one if anybody waits.
+func (s *Sender) endTurn(ctx context.Context, job Job, channel domain.Channel) error {
+	return s.store.Transact(ctx, func(tx Tx) error { return tx.ContinueChain(ctx, job, channel) })
+}
+// Command worker runs the background jobs.
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"time"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/application/delivery"
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/bootstrap"
+	"smart-campaign-composer/internal/infrastructure/config"
+	"smart-campaign-composer/internal/infrastructure/llm"
+	"smart-campaign-composer/internal/infrastructure/provider"
+	"smart-campaign-composer/internal/infrastructure/river"
+	"smart-campaign-composer/internal/infrastructure/valkey"
+	"smart-campaign-composer/internal/presentation/worker"
+)
+
+// drain is longer than the longest job, an AI generation of two minutes.
+const drain = 130 * time.Second
+
+// mockPace makes the texts of test mode appear at about the speed of a real AI.
+const mockPace = 80 * time.Millisecond
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.LoadWorker(os.Environ())
+	if err != nil {
+		return err
+	}
+	ctx, stop := bootstrap.SignalContext()
+	defer stop()
+	// A wrong model must stop the start, so it is checked before everything else.
+	if err := llm.CheckModel(cfg.AIModel); err != nil {
+		return err
+	}
+	shared, err := bootstrap.Open(ctx, "worker", cfg.Base, os.Stdout)
+	if err != nil {
+		return err
+	}
+	defer shared.Close()
+	stopInternal, err := bootstrap.StartInternal(ctx, cfg.InternalAddr, shared.Telemetry.Metrics, shared.Pool.Ping)
+	if err != nil {
+		return err
+	}
+	defer stopInternal()
+
+	ai, closeAI, err := newAI(ctx, cfg, shared.Log)
+	if err != nil {
+		return err
+	}
+	defer closeAI()
+	var off []string
+	if !cfg.ConsentToggler {
+		off = append(off, river.ToggleArgs{}.Kind())
+	}
+	messages := provider.NewClient(cfg.ProviderURL, cfg.ProviderKey.Reveal())
+	results := delivery.NewResults(shared.DB, messages, provider.Codes{}, cfg.RetryWaits, shared.Log)
+	sender := delivery.NewSender(shared.DB, messages, valkey.NewReceipts(shared.Valkey), results, cfg.ButtonURL, shared.Log)
+	defer sender.Wait()
+	client, err := river.NewClient(shared.Pool, shared.Log, river.ClientOptions{
+		Workers: worker.New(worker.Options{
+			Cleanup:   delivery.NewCleanup(shared.DB),
+			Generator: composer.NewGenerator(shared.DB, valkey.NewDrafts(shared.Valkey), ai, cfg.AIDailyBudget, shared.Log),
+			Preparer:  delivery.NewPreparer(shared.DB, shared.Log),
+			Sender:    sender,
+			Results:   results,
+			Canceller: delivery.NewCanceller(shared.DB, shared.Log),
+			Toggler:   delivery.NewToggler(shared.DB),
+		}),
+		Periodic: worker.Periodic(off...),
+	})
+	if err != nil {
+		return err
+	}
+	shared.Log.Info("worker is ready")
+	return bootstrap.Run(ctx, func(ctx context.Context) error { return river.Run(ctx, client, drain) })
+}
+
+// newAI picks the real AI when there is a key, and the ready-made answers otherwise.
+func newAI(ctx context.Context, cfg config.Worker, log *zap.Logger) (composer.LLM, func(), error) {
+	if !cfg.AIKey.IsSet() {
+		return llm.Mock{Pace: mockPace}, func() {}, nil
+	}
+	live, err := llm.NewLive(ctx, llm.LiveOptions{
+		Key: cfg.AIKey.Reveal(), Model: cfg.AIModel, Log: log, Policy: domain.ContentPolicy{AllowedDomains: cfg.AllowedDomains},
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return live, live.Close, nil
+}
+// Command api serves the HTTP API, the live stream and the provider's webhook.
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"smart-campaign-composer/internal/application/campaign"
+	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/application/delivery"
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/bootstrap"
+	"smart-campaign-composer/internal/infrastructure/config"
+	"smart-campaign-composer/internal/infrastructure/valkey"
+	"smart-campaign-composer/internal/presentation/httpapi"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.LoadAPI(os.Environ())
+	if err != nil {
+		return err
+	}
+	ctx, stop := bootstrap.SignalContext()
+	defer stop()
+	shared, err := bootstrap.Open(ctx, "api", cfg.Base, os.Stdout)
+	if err != nil {
+		return err
+	}
+	defer shared.Close()
+	stopInternal, err := bootstrap.StartInternal(ctx, cfg.InternalAddr, shared.Telemetry.Metrics, shared.Pool.Ping)
+	if err != nil {
+		return err
+	}
+	defer stopInternal()
+
+	policy := domain.ContentPolicy{AllowedDomains: cfg.AllowedDomains}
+	app := httpapi.New(httpapi.Options{
+		Log: shared.Log, IsLiveMode: cfg.LiveMode,
+		Composer:  composer.New(shared.DB, shared.Log, !cfg.LiveMode),
+		Campaigns: campaign.New(shared.DB, policy, shared.Log),
+		Live:      campaign.NewLive(shared.DB, shared.Log, campaign.DefaultLiveTimings),
+		Feed:      composer.NewFeed(valkey.NewDrafts(shared.Valkey), shared.Log),
+		Canceller: delivery.NewCanceller(shared.DB, shared.Log),
+		Inbox:     delivery.NewInbox(shared.DB, shared.Log), WebhookSecret: cfg.WebhookSecret.Reveal(),
+		Policy: policy, ButtonURL: cfg.ButtonURL,
+		OwnerLimit: cfg.OwnerRateLimit, IPLimit: cfg.IPRateLimit,
+	})
+	shared.Log.Info("api is ready")
+	return bootstrap.Run(ctx, httpapi.Listen(app, cfg.HTTPAddr), delivery.NewMonitor(shared.DB, shared.Log).Run)
+}
+internal/infrastructure/river/jobs.go:67:// PrepareArgs writes the recipients of a launched campaign.
+internal/infrastructure/river/jobs.go:80:func (SendArgs) Kind() string                   { return "delivery.send" }
+internal/presentation/httpapi/campaigns.go:110:func aiRequest(c fiber.Ctx, version int64) (composer.Request, error) {
+internal/presentation/httpapi/campaigns.go:113:		return composer.Request{}, err
+internal/presentation/httpapi/campaigns.go:117:		return composer.Request{}, domain.ErrInvalidRequest
+internal/presentation/httpapi/campaigns.go:119:	return composer.Request{Owner: visitor, Campaign: id, Key: key, Version: version}, nil
+internal/presentation/httpapi/contract_test.go:117:	responses["campaigns"] = summaries([]campaign.Summary{
+internal/presentation/httpapi/contract_test.go:120:			Channels: []campaign.ChannelTarget{{Channel: domain.SMS, Target: &target}}, FirstAttemptsDone: true,
+internal/presentation/httpapi/contract_test.go:124:			Channels: []campaign.ChannelTarget{{Channel: domain.SMS}, {Channel: domain.Email}},
+internal/presentation/httpapi/contract_test.go:165:func snapshots(t *testing.T) map[string]campaign.Snapshot {
+internal/presentation/httpapi/contract_test.go:168:	example := composer.Examples[0]
+internal/presentation/httpapi/contract_test.go:178:	build := func(g domain.GenerationState, change func(*domain.CampaignState)) campaign.Snapshot {
+internal/presentation/httpapi/contract_test.go:190:		return campaign.Snapshot{Campaign: c, Generation: &generation, ReadAt: testTime}
+internal/presentation/httpapi/contract_test.go:194:	launched := func(status domain.CampaignStatus) campaign.Snapshot {
+internal/presentation/httpapi/contract_test.go:201:	channel := func(state domain.CampaignChannelState, counts ...domain.StatusCount) campaign.ChannelProgress {
+internal/presentation/httpapi/contract_test.go:206:		return campaign.ChannelProgress{Channel: c, Counts: counts}
+internal/presentation/httpapi/contract_test.go:210:	sending.Channels = []campaign.ChannelProgress{
+internal/presentation/httpapi/contract_test.go:224:	completed.Channels = []campaign.ChannelProgress{
+internal/presentation/httpapi/contract_test.go:231:	return map[string]campaign.Snapshot{
+internal/presentation/httpapi/edit.go:45:func (s *server) edit(c fiber.Ctx, version int64, run func(context.Context, campaign.Change) error) error {
+internal/presentation/httpapi/edit.go:50:	if err := run(c.Context(), campaign.Change{Owner: visitor, Campaign: id, Version: version}); err != nil {
+internal/presentation/httpapi/edit.go:75:	return s.edit(c, body.Version, func(ctx context.Context, r campaign.Change) error {
+internal/presentation/httpapi/edit.go:88:	return s.edit(c, body.Version, func(ctx context.Context, r campaign.Change) error {
+internal/presentation/httpapi/edit.go:103:	return s.edit(c, body.Version, func(ctx context.Context, r campaign.Change) error {
+internal/presentation/httpapi/edit.go:116:	return s.edit(c, body.Version, func(ctx context.Context, r campaign.Change) error {
+internal/presentation/httpapi/events.go:36:// events is the live stream of one campaign. Errors are answered before the stream opens.
+internal/presentation/httpapi/events.go:64:	watcher *campaign.Watcher
+internal/presentation/httpapi/events.go:67:	drafts     chan composer.DraftUpdate
+internal/presentation/httpapi/events.go:118:	position := composer.Position{Generation: g.ID(), Run: g.Runs(), IsOpening: isOpening}
+internal/presentation/httpapi/events.go:123:	updates := make(chan composer.DraftUpdate)
+internal/presentation/httpapi/events.go:125:	go l.Feed.Follow(draftCtx, position, func(update composer.DraftUpdate) {
+internal/presentation/httpapi/events.go:144:func (l *liveStream) sendDraft(update composer.DraftUpdate) error {
+internal/presentation/httpapi/server.go:37:	Composer   *composer.Service
+internal/presentation/httpapi/server.go:38:	Campaigns  *campaign.Service
+internal/presentation/httpapi/server.go:39:	Live       *campaign.Live
+internal/presentation/httpapi/server.go:40:	Feed       *composer.Feed
+internal/presentation/httpapi/server.go:41:	Canceller  *delivery.Canceller
+internal/presentation/httpapi/server.go:42:	Inbox      *delivery.Inbox
+internal/presentation/httpapi/server.go:236:		SMS: composer.SMSInstructions, Email: composer.EmailInstructions,
+internal/presentation/httpapi/server.go:241:	for _, e := range composer.Examples {
+internal/presentation/httpapi/server.go:244:	for _, a := range composer.AudienceInstructions {
+internal/presentation/httpapi/view.go:116:func (s *server) view(snapshot campaign.Snapshot) campaignResponse {
+internal/presentation/httpapi/view.go:156:func progress(list []campaign.ChannelProgress, channel domain.Channel) *deliveryResponse {
+internal/presentation/httpapi/view.go:157:	i := slices.IndexFunc(list, func(p campaign.ChannelProgress) bool { return p.Channel.State().Channel == channel })
+internal/presentation/httpapi/view.go:245:func summaries(list []campaign.Summary) []summaryResponse {
+internal/presentation/httpapi/webhooks_test.go:39:	app := New(Options{Log: log, WebhookSecret: "secret", Inbox: delivery.NewInbox(store, log)})
+internal/presentation/worker/workers.go:19:	Cleanup   *delivery.Cleanup
+internal/presentation/worker/workers.go:20:	Generator *composer.Generator
+internal/presentation/worker/workers.go:21:	Preparer  *delivery.Preparer
+internal/presentation/worker/workers.go:22:	Sender    *delivery.Sender
+internal/presentation/worker/workers.go:23:	Results   *delivery.Results
+internal/presentation/worker/workers.go:24:	Canceller *delivery.Canceller
+internal/presentation/worker/workers.go:25:	Toggler   *delivery.Toggler
+internal/presentation/worker/workers.go:63:	sender *delivery.Sender
+internal/presentation/worker/workers.go:70:	return w.sender.SendTurn(ctx, delivery.Job{ID: job.ID, Attempt: job.Attempt}, job.Args.Channel)
+internal/presentation/worker/workers.go:75:	preparer *delivery.Preparer
+internal/presentation/worker/workers.go:86:	generator *composer.Generator

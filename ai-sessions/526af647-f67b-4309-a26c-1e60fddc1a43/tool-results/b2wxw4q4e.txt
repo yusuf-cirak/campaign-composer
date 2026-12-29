@@ -1,0 +1,827 @@
+# Backend: kod düzeni
+
+Karar: [DECISIONS.md](../../DECISIONS.md) D38, D54, D55, D56, D57, D58, D59, D60, D61, D62. Elenen seçenekler: [ADR 0012](../adr/0012-modular-monolith.md), [ADR 0027](../adr/0027-domain-modeli.md), [ADR 0028](../adr/0028-kilit-sirasi.md), [ADR 0029](../adr/0029-postgres-semasi.md), [ADR 0030](../adr/0030-kutuphaneler-ve-kurulum.md), [ADR 0031](../adr/0031-hata-yonetimi.md), [ADR 0032](../adr/0032-provider-sozlesmesi.md), [ADR 0033](../adr/0033-http-api-sozlesmesi.md), [ADR 0034](../adr/0034-gozlemlenebilirlik.md), [ADR 0035](../adr/0035-test-yaklasimi.md). Davranışın tek kaynağı [spec.md](../spec.md)'dir; bu dosya yalnızca kodun nerede durduğunu anlatır.
+
+## Klasörler
+
+```
+cmd/{api,worker,mock-provider}/   her biri ayrı program; yalnızca bağlantıları kurar
+cmd/eval/            `make eval` (D28)
+internal/
+  domain/            tek paket, konuya göre dosyalar: kurallar, durumlar, içerik kontrolü
+  application/       use case'ler ve ihtiyaç duydukları interface'ler
+    composer/        kampanya oluşturma, talimatla düzeltme, eksik metin, tekrar dene, AI işi
+    campaign/        elle düzenleme, kanallar, başlatma, okuma
+    delivery/        hazırlama, gönderim, webhook, kontrol, iptal, kapanış
+  infrastructure/    application'daki interface'leri uygular
+    postgres/        bütün SQL, migration'lar ve transaction'lar
+    river/           iş tipleri, ekleme ve client
+    valkey/  llm/  provider/  telemetry/  config/
+    bootstrap/       ortak açılış (`Open`) ve süreç yaşam döngüsü (`Run`)
+  presentation/      dışarıdan gelen çağrıyı use case'e çevirir
+    httpapi/         HTTP API, SSE, webhook girişi
+    worker/          River worker'ları
+  mockprovider/      sahte SMS ve email servisi
+  obs/               ortak alanları context'e ekler, span'i hatasıyla kapatır
+  contract/testdata/ iki tarafın okuduğu örnek JSON'lar; Go kodu içermez
+  test/              süreç testleri, `e2e/` ve ortak yardımcılar (`testkit/`)
+```
+
+**Bir akış iki use case paketine uyuyorsa:** AI üretimi başlatabilen her istek `composer`'dadır; `acknowledge-unsupported` de oraya girer. Birden çok alana yazan akış, onu başlatan pakette kalır.
+
+## Kim neyi import edebilir
+
+| Paket | İzin verilen |
+|---|---|
+| `domain` | Standart kütüphane (`uuid` dahil) |
+| `obs` | Yalnızca OpenTelemetry ve zap API'si. `domain` dışında her paket onu import edebilir |
+| `application/*` | `domain`, `obs`; OpenTelemetry ve zap API'si. Birbirini import etmez |
+| `infrastructure/*` | `domain`, `application` ve kendi kütüphanesi. Birbirini import etmez; istisnalar `postgres` → `river` ve aşağıdaki `bootstrap` |
+| `infrastructure/bootstrap` | `telemetry`, `config`, `postgres`, `river`, `valkey`. Onu yalnızca `cmd/*` import eder |
+| `presentation/*` | `domain`, `application` ve kendi kütüphanesi. `worker` → `river` (iş tipleri), `httpapi` → `provider` (webhook gövdesi ve imza) |
+| `mockprovider` | `telemetry`, `config`. Provider istemcisini import etmez; sözleşme hatası iki tarafta birden gizlenmesin (D59) |
+| `cmd/*`, `test/*` | Hepsi. `test/*` paketlerini yalnızca `_test.go` dosyaları import eder |
+
+`make test` içindeki bir Go testi import'ları bu tabloyla karşılaştırır ve tabloda olmayanı reddeder. Kuralın tek yeri o testtir, linter'da kopyası tutulmaz.
+
+## Domain modeli
+
+| Nesne | Tablo | Koruduğu kural |
+|---|---|---|
+| `Campaign` | `campaigns` | Düzenleme, başlatma koşulları, üretim kilidi, `version` |
+| `Generation` | `ai_calls` | En fazla 2 çalıştırma, tekrar dene |
+| `CampaignChannel` | `campaign_channels` | İptal ve kapanış |
+| `Delivery` | `deliveries` | Bir mesajın durumu ve tekrar hakkı |
+
+- Kural, metin, `brief` ve sayılar `Campaign` içindeki değerlerdir.
+- Kampanya, üretim, müşteri, gönderim ve batch ID'leri ayrı Go tipleridir: `type ID[T any] uuid.UUID`, `type CampaignID = ID[campaignTag]`. `String`, `MarshalText` ve `UnmarshalText` bir kez yazılır; bunlar olmazsa JSON'a base64 yazılır.
+- `Campaign`, `Generation` ve `CampaignChannel` alanları gizlidir. Durum yalnızca `Launch`, `Cancel(reason)` gibi metotlarla değişir. Satırdan nesneyi kuran fonksiyon, çelişkili satırda hata döner.
+- `Delivery` düz değerdir. Yeni durumu saf bir fonksiyon hesaplar; webhook ve kontrol işi aynı fonksiyonu kullanır.
+- Sonuç `Skipped(SkipReason)` veya `Failed(FailReason)` ile kurulur; `failed` + `consent_revoked` derlenmez.
+- Metin her zaman kurulabilir. `Check(brief)` sorunları döner, `Launch` hata düzeyindekini reddeder.
+- **Satırlar `domain`'e yüklenir:** gönderim turu (en fazla 100), webhook (en fazla 1.000), kontrol işi. Tek toplu `UPDATE` ile yazılır.
+- **Yalnızca SQL çalışır:** hazırlama, iptalde kalanlar, süresi dolanlar. Eski ve yeni durumu `domain` verir, SQL'e parametre olarak gider.
+- Göndermeden önceki izin, adres ve kural kontrolü SQL'dedir, çünkü kural zaten SQL'e çevrilir.
+
+## Interface'ler
+
+- Onu kullanan `application` paketi tanımlar. Küçüktür ve use case'in ihtiyacına göredir; tablo başına repository yazılmaz.
+- Metot adı bir iş adımıdır: `ClaimBatch`, `SaveTurn`.
+- "Bu olay bu durumu neye çevirir?" kararını `domain` verir. SQL yalnızca seçer, kilitler ve koşullu yazar.
+- LLM'in gerçek ve mock hali aynı interface'i uygular; `AI_API_KEY` varsa `cmd` gerçeğini bağlar (D37). Mesaj provider'ının tek uygulaması HTTP istemcisidir; her iki modda da `mock-provider` programına gider. Sözleşme örnekleri `internal/contract/testdata/provider/` altındaki elle yazılmış JSON dosyaları ve sabit bir imza örneğidir; istemci, webhook girişi ve mock bunlara karşı test edilir. Ekranla ortak örnekler `internal/contract/testdata/api/` altındadır: yanıtları Go testi, istekleri `web/` testi üretir, öteki taraf okur (D60).
+
+## Kurulum ve yaşam döngüsü
+
+```go
+func run() error {
+	base, err := bootstrap.Open(ctx, cfg.Base) // telemetry, Postgres, migrations, seed, Valkey
+	if err != nil {
+		return err
+	}
+	defer base.Close() // reverse order, telemetry last
+	// wire use cases, adapters and presentation by hand
+	return bootstrap.Run(ctx, components...)
+}
+```
+
+- `bootstrap.Open` yalnızca `api` ve `worker`'ın ortak parçalarını açar. Fiber'ı `api`, River worker'larını ve LLM'i `worker` kendi `main` dosyasında bağlar. `mock-provider` yalnızca `Run`'ı kullanır.
+- River sırası: pool, yalnızca ekleyen client, use case'ler, worker'lar, çalışan client.
+- `Run`; `signal.NotifyContext`, `WithCancelCause` ve `WaitGroup.Go` ile yazılır. İlk hata hepsini durdurur. Kapanma süresi, iptal edilmiş context'ten değil `WithoutCancel` üzerinden kurulur. Süreler [spec §2](../spec.md)'dedir.
+- SSE okuyucusu isteğin context'ine bağlıdır. Arka plan yazmaları (kabul kaydı) `WaitGroup` ile beklenir.
+- Her programın kendi config tipi vardır. Use case config almaz, gereken değeri alır; testler süreleri de böyle verir.
+
+## Hatalar
+
+```go
+// domain: no HTTP here
+var ErrStaleVersion = &Error{Kind: Conflict, Code: "stale_version"}
+```
+
+| `Kind` | HTTP |
+|---|---|
+| `Invalid` | 400 |
+| `NotFound` | 404 |
+| `Conflict` | 409 |
+| `Unprocessable` | 422 |
+| Diğer her hata | 500 `internal` |
+
+- **Çeviri** yalnızca `httpapi`'deki Fiber `ErrorHandler`'dadır; Fiber'ın 404 ve 413 yanıtları da oradan geçer. Kodlar [spec §8](../spec.md)'dedir.
+- **Provider sonucu Go hatası değil, `domain` değeridir:** `Accepted`, `RateLimited`, `Unavailable`, `AuthFailed`, `Misconfigured`, `RecipientInvalid`, `RequestRejected`, `Unknown`. `infrastructure/provider` HTTP yanıtını buna çevirir, sonraki durumu `domain` seçer. Varsayılan `Unknown`'dır.
+- **AI hatası** `infrastructure/llm`'de tipli hale gelir. Tek tekrara `application/composer` karar verir, çünkü metnin akmaya başlayıp başlamadığını o bilir.
+- **River:** Hata yalnızca veritabanı hatası, beklenmeyen hata veya kapanmada döner. `JobSnooze` ve `JobCancel` kullanılmaz. İş içindeki tek veritabanı tekrarı, provider yanıtından sonraki kayıttır; HTTP isteğinde tekrar yoktur.
+- **Log:** Alt katman `%w` ile sarar, loglamaz. HTTP `ErrorHandler`, worker middleware'i veya hatayı bilerek yutan kod loglar.
+
+| Durum | Düzey |
+|---|---|
+| Beklenen 4xx | `info`, yalnızca kod |
+| River'ın yeniden deneyeceği hata; yutulan Valkey hatası (sayaçla) | `warn` |
+| 500, işin son denemesi, panic | `error` |
+
+- **Kişisel veri:** `json/v2` hatası ve provider'ın hata gövdesi `%w` veya `%v` ile sarılmaz; yerine kod ve bayt konumu yazılır.
+- **Panic:** HTTP'de `recover` middleware'i, işte River yakalar. `Run`'ın parçalarında yakalanmaz; Compose süreci yeniden başlatır (`restart: unless-stopped`). Tek istisna kabul kaydını yazan goroutine'dir: yakalar, loglar ve sayar. Kodumuz `panic` çağırmaz.
+
+## İz ve log
+
+```go
+func (s *Service) SendTurn(ctx context.Context, channel domain.Channel) (err error) {
+	ctx, span := obs.Start(ctx, "delivery.turn", obs.Channel(channel)) // fields reach child spans and logs
+	defer func() { obs.End(span, err) }()
+```
+
+- **Nerede:** Dışarıdan çağrılan her use case metodu ve [spec §11](../spec.md)'deki anlamlı adımlar. `domain`'de ve elle yazılmış SQL metotlarında span açılmaz.
+- **Kurulum** `infrastructure/telemetry`'dedir: iz başlatma kuralı (sampler), `batch_id`'yi iz kimliği yapan üretici ve ortak alanları span'e ve loga kopyalayan işleyiciler.
+- **River:** Logger'ı `warn` düzeyindedir; iş hatasını bizim middleware'imiz iziyle bir kez loglar. Aynı middleware işi, onu ekleyen isteğin izine bağlar ve `otelriver`'dan önce durur.
+- **Fiber:** OTel eklentisinde `WithClientIP(false)`.
+
+## Testler
+
+- Domain ve use case testleri kendi paketinde, süreç testleri `internal/test/`, uçtan uca testler `internal/test/e2e/` altındadır. `make test` ikincisini çalıştırmaz. Ortak yardımcılar `internal/test/testkit`'tedir: şablondan veritabanı, kilitle yarış, worker süreci, ortak son kontrol. Yalnızca `_test.go` dosyaları import eder.
+- Türler ve kurallar [spec §12](../spec.md)'dedir.
+
+## Kütüphane ayarları
+
+- **JSON:** `encoding/json/v2`, Fiber'a `JSONEncoder` ve `JSONDecoder`, pgx'e `JSONBCodec` ile bağlanır. `RejectUnknownMembers` AI çıktısında ve ekran isteklerinde açık, webhook ve provider yanıtında kapalıdır. Eksik alanı hiçbir ayar yakalamaz, doğrulama kodu kontrol eder.
+- **valkey-go:** `ForceSingleClient`, `DisableRetry` ve `valkeyotel.WithClient`. İlk kurulumda client ile birlikte dönen bağlantı hatası loglanır, açılışı durdurmaz.
+- **Provider istemcisi:** Süreç başına tek `http.Client`, `CheckRedirect` yönlendirmeyi izlemez.
+
+## Transaction
+
+pgx ile elle yazılır, ORM yoktur. Use case transaction görmez: değişikliğin tamamını hazırlar ve tek metotla kaydeder. `BEGIN` ve `COMMIT` o metodun içindedir.
+
+```go
+// SaveTurn locks the channel, loads the batch, runs decide, writes, commits.
+err := s.store.SaveTurn(ctx, batchID, func(ch domain.CampaignChannel, rows []domain.Delivery) domain.TurnResult {
+	return domain.CloseTurn(ch, rows, response) // pure: decides, does no I/O
+})
+```
+
+- **Gönderim sırasında** kayıt metodu bir karar fonksiyonu alır: önce kilitler, sonra okur, fonksiyonu çağırır ve yazar. Tur sonucu, webhook ve kontrol işi aynı kalıbı kullanır. Fonksiyon I/O yapmaz.
+- **Hazırlıkta** kilit alınmaz: use case okur, `domain` karar verir, kayıt `version` koşuluyla yazılır.
+- Kilit sırası ve kapanış kontrolü `postgres` paketinde tek yerdedir; kural [spec §6](../spec.md)'dadır.
+- Durum, sayaç, biten iş ve sonraki iş aynı değerin içindedir; biri unutulup transaction dışında kalamaz.
+- Her yazma, okunan eski durumu koşul olarak taşır (D40).
+- River işi aynı transaction'a `infrastructure/river` üzerinden eklenir. Sıra `JobCompleteTx`, bekleyene bakış, `InsertTx`'tir. Bu sıra `postgres` içinde tek yerdedir.
+- Aynı kayıttaki kendi sorgularımız pgx `SendBatch` ile birlikte gönderilebilir. River çağrıları, `BEGIN` ve `COMMIT` ayrı round trip'tir.
+- `JobCompleteTx`, client'ı River'ın worker context'inden alır. Onu çağıran metotların testi gerçek bir River worker'ı içinde çalışır.
+
+## Sorgular ve migration'lar
+
+- Bütün SQL `infrastructure/postgres` içinde pgx ile elle yazılır, sqlc yoktur. Her sorgu gerçek Postgres'le test edilir.
+- Segment kuralını SQL'e çeviren tek fonksiyon vardır. Sayım, hazırlama ve son kontrol onun ürettiği parçayı kullanır.
+- Kolon ve operatör adları koddaki sabitlerden, değerler `$1` parametrelerinden gelir.
+- Migration dosyaları `infrastructure/postgres/migrations/` altındadır ve binary'ye gömülür. River'ın tabloları `rivermigrate` ile, `Schema: "river"` ayarıyla kurulur.
+- Açılış sırası tek fonksiyondadır; `api` ve `worker` aynısını çağırır: kilit, goose, River, seed, kilidi bırakma.
+
+## Üç akış
+
+| Adım | Kampanya oluşturma | 100 kişilik gönderim | Webhook işleme |
+|---|---|---|---|
+| Giriş | `httpapi` | `worker` | `httpapi` olayları kaydeder, `worker` işler |
+| Use case | `composer` | `delivery` | `delivery` |
+| Karar (`domain`) | İstek geçerli mi | Yanıtın sınıfı, satırların yeni durumu | Olayın her satırı neye çevirdiği |
+| Tek transaction | `campaigns`, `ai_calls`, AI işi | Provider'dan önce: son kontrol ve `sending`. Sonra: durumlar, sayaçlar, biten iş, sonraki iş | Gönderim, sayaç, izin, kapalı adres, kanal, kampanya, `processed_at` |
+| Transaction dışı | Yok | Provider çağrısı, Valkey kabul kaydı | Yok |
+package mockprovider
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"time"
+)
+
+// These types are written by hand on purpose. Sharing them with the application would hide a contract
+// mistake on both sides at once (D59).
+
+type sendRequest struct {
+	Content content     `json:"content"`
+	To      []recipient `json:"to"`
+}
+
+type content struct {
+	Text    string `json:"text,omitzero"`
+	Subject string `json:"subject,omitzero"`
+	HTML    string `json:"html,omitzero"`
+}
+
+type recipient struct {
+	Address   string            `json:"address"`
+	Variables map[string]string `json:"variables"`
+	Tags      map[string]string `json:"tags"`
+}
+
+type accepted struct {
+	OperationID string `json:"operationId"`
+}
+
+type errorBody struct {
+	Errors []requestError `json:"errors"`
+}
+
+type requestError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Context string `json:"context"`
+}
+
+type queryResponse struct {
+	Messages   []messageStatus `json:"messages"`
+	Pagination pagination      `json:"pagination"`
+}
+
+type messageStatus struct {
+	Tags      map[string]string `json:"tags"`
+	Status    string            `json:"status"`
+	ErrorCode *string           `json:"error_code"`
+}
+
+type pagination struct {
+	Next *string `json:"next"`
+}
+
+type event struct {
+	EventID    string            `json:"event_id"`
+	OccurredAt time.Time         `json:"occurred_at"`
+	Status     string            `json:"status"`
+	ErrorCode  *string           `json:"error_code"`
+	To         string            `json:"to"`
+	Tags       map[string]string `json:"tags"`
+}
+
+const (
+	timestampHeader = "X-Provider-Timestamp"
+	signatureHeader = "X-Provider-Signature"
+)
+
+func sign(secret, timestamp string, body []byte) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(timestamp + "."))
+	mac.Write(body)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// scenario replaces the random behavior of one channel.
+type scenario struct {
+	Channel   string             `json:"channel"`
+	Responses []scenarioResponse `json:"responses,omitzero"`
+	Outcomes  []scenarioOutcome  `json:"outcomes,omitzero"`
+	Queries   struct {
+		MaxPageSize int                `json:"max_page_size,omitzero"`
+		Responses   []scenarioResponse `json:"responses,omitzero"`
+	} `json:"queries,omitzero"`
+	Webhooks webhookPlan `json:"webhooks,omitzero"`
+}
+
+// scenarioResponse answers one request. 202 and 200 mean normal behavior.
+type scenarioResponse struct {
+	Status     int    `json:"status"`
+	RetryAfter string `json:"retry_after,omitzero"`
+	Body       string `json:"body,omitzero"`
+	// NoReply accepts the request and leaves the caller waiting.
+	NoReply bool `json:"no_reply,omitzero"`
+}
+
+type scenarioOutcome struct {
+	Address   string `json:"address,omitzero"` // empty means everybody
+	Status    string `json:"status,omitzero"`  // derived from the code when empty
+	ErrorCode string `json:"error_code,omitzero"`
+	Times     int    `json:"times,omitzero"` // zero means always
+}
+
+type webhookPlan struct {
+	DelayMS   int  `json:"delay_ms,omitzero"`
+	Duplicate bool `json:"duplicate,omitzero"`
+	Shuffle   bool `json:"shuffle,omitzero"`
+	Drop      bool `json:"drop,omitzero"`
+}
+
+// received is one message as the person would see it, for tests.
+type received struct {
+	Channel    string            `json:"channel"`
+	Address    string            `json:"address"`
+	Subject    string            `json:"subject,omitzero"`
+	Text       string            `json:"text"`
+	Tags       map[string]string `json:"tags"`
+	Status     string            `json:"status"`
+	AcceptedAt time.Time         `json:"accepted_at"`
+}
+// Package mockprovider is an SMS and email provider modelled on Twilio. It shares no code with the
+// application, as a real outside service would not.
+package mockprovider
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json/v2"
+	"fmt"
+	"net"
+	"net/http"
+	"strconv"
+	"sync"
+	"time"
+	"uuid"
+
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/infrastructure/config"
+)
+
+// Server accepts sends and reports their results later.
+type Server struct {
+	cfg       config.MockProvider
+	log       *zap.Logger
+	handler   http.Handler
+	client    *http.Client
+	channels  map[string]*channel
+	startedAt time.Time
+	// background ends the waiting webhooks.
+	background context.Context //nolint:containedctx // belongs to the process, not to a request
+	stop       context.CancelFunc
+	reports    sync.WaitGroup
+}
+
+func New(cfg config.MockProvider, log *zap.Logger) *Server {
+	s := &Server{
+		cfg: cfg, log: log, startedAt: time.Now().Truncate(time.Millisecond),
+		client: &http.Client{Timeout: 10 * time.Second},
+		channels: map[string]*channel{
+			"sms": newChannel("sms", cfg.RandomSeed), "email": newChannel("email", cfg.RandomSeed),
+		},
+	}
+	s.background, s.stop = context.WithCancel(context.Background())
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/{channel}/messages", s.guard(s.send))
+	mux.HandleFunc("GET /v1/{channel}/messages", s.guard(s.query))
+	// The internal network is the only guard of /admin: the port is never published.
+	mux.HandleFunc("POST /admin/scenario", s.setScenario)
+	mux.HandleFunc("DELETE /admin/scenario", s.clearScenarios)
+	mux.HandleFunc("GET /admin/received", s.received)
+	s.handler = otelhttp.NewHandler(mux, "mock-provider")
+	return s
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handler.ServeHTTP(w, r) }
+
+// Close drops the webhooks still waiting, as a crash would.
+func (s *Server) Close() {
+	s.stop()
+	s.reports.Wait()
+}
+
+// Run serves until ctx ends.
+func (s *Server) Run(ctx context.Context) error {
+	defer s.Close()
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", s.cfg.HTTPAddr)
+	if err != nil {
+		return fmt.Errorf("listening on %s: %w", s.cfg.HTTPAddr, err)
+	}
+	server := &http.Server{Handler: s, ReadHeaderTimeout: 5 * time.Second}
+	defer context.AfterFunc(ctx, func() { _ = server.Close() })()
+	if err := server.Serve(listener); ctx.Err() == nil {
+		return fmt.Errorf("serving http: %w", err)
+	}
+	return nil
+}
+
+type channelHandler func(http.ResponseWriter, *http.Request, *channel)
+
+func (s *Server) guard(next channelHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		want := []byte("Bearer " + s.cfg.ProviderKey.Reveal())
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
+			refuse(w, http.StatusUnauthorized, 20003, "Authentication Error")
+			return
+		}
+		c, ok := s.channels[r.PathValue("channel")]
+		if !ok {
+			refuse(w, http.StatusNotFound, 20404, "Unknown channel")
+			return
+		}
+		next(w, r, c)
+	}
+}
+
+func (s *Server) send(w http.ResponseWriter, r *http.Request, c *channel) {
+	const maxBody = 1 << 20
+	var request sendRequest
+	err := json.UnmarshalRead(http.MaxBytesReader(w, r.Body, maxBody), &request, json.RejectUnknownMembers(true))
+	if err != nil || len(request.To) == 0 || request.Content == (content{}) {
+		refuse(w, http.StatusBadRequest, 20001, "Invalid request")
+		return
+	}
+	now := time.Now()
+	answer, isScripted, hasScenario := c.take(func(sc *scenario) *[]scenarioResponse { return &sc.Responses })
+	if !hasScenario {
+		answer = s.randomAnswer(c, now)
+	} else if !isScripted {
+		answer.Status = http.StatusAccepted
+	}
+	if answer.Status != http.StatusAccepted {
+		respond(w, answer)
+		return
+	}
+	if !c.allow(len(request.To), now) {
+		respond(w, scenarioResponse{Status: http.StatusTooManyRequests, RetryAfter: c.retryAfter(now)})
+		return
+	}
+	messages, fates := c.accept(request, s.cfg.PersonErrors, now)
+	s.reportLater(c, messages, fates)
+	if answer.NoReply {
+		select {
+		case <-r.Context().Done():
+		case <-s.background.Done():
+		}
+		panic(http.ErrAbortHandler) // closes the connection without an answer
+	}
+	writeJSON(w, http.StatusAccepted, accepted{OperationID: uuid.New().String()})
+}
+
+// randomAnswer imitates a bad day. 400 and 401 are left to scenarios: they mean a mistake of ours,
+// and a random one would cancel a healthy campaign.
+func (s *Server) randomAnswer(c *channel, now time.Time) scenarioResponse {
+	if c.roll() < s.cfg.RateLimited {
+		return scenarioResponse{Status: http.StatusTooManyRequests, RetryAfter: c.retryAfter(now)}
+	}
+	if c.roll() >= s.cfg.RequestErrors {
+		return scenarioResponse{Status: http.StatusAccepted}
+	}
+	switch kind := c.roll(); {
+	case kind < 0.4:
+		return scenarioResponse{Status: http.StatusServiceUnavailable}
+	case kind < 0.7:
+		return scenarioResponse{Status: http.StatusInternalServerError}
+	default:
+		return scenarioResponse{Status: http.StatusAccepted, NoReply: true}
+	}
+}
+
+func (s *Server) query(w http.ResponseWriter, r *http.Request, c *channel) {
+	answer, isScripted, _ := c.take(func(sc *scenario) *[]scenarioResponse { return &sc.Queries.Responses })
+	if isScripted && answer.Status != http.StatusOK {
+		respond(w, answer)
+		return
+	}
+	const defaultSize, maxSize = 50, 1000
+	batch, err := uuid.Parse(r.FormValue("batch_id"))
+	size, sizeErr := number(r.FormValue("page_size"), defaultSize)
+	offset, offsetErr := number(r.FormValue("page_token"), 0)
+	if err != nil || sizeErr != nil || offsetErr != nil || size == 0 {
+		refuse(w, http.StatusBadRequest, 20001, "Invalid query")
+		return
+	}
+	page, isKnown := c.page(batch.String(), offset, min(size, maxSize))
+	if !isKnown && createdAt(batch).Before(s.startedAt) {
+		// It may have been accepted before the restart, so "nobody" would be a lie.
+		refuse(w, http.StatusServiceUnavailable, 20503, "Records are not available")
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func number(text string, fallback int) (int, error) {
+	if text == "" {
+		return fallback, nil
+	}
+	n, err := strconv.ParseUint(text, 10, 31)
+	return int(n), err //nolint:gosec // limited to 31 bits above
+}
+
+// createdAt reads the time inside a version 7 UUID.
+func createdAt(id uuid.UUID) time.Time {
+	var ms int64
+	for _, b := range id[:6] {
+		ms = ms<<8 | int64(b)
+	}
+	return time.UnixMilli(ms)
+}
+
+func (s *Server) setScenario(w http.ResponseWriter, r *http.Request) {
+	var next scenario
+	if err := json.UnmarshalRead(r.Body, &next, json.RejectUnknownMembers(true)); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	c, ok := s.channels[next.Channel]
+	if !ok {
+		http.Error(w, "unknown channel", http.StatusBadRequest)
+		return
+	}
+	c.set(&next)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) clearScenarios(w http.ResponseWriter, _ *http.Request) {
+	for _, c := range s.channels {
+		c.set(nil)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) received(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, append(s.channels["sms"].all(), s.channels["email"].all()...))
+}
+
+func refuse(w http.ResponseWriter, status, code int, message string) {
+	writeJSON(w, status, errorBody{Errors: []requestError{{Code: code, Message: message}}})
+}
+
+func respond(w http.ResponseWriter, answer scenarioResponse) {
+	if answer.RetryAfter != "" {
+		w.Header().Set("Retry-After", answer.RetryAfter)
+	}
+	if answer.Body == "" {
+		refuse(w, answer.Status, answer.Status, http.StatusText(answer.Status))
+		return
+	}
+	w.WriteHeader(answer.Status)
+	_, _ = w.Write([]byte(answer.Body))
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.MarshalWrite(w, body)
+}
+package mockprovider
+
+import (
+	"hash/fnv"
+	"math/rand/v2"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	delivered   = "delivered"
+	undelivered = "undelivered"
+	deferred    = "deferred"
+	failed      = "failed"
+	spamReport  = "spamreport"
+	sent        = "sent"
+
+	maxPerSecond = 100
+)
+
+// channel is the state of SMS or email. The two never affect each other.
+type channel struct {
+	name string
+
+	mu       sync.Mutex
+	rnd      *rand.Rand
+	window   []sending
+	batches  map[string][]*message
+	order    []*message
+	scenario *scenario
+	refusals int
+}
+
+type sending struct {
+	at    time.Time
+	count int
+}
+
+// message is one accepted person. shortcut: kept in memory until restart, fine for a demo provider.
+type message struct {
+	received
+	errorCode string
+}
+
+// outcome is what will be reported about a person, in order.
+type outcome struct{ status, code string }
+
+func newChannel(name string, seed uint64) *channel {
+	return &channel{
+		name: name, batches: map[string][]*message{},
+		rnd: rand.New(rand.NewPCG(seed, uint64(len(name)))), //nolint:gosec // repeatable on purpose
+	}
+}
+
+func (c *channel) set(s *scenario) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.scenario = s
+}
+
+// take removes and returns the next scripted answer. It reports whether the channel has a scenario.
+func (c *channel) take(from func(*scenario) *[]scenarioResponse) (next scenarioResponse, hasNext, hasScenario bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.scenario == nil {
+		return scenarioResponse{}, false, false
+	}
+	queue := from(c.scenario)
+	if len(*queue) == 0 {
+		return scenarioResponse{}, false, true
+	}
+	next = (*queue)[0]
+	*queue = (*queue)[1:]
+	return next, true, true
+}
+
+func (c *channel) roll() float64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.rnd.Float64()
+}
+
+// allow applies the limit of 100 recipients in any window of one second.
+func (c *channel) allow(count int, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.window = slices.DeleteFunc(c.window, func(s sending) bool { return now.Sub(s.at) >= time.Second })
+	total := count
+	for _, s := range c.window {
+		total += s.count
+	}
+	if total > maxPerSecond {
+		return false
+	}
+	c.window = append(c.window, sending{at: now, count: count})
+	return true
+}
+
+// retryAfter alternates between the two forms HTTP allows.
+func (c *channel) retryAfter(now time.Time) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.refusals++
+	if c.refusals%2 == 1 {
+		return "1"
+	}
+	const httpDate = "Mon, 02 Jan 2006 15:04:05 GMT"
+	return now.Add(2 * time.Second).UTC().Format(httpDate)
+}
+
+// accept records the batch and decides every person's fate.
+func (c *channel) accept(request sendRequest, personErrors float64, now time.Time) ([]*message, [][]outcome) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	messages := make([]*message, len(request.To))
+	fates := make([][]outcome, len(request.To))
+	for i, to := range request.To {
+		text := request.Content.Text
+		if c.name == "email" {
+			text = request.Content.HTML
+		}
+		m := &message{received: received{
+			Channel: c.name, Address: to.Address, Tags: to.Tags, Status: sent, AcceptedAt: now,
+			Subject: fill(request.Content.Subject, to.Variables), Text: fill(text, to.Variables),
+		}}
+		messages[i], fates[i] = m, c.fate(to.Address, personErrors)
+		c.order = append(c.order, m)
+		batch := to.Tags["batch_id"]
+		c.batches[batch] = append(c.batches[batch], m)
+	}
+	return messages, fates
+}
+
+func fill(text string, variables map[string]string) string {
+	for name, value := range variables {
+		text = strings.ReplaceAll(text, "{{"+name+"}}", value)
+	}
+	return text
+}
+
+// faults lists what goes wrong and how much of the error rate it takes. Address faults come first:
+// they depend on the address alone, so a landline is a landline in every campaign.
+var faults = map[string][]struct {
+	share     float64
+	isAddress bool
+	outcomes  []outcome
+}{
+	"sms": {
+		{0.15, true, []outcome{{undelivered, "30006"}}}, // landline
+		{0.05, true, []outcome{{undelivered, "30005"}}}, // unknown number
+		{0.60, false, []outcome{{undelivered, "30003"}}},
+		{0.10, false, []outcome{{undelivered, "30007"}}},
+		{0.10, false, []outcome{{failed, "21610"}}},
+	},
+	"email": {
+		{0.20, true, []outcome{{undelivered, "5.1.1"}}}, // no such mailbox
+		{0.50, false, []outcome{{deferred, "4.2.1"}, {delivered, ""}}},
+		{0.10, false, []outcome{{undelivered, "5.2.2"}}}, // mailbox full
+		{0.10, false, []outcome{{undelivered, "5.7.1"}}},
+		{0.10, false, []outcome{{delivered, ""}, {spamReport, ""}}},
+	},
+}
+
+func (c *channel) fate(address string, errorRate float64) []outcome {
+	if c.scenario != nil {
+		return c.scriptedFate(address)
+	}
+	hash := fnv.New32a()
+	_, _ = hash.Write([]byte(address))
+	const buckets = 1 << 16
+	fixed, random := float64(hash.Sum32()%buckets)/buckets, c.rnd.Float64()
+	for _, f := range faults[c.name] {
+		share := f.share * errorRate
+		position := &random
+		if f.isAddress {
+			position = &fixed
+		}
+		if *position < share {
+			return f.outcomes
+		}
+		*position -= share
+	}
+	return []outcome{{delivered, ""}}
+}
+
+func (c *channel) scriptedFate(address string) []outcome {
+	for i := range c.scenario.Outcomes {
+		o := &c.scenario.Outcomes[i]
+		if (o.Address != "" && o.Address != address) || o.Times < 0 {
+			continue
+		}
+		if o.Times > 0 {
+			if o.Times--; o.Times == 0 {
+				o.Times = -1 // used up
+			}
+		}
+		switch {
+		case o.Status == deferred:
+			return []outcome{{deferred, o.ErrorCode}, {delivered, ""}}
+		case o.Status == spamReport:
+			return []outcome{{delivered, ""}, {spamReport, ""}}
+		case o.Status != "":
+			return []outcome{{o.Status, o.ErrorCode}}
+		case o.ErrorCode == "":
+			return []outcome{{delivered, ""}}
+		default:
+			return []outcome{{undelivered, o.ErrorCode}}
+		}
+	}
+	return []outcome{{delivered, ""}}
+}
+
+// report changes what a query answers. A spam complaint does not undo the delivery.
+func (c *channel) report(m *message, o outcome) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if o.status == deferred || o.status == spamReport {
+		return
+	}
+	m.Status, m.errorCode = o.status, o.code
+}
+
+// page reads a part of a batch. It reports false for a batch never seen here.
+func (c *channel) page(batch string, offset, size int) (queryResponse, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.scenario != nil && c.scenario.Queries.MaxPageSize > 0 {
+		size = min(size, c.scenario.Queries.MaxPageSize)
+	}
+	all, isKnown := c.batches[batch]
+	response := queryResponse{Messages: []messageStatus{}}
+	for _, m := range all[min(offset, len(all)):min(offset+size, len(all))] {
+		status := messageStatus{Tags: m.Tags, Status: m.Status}
+		if m.errorCode != "" {
+			code := m.errorCode
+			status.ErrorCode = &code
+		}
+		response.Messages = append(response.Messages, status)
+	}
+	if offset+size < len(all) {
+		response.Pagination.Next = new(strconv.Itoa(offset + size))
+	}
+	return response, isKnown
+}
+
+func (c *channel) all() []received {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	list := make([]received, 0, len(c.order))
+	for _, m := range c.order {
+		list = append(list, m.received)
+	}
+	return list
+}
+
+// plan decides how the reports of one batch travel.
+func (c *channel) plan(faultRate float64, delay time.Duration) webhookPlan {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.scenario != nil {
+		return c.scenario.Webhooks
+	}
+	p := webhookPlan{DelayMS: int(delay / time.Millisecond)}
+	if c.rnd.Float64() >= faultRate {
+		return p
+	}
+	const late = 15
+	switch c.rnd.IntN(4) {
+	case 0:
+		p.DelayMS *= late
+	case 1:
+		p.Duplicate = true
+	case 2:
+		p.Shuffle = true
+	default:
+		p.Drop = true
+	}
+	return p
+}

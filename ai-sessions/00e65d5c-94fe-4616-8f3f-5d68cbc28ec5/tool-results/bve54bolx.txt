@@ -1,0 +1,1283 @@
+package scenario
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+const (
+	pingEvery = 15 * time.Second
+	// stateGap keeps several changes at the same moment from becoming several messages.
+	stateGap = 200 * time.Millisecond
+)
+
+// hosts are the names a page of this application can have. Another name that points to this computer
+// belongs to a foreign page (DNS rebinding).
+var hosts = []string{"localhost", "127.0.0.1", "web"}
+
+// errForbidden has no kind of its own in the domain: only the outermost layer refuses callers.
+var errForbidden = errors.New("scenario: foreign host or origin")
+
+type meta struct {
+	IsDockerAvailable bool   `json:"is_docker_available"`
+	Blocker           string `json:"blocker,omitzero"` // why no run can start now
+	GrafanaPort       int    `json:"grafana_port"`
+	// What the screen offers.
+	Promises []string    `json:"promises"` // of every run
+	Faults   []faultMeta `json:"faults"`
+	Moments  []string    `json:"moments"` // of a worker's death
+	Workers  int         `json:"workers"` // as many can die
+	Presets  []Preset    `json:"presets"`
+}
+
+type faultMeta struct {
+	Kind      string           `json:"kind"`
+	Channels  []domain.Channel `json:"channels"`
+	Durations []int            `json:"durations"` // in seconds; empty when a number of people is hit
+	Promises  []string         `json:"promises"`
+	// IsDeath: it needs Docker.
+	IsDeath bool `json:"is_death"`
+}
+
+type summary struct {
+	ID        RunID      `json:"id"`
+	Preset    string     `json:"preset"`
+	Status    string     `json:"status"`
+	Reason    string     `json:"reason,omitzero"`
+	Result    string     `json:"result,omitzero"` // of the worst promise
+	StartedAt time.Time  `json:"started_at"`
+	EndedAt   *time.Time `json:"ended_at"`
+}
+
+// state is everything about a run. The live stream sends exactly the same.
+type state struct {
+	summary
+	ServerTime time.Time          `json:"server_time"`
+	ZeroAt     *time.Time         `json:"zero_at"` // the times of the faults count from here
+	WaitingFor string             `json:"waiting_for,omitzero"`
+	CampaignID *domain.CampaignID `json:"campaign_id"` // only for the browser that started the run
+	Numbers    *numbers           `json:"numbers"`
+	Faults     []Fault            `json:"faults"`
+	Services   []container        `json:"services"`
+	Events     []Event            `json:"events"`
+	Promises   []verdict          `json:"promises"`
+}
+
+type beginRequest struct {
+	ID     RunID   `json:"id"`
+	Preset string  `json:"preset"`
+	Faults []Fault `json:"faults"`
+}
+
+// wish turns the request into a run. A preset brings its own faults.
+func (b beginRequest) wish() (start, error) {
+	if _, err := domain.ParseV7[runTag](b.ID.String()); err != nil {
+		return start{}, domain.ErrInvalidRequest
+	}
+	s := start{Run: b.ID, Preset: b.Preset, Faults: b.Faults}
+	if b.Preset != "" {
+		i := slices.IndexFunc(presets, func(p Preset) bool { return p.ID == b.Preset })
+		if i < 0 || len(b.Faults) > 0 {
+			return start{}, domain.ErrInvalidRequest
+		}
+		s.Faults = presets[i].Faults
+	}
+	return s, check(s.Faults)
+}
+
+func (r *Runner) handler() http.Handler {
+	mux := http.NewServeMux()
+	handle := func(pattern string, do func(http.ResponseWriter, *http.Request) error) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, request *http.Request) {
+			begin := time.Now()
+			err := do(w, request)
+			if err != nil {
+				r.refuse(w, err)
+			}
+			r.log.Info("http request", zap.String("route", pattern), zap.Bool("is_refused", err != nil),
+				zap.Duration("took", time.Since(begin)))
+		})
+	}
+	handle("GET /api/scenario/meta", r.handleMeta)
+	handle("GET /api/scenario/runs", r.handleRuns)
+	handle("POST /api/scenario/runs", r.handleBegin)
+	handle("GET /api/scenario/runs/{id}", r.handleRun)
+	handle("GET /api/scenario/runs/{id}/events", r.handleEvents)
+	handle("POST /api/scenario/runs/{id}/stop", r.handleStop)
+	handle("/", func(http.ResponseWriter, *http.Request) error { return domain.ErrNotFound })
+	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if !isOurs(request) {
+			r.refuse(w, errForbidden)
+			return
+		}
+		mux.ServeHTTP(w, request)
+	})
+}
+
+// isOurs lets only pages of this application in. A run breaks the running system, so an equal name in
+// Origin and Host is not enough: the name itself must be known.
+func isOurs(r *http.Request) bool {
+	host := r.Host
+	if name, _, err := net.SplitHostPort(host); err == nil {
+		host = name
+	}
+	if !slices.Contains(hosts, strings.ToLower(host)) {
+		return false
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true // browsers always send it with POST
+	}
+	parsed, err := url.Parse(origin)
+	return err == nil && strings.EqualFold(parsed.Host, r.Host)
+}
+
+// Serve answers until ctx ends. Open streams end with it.
+func (r *Runner) Serve(ctx context.Context) error {
+	return serve(ctx, r.cfg.HTTPAddr, r.handler())
+}
+
+func serve(ctx context.Context, addr string, handler http.Handler) error {
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+	if err != nil {
+		return fmt.Errorf("listening on %s: %w", addr, err)
+	}
+	server := &http.Server{
+		Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return ctx },
+	}
+	defer context.AfterFunc(ctx, func() { _ = server.Close() })()
+	if err := server.Serve(listener); ctx.Err() == nil {
+		return fmt.Errorf("serving http: %w", err)
+	}
+	return nil
+}
+
+func (r *Runner) handleMeta(w http.ResponseWriter, request *http.Request) error {
+	answer := meta{GrafanaPort: r.cfg.GrafanaPort, Moments: moments, Workers: mostWorkers, Presets: presets}
+	for _, p := range catalog {
+		answer.Promises = append(answer.Promises, p.name)
+	}
+	for _, s := range specs {
+		offered := []int{}
+		if s.lasts {
+			offered = durations
+		}
+		if s.kind == apiDeath {
+			offered = durations[1:] // half a minute is for the end-to-end test only
+		}
+		answer.Faults = append(answer.Faults, faultMeta{
+			Kind: s.kind, Channels: append([]domain.Channel{}, s.channels...), Durations: offered,
+			Promises: s.promises, IsDeath: s.service != "",
+		})
+	}
+	answer.IsDockerAvailable = r.hasDocker(request.Context())
+	var known *domain.Error
+	if err := r.blocker(request.Context()); errors.As(err, &known) {
+		answer.Blocker = known.Code
+	} else if err != nil {
+		return err
+	}
+	return writeJSON(w, answer)
+}
+
+func (r *Runner) handleRuns(w http.ResponseWriter, _ *http.Request) error {
+	list := []summary{}
+	for _, known := range r.all() {
+		list = append(list, known.state(domain.OwnerID{}).summary)
+	}
+	return writeJSON(w, list)
+}
+
+func (r *Runner) handleBegin(w http.ResponseWriter, request *http.Request) error {
+	owner, hasOwner := ownerOf(request)
+	var body beginRequest
+	const maxBody = 16 << 10
+	err := json.UnmarshalRead(http.MaxBytesReader(w, request.Body, maxBody), &body, json.RejectUnknownMembers(true))
+	if err != nil || !hasOwner {
+		return domain.ErrInvalidRequest
+	}
+	wish, err := body.wish()
+	if err != nil {
+		return err
+	}
+	started, err := r.begin(request.Context(), wish, owner)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, started.state(owner))
+}
+
+func (r *Runner) handleRun(w http.ResponseWriter, request *http.Request) error {
+	known, owner, err := r.target(request)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, known.state(owner))
+}
+
+func (r *Runner) handleStop(w http.ResponseWriter, request *http.Request) error {
+	known, owner, err := r.target(request)
+	if err != nil {
+		return err
+	}
+	if err := known.stop(); err != nil {
+		return err
+	}
+	return writeJSON(w, known.state(owner))
+}
+
+// handleEvents starts with the whole state, so a screen that reconnects needs nothing else. It reads only
+// this process's memory: the services that a run kills cannot break it.
+func (r *Runner) handleEvents(w http.ResponseWriter, request *http.Request) error {
+	known, owner, err := r.target(request)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	stream := http.NewResponseController(w)
+	send := func(event string, body any) error {
+		const patience = 10 * time.Second // for a reader that does not read
+		if err := stream.SetWriteDeadline(time.Now().Add(patience)); err != nil {
+			return fmt.Errorf("writing a live update: %w", err)
+		}
+		_, _ = io.WriteString(w, "event: "+event+"\ndata: ")
+		if err := json.MarshalWrite(w, body); err != nil {
+			return fmt.Errorf("writing a live update: %w", err)
+		}
+		_, _ = io.WriteString(w, "\n\n")
+		return stream.Flush() // reports a reader that left
+	}
+	ping := time.NewTicker(pingEvery)
+	defer ping.Stop()
+	for {
+		changed := known.nextState()
+		if send("state", known.state(owner)) != nil {
+			return nil // the reader left
+		}
+		if pause(request.Context(), stateGap) != nil {
+			return nil
+		}
+	waiting:
+		for {
+			select {
+			case <-request.Context().Done():
+				return nil
+			case <-changed:
+				break waiting
+			case <-ping.C:
+				if send("ping", struct{}{}) != nil {
+					return nil
+				}
+			}
+		}
+	}
+}
+
+// target finds the run of the address. Every browser may see every run.
+func (r *Runner) target(request *http.Request) (*run, domain.OwnerID, error) {
+	owner, _ := ownerOf(request)
+	id, err := domain.ParseV7[runTag](request.PathValue("id"))
+	if err != nil {
+		return nil, owner, domain.ErrNotFound
+	}
+	known, err := r.find(id)
+	if err != nil {
+		return nil, owner, err
+	}
+	if known.visitor().IsZero() && known.isOver() && !owner.IsZero() {
+		// After a restart only the campaign knows who started the run. Without Postgres the link is missing.
+		if starter, isFound, err := r.database.owner(request.Context(), known.start.Campaign); err == nil && isFound {
+			known.setOwner(starter)
+		}
+	}
+	return known, owner, nil
+}
+
+func ownerOf(r *http.Request) (domain.OwnerID, bool) {
+	var id domain.OwnerID
+	cookie, err := r.Cookie(ownerCookie)
+	if err != nil || id.UnmarshalText([]byte(cookie.Value)) != nil {
+		return domain.OwnerID{}, false
+	}
+	return id, true
+}
+
+// nextState is closed at the next change.
+func (r *run) nextState() <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.changed
+}
+
+func (r *run) state(reader domain.OwnerID) state {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := state{
+		summary:    summary{ID: r.start.Run, Preset: r.start.Preset, Status: running, StartedAt: r.began},
+		ServerTime: time.Now(), WaitingFor: r.waitingFor, Numbers: r.numbers,
+		Faults: append([]Fault{}, r.start.Faults...), Services: []container{}, Events: slices.Clone(r.events),
+		Promises: []verdict{},
+	}
+	if r.audit != nil {
+		s.Promises, s.Result = r.audit.Verdicts, worst(r.audit.Verdicts)
+	} else if r.end == nil {
+		s.Promises = promised(r.start.Faults)
+	}
+	if !r.zero.IsZero() {
+		s.ZeroAt = new(r.zero)
+	}
+	if !r.owner.IsZero() && r.owner == reader {
+		s.CampaignID = new(r.start.Campaign)
+	}
+	if r.containers != nil {
+		s.Services = r.containers.Containers
+	}
+	if r.end != nil {
+		s.Status, s.Reason, s.EndedAt, s.WaitingFor = r.end.Status, r.end.Reason, new(r.endedAt), ""
+	}
+	return s
+}
+
+var statusOf = map[domain.Kind]int{
+	domain.Invalid:       http.StatusBadRequest,
+	domain.NotFound:      http.StatusNotFound,
+	domain.Conflict:      http.StatusConflict,
+	domain.Unprocessable: http.StatusUnprocessableEntity,
+}
+
+// refuse is the only place that maps errors to HTTP. Unknown errors never show their text.
+func (r *Runner) refuse(w http.ResponseWriter, err error) {
+	status, code := http.StatusServiceUnavailable, "unavailable"
+	var known *domain.Error
+	switch {
+	case errors.Is(err, errForbidden):
+		status, code = http.StatusForbidden, "forbidden"
+	case errors.As(err, &known) && statusOf[known.Kind] != 0:
+		status, code = statusOf[known.Kind], known.Code
+	default:
+		r.log.Error("request failed", zap.Error(err))
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.MarshalWrite(w, map[string]string{"code": code})
+}
+
+func writeJSON(w http.ResponseWriter, body any) error {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.MarshalWrite(w, body) // the reader left
+	return nil
+}
+package scenario
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// service is one of the processes the runner talks to. Any of them may be dead during a run, and a
+// connection to a killed container hangs, so every call has a time limit.
+type service struct {
+	name, base string
+	client     *http.Client
+}
+
+func newService(name, base string) service {
+	const patience = 5 * time.Second
+	return service{name: name, base: base, client: &http.Client{Timeout: patience}}
+}
+
+// refusal is an answer with an error status.
+type refusal struct {
+	service string
+	status  int
+	code    string
+}
+
+func (e *refusal) Error() string {
+	return fmt.Sprintf("%s answered %d %s", e.service, e.status, e.code)
+}
+
+// isRefused tells whether the service refused with one of these codes.
+func isRefused(err error, codes ...string) bool {
+	var r *refusal
+	return errors.As(err, &r) && slices.Contains(codes, r.code)
+}
+
+func (s service) call(ctx context.Context, method, path string, header http.Header, body, answer any) error {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return fmt.Errorf("asking %s: %w", s.name, err)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, s.base+path, bytes.NewReader(raw))
+	if err != nil {
+		return fmt.Errorf("asking %s: %w", s.name, err)
+	}
+	if header != nil {
+		request.Header = header
+	}
+	response, err := s.client.Do(request)
+	if err != nil {
+		return fmt.Errorf("asking %s: %w", s.name, err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	const most = 16 << 20 // the provider's list of a whole campaign
+	content, err := io.ReadAll(io.LimitReader(response.Body, most))
+	if err != nil {
+		return fmt.Errorf("asking %s: %w", s.name, err)
+	}
+	if response.StatusCode >= http.StatusBadRequest {
+		var reason struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(content, &reason) // the gate and the provider answer with plain text
+		return &refusal{service: s.name, status: response.StatusCode, code: reason.Code}
+	}
+	if answer == nil {
+		return nil
+	}
+	if err := json.Unmarshal(content, answer); err != nil {
+		return fmt.Errorf("reading the answer of %s: %w", s.name, err)
+	}
+	return nil
+}
+
+// ownerCookie is the visitor's identity at the API.
+const ownerCookie = "scc_owner"
+
+// asVisitor lets the runner act for the browser that started the run. The value is never stored or logged.
+func asVisitor(owner domain.OwnerID, key string) http.Header {
+	header := http.Header{}
+	header.Set("Cookie", ownerCookie+"="+owner.String())
+	if key != "" {
+		header.Set("Idempotency-Key", key)
+	}
+	return header
+}
+
+type providerPlan struct {
+	ID     string          `json:"id"`
+	EndsAt time.Time       `json:"ends_at"`
+	Faults []providerFault `json:"faults"`
+}
+
+type providerFault struct {
+	ID       string    `json:"id"`
+	Channel  string    `json:"channel,omitzero"`
+	Kind     string    `json:"kind"`
+	StartsAt time.Time `json:"starts_at"`
+	EndsAt   time.Time `json:"ends_at"`
+}
+
+type providerStatus struct {
+	BootID          string `json:"boot_id"`
+	WaitingWebhooks int    `json:"waiting_webhooks"`
+	Plan            *struct {
+		ID              string       `json:"id"`
+		WaitingRequests int          `json:"waiting_requests"`
+		Faults          []faultFacts `json:"faults"`
+		Requests        []arrival    `json:"requests"`
+		Questions       []question   `json:"questions"`
+	} `json:"plan"`
+}
+
+// faultFacts is what a fault of the provider really did.
+type faultFacts struct {
+	ID            string              `json:"id"`
+	Kind          string              `json:"kind"`
+	StartedAt     *time.Time          `json:"started_at"`
+	EndedAt       *time.Time          `json:"ended_at"`
+	FirstEffectAt *time.Time          `json:"first_effect_at"`
+	Effects       int                 `json:"effects"`
+	People        []domain.DeliveryID `json:"people"`
+	Batch         string              `json:"batch_id"` // of a held request
+	Hold          string              `json:"hold"`
+}
+
+const (
+	answerAccepted = "accepted"
+	answerHeld     = "held"
+)
+
+// arrival is a request to send that reached the provider.
+type arrival struct {
+	Channel domain.Channel `json:"channel"`
+	Batch   domain.BatchID `json:"batch_id"`
+	At      time.Time      `json:"at"`
+	Answer  string         `json:"answer"` // accepted, held or the kind of fault that answered
+	RetryAt *time.Time     `json:"retry_at"`
+}
+
+// question is the application asking what became of a batch.
+type question struct {
+	Channel domain.Channel `json:"channel"`
+	Batch   domain.BatchID `json:"batch_id"`
+	At      time.Time      `json:"at"`
+	Found   int            `json:"found"`
+}
+
+type gateStatus struct {
+	IsDockerAvailable bool        `json:"is_docker_available"`
+	Containers        []container `json:"containers"`
+}
+
+type container struct {
+	Service   string     `json:"service"`
+	ID        string     `json:"id"`
+	IsRunning bool       `json:"is_running"`
+	IsHealthy bool       `json:"is_healthy"`
+	StartedAt *time.Time `json:"started_at"`
+	DiedAt    *time.Time `json:"died_at"`
+}
+package scenario
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// evidence is everything the judgement is made of. It stays in memory: the run's file keeps the verdicts.
+type evidence struct {
+	status   domain.CampaignStatus
+	stats    []channelNumbers // from campaign_stats, when the api was asked
+	tallies  map[tally]int64  // the same counters, one by one
+	counted  map[tally]int64  // counted from the deliveries
+	shown    []channelNumbers // what the api shows
+	people   []person
+	records  []record            // the witness: what the provider accepted, the oldest first
+	refused  []domain.DeliveryID // whom the provider refused by plan
+	consents []consentChange
+	// consentGap is the longest time in which nobody read the consents.
+	consentGap time.Duration
+
+	faults      []Fault
+	facts       map[string]faultFacts // what the provider says about its faults
+	zero        time.Time
+	lastEnd     time.Time // of all faults
+	requests    []arrival // to the provider, in their order
+	questions   []question
+	waits       []waitSeen
+	blocked     []domain.DeliveryID // whose address the campaign closed
+	firstChecks []firstCheck
+	closings    []closing
+	deaths      []death
+	catches     []caught
+	unclear     []domain.BatchID // half batches that were unclear for a while
+	cancelledAt time.Time        // by a fault that cancels
+}
+
+// waitSeen is a channel that stood still and told why.
+type waitSeen struct {
+	Channel domain.Channel
+	Reason  string
+	At      time.Time
+}
+
+// firstCheck is when the application planned to ask about messages without a result, before the run brought
+// the question forward.
+type firstCheck struct {
+	Channel    domain.Channel `json:"channel"`
+	People     int64          `json:"people"`
+	ShortestMS int64          `json:"shortest_ms"`
+	LongestMS  int64          `json:"longest_ms"`
+}
+
+// closing is a consent that the run closed itself.
+type closing struct {
+	Fault    string            `json:"fault"`
+	Delivery domain.DeliveryID `json:"delivery"`
+	At       time.Time         `json:"at"`
+}
+
+type tally struct {
+	channel domain.Channel
+	status  domain.DeliveryStatus
+	reason  string
+}
+
+type person struct {
+	ID      domain.DeliveryID
+	Channel domain.Channel
+	Status  domain.DeliveryStatus
+	Reason  string
+	// Attempts is how many acceptances we counted.
+	Attempts int
+}
+
+// record is one acceptance by the provider.
+type record struct {
+	Channel     domain.Channel      `json:"channel"`
+	Delivery    domain.DeliveryID   `json:"delivery_id"`
+	Batch       domain.BatchID      `json:"batch_id"`
+	AddressHash string              `json:"address_hash"`
+	Status      domain.ResultStatus `json:"status"`
+	ErrorCode   string              `json:"error_code"`
+	AcceptedAt  time.Time           `json:"accepted_at"`
+}
+
+// consentChange is a consent that somebody gave or closed during the run.
+type consentChange struct {
+	Delivery domain.DeliveryID `json:"delivery"`
+	Allowed  bool              `json:"allowed"`
+	At       time.Time         `json:"at"`
+}
+
+// collect reads all evidence.
+func (r *run) collect(ctx context.Context) (*evidence, error) {
+	e, err := r.database.evidence(ctx, r.start.Campaign)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.compareWithScreen(ctx, e); err != nil {
+		return nil, err
+	}
+	err = r.mock.call(ctx, http.MethodGet, "/admin/campaign/"+r.start.Campaign.String(), nil, nil, &e.records)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(e.records, func(a, b record) int { return a.AcceptedAt.Compare(b.AcceptedAt) })
+	// The last look is up to a second old, and many questions may have been asked since then.
+	var provider providerStatus
+	if err := r.mock.call(ctx, http.MethodGet, "/admin/plan", nil, nil, &provider); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if provider.Plan != nil {
+		for _, f := range provider.Plan.Faults {
+			e.facts[f.ID] = f
+			if f.Kind == refusedPeople {
+				e.refused = append(e.refused, f.People...)
+			}
+		}
+		e.requests, e.questions = provider.Plan.Requests, provider.Plan.Questions
+	}
+	e.consents, e.consentGap = slices.Clone(r.consents), r.consentGap
+	e.faults, e.zero, e.lastEnd = r.start.Faults, r.zero, r.overAt()
+	e.deaths, e.catches, e.unclear = slices.Clone(r.deaths), slices.Clone(r.catches), slices.Clone(r.unclear)
+	e.firstChecks, e.closings = slices.Clone(r.firstChecks), slices.Clone(r.closings)
+	for _, event := range r.events {
+		switch event.Kind {
+		case eventWaits:
+			e.waits = append(e.waits, waitSeen{Channel: event.Channel, Reason: event.Reason, At: event.At})
+		case eventCancelled:
+			e.cancelledAt = event.At
+		}
+	}
+	return e, nil
+}
+
+// compareWithScreen reads what the api shows. The api and the database cannot be asked at the same moment,
+// so the numbers of a campaign that moves in between are left out: they would prove nothing.
+func (r *run) compareWithScreen(ctx context.Context, e *evidence) error {
+	const mostTries = 10
+	for range mostTries {
+		before, err := r.database.read(ctx, r.start.Campaign)
+		if err != nil {
+			return err
+		}
+		var screen struct {
+			Channels []struct {
+				Channel  domain.Channel `json:"channel"`
+				Delivery *struct {
+					Target int64  `json:"target"`
+					Counts counts `json:"counts"`
+				} `json:"delivery"`
+			} `json:"channels"`
+		}
+		err = r.api.call(ctx, http.MethodGet, "/api/campaigns/"+r.start.Campaign.String(), asVisitor(r.visitor(), ""), nil, &screen)
+		if err != nil {
+			return err
+		}
+		after, err := r.database.read(ctx, r.start.Campaign)
+		if err != nil {
+			return err
+		}
+		if slices.EqualFunc(before.channels, after.channels, sameNumbers) {
+			e.stats = after.channels
+			for _, c := range screen.Channels {
+				if c.Delivery != nil {
+					e.shown = append(e.shown, channelNumbers{Channel: c.Channel, Target: c.Delivery.Target, Counts: c.Delivery.Counts})
+				}
+			}
+			return nil
+		}
+		if err := pause(ctx, readEvery); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sameNumbers(a, b channelNumbers) bool {
+	return a.Channel == b.Channel && a.Target == b.Target && a.Counts == b.Counts
+}
+
+// lookAtConsents keeps the history that the application does not: customer_consents holds the newest value
+// only. The people are read again and again, so nothing is read before they exist.
+func (r *run) lookAtConsents(ctx context.Context) {
+	r.mu.Lock()
+	since, last := r.consentsAt, r.consentsKept
+	r.mu.Unlock()
+	if since.IsZero() || r.isOver() {
+		return // not launched yet
+	}
+	// A change becomes visible at its commit, a little after the time that it carries.
+	const overlap = 30 * time.Second
+	next, err := r.database.consents(ctx, r.start.Campaign, since.Add(-overlap))
+	if err != nil {
+		r.log.Debug("consents not readable", obs.Ctx(ctx), zap.Error(err))
+		return
+	}
+	r.mu.Lock()
+	next.Changes = slices.DeleteFunc(next.Changes, func(c consentChange) bool { return slices.Contains(r.consents, c) })
+	r.mu.Unlock()
+	// A reading without news is written down now and then, so that a new process knows how long nobody read.
+	if len(next.Changes) == 0 && next.Through.Sub(last) < overlap {
+		r.mu.Lock()
+		r.readConsents(next)
+		r.mu.Unlock()
+		return
+	}
+	if err := r.write(entry{Consents: next}); err != nil {
+		r.log.Error("consents of a run not stored", obs.Ctx(ctx), zap.Error(err))
+	}
+}
+
+// readConsents takes a reading over. The caller holds the lock.
+func (r *run) readConsents(c *consentReading) {
+	r.consentGap = max(r.consentGap, c.Through.Sub(r.consentsAt))
+	r.consentsAt = c.Through
+	r.consents = append(r.consents, c.Changes...)
+}
+
+// consentReading is what changed until Through, by the clock of Postgres.
+type consentReading struct {
+	Through time.Time       `json:"through"`
+	Changes []consentChange `json:"changes,omitzero"`
+}
+
+func (d *database) consents(ctx context.Context, id domain.CampaignID, since time.Time) (*consentReading, error) {
+	ctx, cancel := context.WithTimeout(ctx, databasePatience)
+	defer cancel()
+	next := &consentReading{}
+	batch := &pgx.Batch{}
+	batch.Queue("SELECT clock_timestamp()").QueryRow(func(row pgx.Row) error { return row.Scan(&next.Through) })
+	batch.Queue(`SELECT d.id, k.allowed, k.updated_at FROM customer_consents k
+			JOIN deliveries d ON d.customer_id = k.customer_id AND d.channel = k.channel
+		WHERE k.updated_at > $2 AND d.campaign_id = $1 ORDER BY k.updated_at`, id.String(), since).
+		Query(func(rows pgx.Rows) error {
+			var c consentChange
+			_, err := pgx.ForEachRow(rows, []any{&c.Delivery, &c.Allowed, &c.At}, func() error {
+				next.Changes = append(next.Changes, c)
+				return nil
+			})
+			return err
+		})
+	if err := d.pool.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, fmt.Errorf("reading the consents: %w", err)
+	}
+	return next, nil
+}
+
+// evidence reads the people and the counters as they were at one moment.
+func (d *database) evidence(ctx context.Context, id domain.CampaignID) (*evidence, error) {
+	const patience = 15 * time.Second // thousands of rows, once
+	ctx, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	e := &evidence{tallies: map[tally]int64{}, counted: map[tally]int64{}, facts: map[string]faultFacts{}}
+	count := func(into map[tally]int64) func(pgx.Rows) error {
+		return func(rows pgx.Rows) error {
+			var key tally
+			var n int64
+			_, err := pgx.ForEachRow(rows, []any{&key.channel, &key.status, &key.reason, &n}, func() error {
+				into[key] = n
+				return nil
+			})
+			return err
+		}
+	}
+	batch := &pgx.Batch{}
+	batch.Queue("SELECT status FROM campaigns WHERE id = $1", id.String()).
+		QueryRow(func(row pgx.Row) error { return row.Scan(&e.status) })
+	batch.Queue("SELECT channel, status, reason, count FROM campaign_stats WHERE campaign_id = $1", id.String()).Query(count(e.tallies))
+	batch.Queue(`SELECT channel, status, reason, count(*) FROM deliveries WHERE campaign_id = $1
+		GROUP BY 1, 2, 3`, id.String()).Query(count(e.counted))
+	batch.Queue("SELECT id, channel, status, reason, attempts FROM deliveries WHERE campaign_id = $1", id.String()).
+		Query(func(rows pgx.Rows) error {
+			var p person
+			_, err := pgx.ForEachRow(rows, []any{&p.ID, &p.Channel, &p.Status, &p.Reason, &p.Attempts}, func() error {
+				e.people = append(e.people, p)
+				return nil
+			})
+			return err
+		})
+	batch.Queue(`SELECT d.id FROM address_blocks b JOIN deliveries d USING (campaign_id, customer_id, channel)
+		WHERE b.campaign_id = $1 AND b.blocked_at IS NOT NULL`, id.String()).
+		Query(func(rows pgx.Rows) (err error) {
+			e.blocked, err = pgx.CollectRows(rows, pgx.RowTo[domain.DeliveryID])
+			return err
+		})
+	err := pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		return tx.SendBatch(ctx, batch).Close()
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reading the evidence: %w", err)
+	}
+	return e, nil
+}
+package scenario
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+func faultStep(f Fault) string { return "fault_" + f.ID }
+
+// makeFault does one of the faults that the runner makes itself, at its time.
+func (r *run) makeFault(ctx context.Context, f Fault) {
+	if pause(ctx, time.Until(f.starts(r.zeroAt()))) != nil {
+		return
+	}
+	var err error
+	if f.spec().service != "" {
+		err = r.makeDeath(ctx, f)
+	} else {
+		err = r.step(ctx, faultStep(f), func(ctx context.Context) error { return r.closeConsents(ctx, f) })
+	}
+	if _, isDone := r.has(faultStep(f)); err != nil || !isDone {
+		if err != nil && ctx.Err() == nil {
+			r.log.Error("a fault could not be made", obs.Ctx(ctx), zap.String("fault", f.ID), zap.Error(err))
+		}
+		return
+	}
+	r.happened(ctx, Event{Source: sourceRunner, Kind: eventFaultStarted, Channel: f.Channel, Fault: f.ID})
+}
+
+// isMaking tells whether a fault has begun and is not over yet.
+func (r *run) isMaking() bool {
+	for _, f := range r.start.Faults {
+		if isBegun, isDone := r.has(faultStep(f)); isBegun && !isDone {
+			return true
+		}
+	}
+	return false
+}
+
+// closeConsents closes the consent of a few people who still wait, as a STOP on another way would. The last
+// ones in the line are taken, so that the check before the sending has a chance to see it.
+func (r *run) closeConsents(ctx context.Context, f Fault) error {
+	const people = 10
+	list, err := r.database.closeConsents(ctx, r.start.Campaign, f, people)
+	if err != nil || len(list) == 0 {
+		return err
+	}
+	return r.write(entry{Closings: list})
+}
+
+func (d *database) closeConsents(ctx context.Context, id domain.CampaignID, f Fault, people int) ([]closing, error) {
+	ctx, cancel := context.WithTimeout(ctx, databasePatience)
+	defer cancel()
+	rows, err := d.pool.Query(ctx, `WITH locked AS (
+			SELECT k.customer_id, k.channel, d.id FROM customer_consents k JOIN deliveries d USING (customer_id, channel)
+			WHERE d.campaign_id = $1 AND d.channel = $2 AND d.status = 'pending' AND k.allowed
+			ORDER BY d.id DESC LIMIT $3 FOR NO KEY UPDATE OF k SKIP LOCKED)
+		UPDATE customer_consents k SET allowed = false, updated_at = clock_timestamp()
+		FROM locked l WHERE k.customer_id = l.customer_id AND k.channel = l.channel
+		RETURNING l.id, k.updated_at`, id.String(), f.Channel, people)
+	if err != nil {
+		return nil, fmt.Errorf("closing consents: %w", err)
+	}
+	c := closing{Fault: f.ID}
+	var list []closing
+	if _, err := pgx.ForEachRow(rows, []any{&c.Delivery, &c.At}, func() error {
+		list = append(list, c)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("closing consents: %w", err)
+	}
+	return list, nil
+}
+
+// checkReading is what one look found: messages sent until Through, whose question was brought forward.
+type checkReading struct {
+	Through  time.Time    `json:"through"`
+	Channels []firstCheck `json:"channels"`
+}
+
+// bringChecksForward lets the application ask the provider after 20 seconds instead of 5 or 15 minutes. The
+// time that it had planned is kept first, as proof. Only the run's own campaign is touched, and the
+// application's code knows nothing of it.
+func (r *run) bringChecksForward(ctx context.Context) {
+	r.mu.Lock()
+	since, isJudged := r.checksAt, r.audit != nil
+	r.mu.Unlock()
+	if since.IsZero() || isJudged {
+		return // not launched yet, or over
+	}
+	through, err := r.database.bringChecksForward(ctx, r.start.Campaign, since, func(found *checkReading) error {
+		return r.write(entry{Checks: found})
+	})
+	if err != nil {
+		r.log.Debug("questions not brought forward", obs.Ctx(ctx), zap.Error(err))
+		return
+	}
+	r.mu.Lock()
+	r.checksAt = through
+	r.mu.Unlock()
+}
+
+// bringChecksForward changes only messages sent since the last look: a later question has a time of its own,
+// which is not the first one. Rows that the application holds are left for the next look, so the run can
+// never be part of a deadlock.
+func (d *database) bringChecksForward(
+	ctx context.Context, id domain.CampaignID, since time.Time, keep func(*checkReading) error,
+) (through time.Time, err error) {
+	ctx, cancel := context.WithTimeout(ctx, databasePatience)
+	defer cancel()
+	// overlap covers messages whose time is older than their commit. It is shorter than the new wait, so
+	// nobody who was asked about is seen again.
+	const overlap = 10 * time.Second
+	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&through); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `WITH locked AS (
+				SELECT id, next_check_at AS planned FROM deliveries WHERE campaign_id = $1 AND status = 'provider_sent'
+					AND provider_sent_at > $2 AND next_check_at > provider_sent_at + interval '20 seconds'
+				FOR NO KEY UPDATE SKIP LOCKED),
+			changed AS (UPDATE deliveries d SET next_check_at = d.provider_sent_at + interval '20 seconds'
+				FROM locked l WHERE d.id = l.id RETURNING d.channel, l.planned - d.provider_sent_at AS wait)
+			SELECT channel, count(*), (extract(epoch FROM min(wait)) * 1000)::bigint, (extract(epoch FROM max(wait)) * 1000)::bigint
+			FROM changed GROUP BY channel`, id.String(), since.Add(-overlap))
+		if err != nil {
+			return err
+		}
+		found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[firstCheck])
+		if err != nil || len(found) == 0 {
+			return err
+		}
+		return keep(&checkReading{Through: through, Channels: found})
+	})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("bringing the questions forward: %w", err)
+	}
+	return through, nil
+}
+package scenario
+
+import (
+	"bytes"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"slices"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// journal keeps every run in a file of its own, one JSON line for each thing that happened. Postgres and
+// Valkey die during runs, so nothing about a run is kept there. The files hold no phone, email, name or
+// cookie: a person is only a delivery id.
+type journal struct{ dir *os.Root }
+
+const fileEnd = ".jsonl"
+
+func openJournal(path string) (*journal, error) {
+	dir, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, fmt.Errorf("opening the folder of the runs: %w", err)
+	}
+	return &journal{dir: dir}, nil
+}
+
+// entry is one line. Only the parts that it tells about are set.
+type entry struct {
+	At    time.Time `json:"at"`
+	Start *start    `json:"start,omitzero"`
+	// Todo is written before a step and Done after it. A step without Done is finished after a restart.
+	Todo string `json:"todo,omitzero"`
+	Done string `json:"done,omitzero"`
+	// Zero is the moment the times of the faults count from, and Boot the provider process of the run.
+	Zero    *time.Time `json:"zero,omitzero"`
+	Boot    string     `json:"boot,omitzero"`
+	Event   *Event     `json:"event,omitzero"`
+	Numbers *numbers   `json:"numbers,omitzero"`
+	// Consents are the changes since the last reading.
+	Consents *consentReading `json:"consents,omitzero"`
+	// Checks are times that the application planned and the run brought forward.
+	Checks   *checkReading `json:"checks,omitzero"`
+	Closings []closing     `json:"closings,omitzero"`
+	Deaths   []death       `json:"deaths,omitzero"`
+	Caught   *caught       `json:"caught,omitzero"`
+	// Unclear is a half batch that the application had to ask about.
+	Unclear *domain.BatchID `json:"unclear,omitzero"`
+	Audit   *audit          `json:"audit,omitzero"`
+	End     *ending         `json:"end,omitzero"`
+}
+
+type start struct {
+	Run      RunID             `json:"run"`
+	Campaign domain.CampaignID `json:"campaign"`
+	Preset   string            `json:"preset"`
+	Faults   []Fault           `json:"faults,omitzero"`
+}
+
+// audit is written before the cleaning up, which destroys the evidence.
+type audit struct {
+	Reason   string    `json:"reason,omitzero"` // why the run ended early
+	Verdicts []verdict `json:"verdicts"`
+}
+
+type ending struct {
+	Status string `json:"status"`
+	Reason string `json:"reason,omitzero"`
+}
+
+// load reads all runs, the newest first. A process that died while writing leaves half a line, which is
+// cut off: the next line would otherwise be glued to it and lost too.
+func (j *journal) load() ([][]entry, error) {
+	files, err := fs.Glob(j.dir.FS(), "*"+fileEnd)
+	if err != nil {
+		return nil, fmt.Errorf("listing the runs: %w", err)
+	}
+	var runs [][]entry
+	for _, name := range files {
+		raw, err := j.dir.ReadFile(name)
+		if err != nil {
+			return nil, fmt.Errorf("reading a run: %w", err)
+		}
+		if whole := bytes.LastIndexByte(raw, '\n') + 1; whole < len(raw) {
+			raw = raw[:whole]
+			if err := j.truncate(name, int64(whole)); err != nil {
+				return nil, err
+			}
+		}
+		var entries []entry
+		for line := range bytes.Lines(raw) {
+			var e entry
+			if json.Unmarshal(line, &e) == nil {
+				entries = append(entries, e)
+			}
+		}
+		if len(entries) == 0 || entries[0].Start == nil || entries[0].Start.Run.String()+fileEnd != name {
+			continue // it died before the run began
+		}
+		runs = append(runs, entries)
+	}
+	slices.SortFunc(runs, func(a, b []entry) int { return b[0].At.Compare(a[0].At) })
+	return runs, nil
+}
+
+func (j *journal) truncate(name string, size int64) error {
+	file, err := j.dir.OpenFile(name, os.O_WRONLY, 0)
+	if err != nil {
+		return fmt.Errorf("repairing a run: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	if err := file.Truncate(size); err != nil {
+		return fmt.Errorf("repairing a run: %w", err)
+	}
+	return nil
+}
+
+// add writes one line and returns once the disk has it.
+func (j *journal) add(run RunID, e entry) error {
+	line, err := json.Marshal(e)
+	if err != nil {
+		return fmt.Errorf("writing a run: %w", err)
+	}
+	const onlyOurs = 0o600
+	file, err := j.dir.OpenFile(run.String()+fileEnd, os.O_APPEND|os.O_CREATE|os.O_WRONLY, onlyOurs)
+	if err != nil {
+		return fmt.Errorf("writing a run: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	if _, err := file.Write(append(line, '\n')); err != nil {
+		return fmt.Errorf("writing a run: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		return fmt.Errorf("writing a run: %w", err)
+	}
+	return nil
+}
+
+func (j *journal) remove(run RunID) error {
+	if err := j.dir.Remove(run.String() + fileEnd); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("removing an old run: %w", err)
+	}
+	return nil
+}
+package scenario
+
+import "smart-campaign-composer/internal/domain"
+
+// Preset is a ready-made scenario.
+type Preset struct {
+	ID     string  `json:"id"`
+	Faults []Fault `json:"faults"`
+}
+
+const (
+	halfMinute  = 30
+	minute      = 60
+	fiveMinutes = 300
+)
+
+// presets start early: without faults the texts are out after half a minute, the emails after a whole one.
+var presets = []Preset{
+	{"lost_receipt", []Fault{
+		{ID: "valkey", Kind: valkeyDeath, Seconds: minute},
+		{ID: "worker", Kind: workerDeath, Channel: domain.Email, Moment: momentAnswered, At: 10, Seconds: minute, Count: 1},
+	}},
+	{"death_in_outage", []Fault{
+		{ID: "outage", Kind: unavailable, Channel: domain.SMS, At: 5, Seconds: minute},
+		{ID: "worker", Kind: workerDeath, Channel: domain.Email, Moment: momentAccepted, At: 10, Seconds: minute, Count: 2},
+	}},
+	{"missed_results", []Fault{{ID: "api", Kind: apiDeath, At: 5, Seconds: fiveMinutes}}},
+	{"all_down", []Fault{
+		{ID: "postgres", Kind: postgresDeath, At: 10, Seconds: minute},
+		{ID: "worker", Kind: workerDeath, At: 12, Seconds: minute, Count: 3},
+	}},
+	{"interrupted_cancel", []Fault{
+		{ID: "worker", Kind: workerDeath, Channel: domain.Email, Moment: momentCancelling, At: 10, Seconds: minute, Count: 1},
+	}},
+	{"unsteady_provider", []Fault{
+		{ID: "limit", Kind: rateLimited, Channel: domain.SMS, At: 5, Seconds: halfMinute},
+		{ID: "outage", Kind: unavailable, Channel: domain.SMS, At: 35, Seconds: halfMinute},
+		{ID: "error", Kind: serverError, Channel: domain.SMS, At: 95, Seconds: minute}, // a pause lasts up to 75 seconds
+	}},
+	{"bad_day", []Fault{
+		{ID: "limit", Kind: rateLimited, Channel: domain.SMS, At: 5, Seconds: halfMinute},
+		{ID: "twice", Kind: webhookTwice, Channel: domain.SMS, Seconds: minute},
+		{ID: "shuffled", Kind: webhookShuffled, Channel: domain.Email, Seconds: minute},
+		{ID: "worker", Kind: workerDeath, Channel: domain.Email, Moment: momentAccepted, At: 10, Seconds: minute, Count: 2},
+		{ID: "valkey", Kind: valkeyDeath, At: 20, Seconds: minute},
+	}},
+	{"hard_recipients", []Fault{
+		{ID: "off", Kind: phoneOff, Channel: domain.SMS},
+		{ID: "landline", Kind: landline, Channel: domain.SMS},
+		{ID: "stop", Kind: stopReply, Channel: domain.SMS},
+		{ID: "refused", Kind: refusedPeople, Channel: domain.SMS, At: 5},
+		{ID: "unknown", Kind: unknownError, Channel: domain.Email},
+		{ID: "spam", Kind: spam, Channel: domain.Email},
+		{ID: "consent", Kind: consentClosed, Channel: domain.Email, At: 10},
+	}},
+	{"closed_door", []Fault{
+		{ID: "unreachable", Kind: unreachable, At: 5, Seconds: halfMinute},
+		{ID: "key", Kind: unauthorized, Channel: domain.Email, At: 35, Seconds: minute},
+		{ID: "refusal", Kind: unclearRefusal, Channel: domain.Email, At: 95, Seconds: minute}, // the channel looks again after a minute
+	}},
+	{"silent_provider", []Fault{
+		{ID: "silence", Kind: noReply, Channel: domain.SMS, At: 5, Seconds: halfMinute},
+		{ID: "lost", Kind: webhookLost, Channel: domain.SMS, Seconds: fiveMinutes},
+		{ID: "late", Kind: webhookLate, Channel: domain.Email, Seconds: minute},
+	}},
+	{"refused_campaign", []Fault{{ID: "refusal", Kind: refusedCampaign, Channel: domain.SMS, At: 5}}},
+	{"refused_text", []Fault{{ID: "refusal", Kind: refusedText, Channel: domain.Email}}},
+	{"valkey_death", []Fault{{ID: "valkey", Kind: valkeyDeath, At: 5, Seconds: minute}}},
+	{"late_request", []Fault{{ID: "late", Kind: tooLate, Channel: domain.SMS, At: 5, Seconds: halfMinute}}},
+}
+package scenario
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// soundEvidence is a run in which everything went well: a delivery, a retry after a phone that was off, a
+// landline, and somebody who was skipped because the consent was closed in time.
+func soundEvidence() *evidence {
+	launch := time.Now().Add(-time.Minute)
+	batchAt := func(after time.Duration) (id domain.BatchID) {
+		id = domain.NewBatchID()
+		ms := launch.Add(after).UnixMilli()
+		for i := range 6 {
+			id[i] = byte(ms >> (8 * (5 - i)))
+		}
+		return id
+	}
+	people := []person{
+		{ID: newDelivery(), Channel: sms, Status: domain.Delivered, Attempts: 1},
+		{ID: newDelivery(), Channel: sms, Status: domain.Delivered, Attempts: 2},
+		{ID: newDelivery(), Channel: sms, Status: domain.Failed, Reason: string(domain.Landline), Attempts: 1},
+		{ID: newDelivery(), Channel: sms, Status: domain.Skipped, Reason: string(domain.ConsentRevoked)},
+	}
+	accepted := func(p person, hash string, after time.Duration, status domain.ResultStatus, code string) record {
+		return record{
+			Channel: sms, Delivery: p.ID, Batch: batchAt(after), AddressHash: hash, Status: status, ErrorCode: code,
+			AcceptedAt: launch.Add(after + 50*time.Millisecond),
+		}
+	}
+	numbers := []channelNumbers{{Channel: sms, Status: domain.ChannelCompleted, Target: 4, Counts: counts{Delivered: 2, Failed: 1, Skipped: 1}}}
+	tallies := func() map[tally]int64 {
+		return map[tally]int64{
+			{sms, domain.Delivered, ""}:                          2,
+			{sms, domain.Failed, string(domain.Landline)}:        1,
+			{sms, domain.Skipped, string(domain.ConsentRevoked)}: 1,
+			{sms, domain.Pending, ""}:                            0, // campaign_stats keeps used counters
+		}
+	}
+	counted := tallies()
+	delete(counted, tally{sms, domain.Pending, ""})
+	return &evidence{
+		status: domain.CampaignCompleted, stats: numbers, shown: slices.Clone(numbers), tallies: tallies(), counted: counted,
+		people: people,
+		records: []record{
+			accepted(people[0], "a", 2*time.Second, domain.ResultDelivered, ""),
+			accepted(people[1], "b", 2*time.Second, domain.ResultUndelivered, codeUnreachable),
+			accepted(people[2], "c", 3*time.Second, domain.ResultUndelivered, "30006"),
+			accepted(people[1], "b", 9*time.Second, domain.ResultDelivered, ""),
+		},
+		consents: []consentChange{
+			{people[0].ID, false, launch.Add(20 * time.Second)}, // after the message
+			{people[3].ID, false, launch.Add(time.Second)},
+		},
+	}
+}

@@ -1,0 +1,2366 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Kampanya</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geologica";
+
+/* Light theme only (D49). Without this, Tailwind's dark: classes would follow the OS setting. */
+@custom-variant dark (&:is(.dark *));
+
+/* The preparation screen fits the window here; anything smaller scrolls the page (D50). */
+@custom-variant fit (@media (min-width: 1280px) and (min-height: 642px));
+
+@theme inline {
+  --font-sans: "Geologica Variable", sans-serif;
+  --font-heading: var(--font-sans);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-disabled: var(--disabled);
+  --color-fill: var(--fill);
+  --color-delivered: var(--delivered);
+  --color-failed: var(--failed);
+  --color-unconfirmed: var(--unconfirmed);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+}
+
+:root {
+  --background: #ffffff;
+  --foreground: #16211f;
+  --card: #eef2ee;
+  --card-foreground: var(--foreground);
+  --popover: var(--background);
+  --popover-foreground: var(--foreground);
+  --primary: var(--foreground);
+  --primary-foreground: var(--background);
+  --secondary: var(--card);
+  --secondary-foreground: var(--foreground);
+  --muted: var(--card);
+  --muted-foreground: #535b59;
+  --accent: var(--card);
+  --accent-foreground: var(--foreground);
+  --destructive: #b3261e;
+  --border: #d3dad4;
+  --input: #7d8683;
+  --ring: var(--foreground);
+  --disabled: #dbe2dc;
+  /* People in the audience bar, before anything is sent. */
+  --fill: #b4c0b8;
+  --radius: 0.625rem;
+
+  /* Each status colour has one meaning (D49). */
+  --delivered: #0b5a5e;
+  --failed: var(--destructive);
+  --unconfirmed: #8a5a00;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply font-sans;
+  }
+  body {
+    @apply bg-background text-foreground tabular-nums;
+  }
+}
+
+/* One fill per delivery status. The patterns, not the colours, tell them apart (D49). */
+@layer components {
+  [data-status-fill] {
+    background: var(--status-fill);
+    forced-color-adjust: none;
+  }
+  [data-status-fill="delivered"] {
+    --status-fill: var(--delivered);
+  }
+  [data-status-fill="awaiting"] {
+    --status-fill: repeating-linear-gradient(135deg, var(--delivered) 0 3px, var(--background) 3px 8px);
+  }
+  [data-status-fill="pending"] {
+    --status-fill: var(--disabled);
+  }
+  [data-status-fill="retry"] {
+    --status-fill: repeating-linear-gradient(0deg, var(--muted-foreground) 0 2px, var(--background) 2px 6px);
+  }
+  [data-status-fill="skipped"] {
+    --status-fill: var(--background);
+  }
+  [data-status-fill="failed"] {
+    --status-fill: repeating-linear-gradient(90deg, var(--failed) 0 4px, var(--background) 4px 6px);
+  }
+  [data-status-fill="unconfirmed"] {
+    --status-fill: radial-gradient(var(--unconfirmed) 34%, var(--background) 38%) 0 0 / 7px 7px;
+  }
+}
+
+/* Nothing that is scrolled to or focused ends up under the sticky channel row. */
+@media (width < 64rem) {
+  html:has([data-channel-nav]) {
+    scroll-padding-top: 5.5rem;
+  }
+}
+import { type QueryClient, useQuery } from '@tanstack/react-query'
+import { createRootRouteWithContext, Link, Outlet, useLocation } from '@tanstack/react-router'
+import { useEffect, useRef } from 'react'
+import { metaQuery } from '@/api/queries'
+import { PageMessage } from '@/components/page-message'
+import { Badge } from '@/components/ui/badge'
+import { buttonVariants } from '@/components/ui/button'
+
+export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
+  component: Layout,
+  notFoundComponent: () => (
+    <PageMessage title="Sayfa bulunamadı" description="Bu adreste bir sayfa yok.">
+      <HomeLink />
+    </PageMessage>
+  ),
+})
+
+function Layout() {
+  const { data: meta } = useQuery(metaQuery)
+  const main = useRef<HTMLElement>(null)
+  const pathname = useLocation({ select: (location) => location.pathname })
+  const previous = useRef(pathname)
+
+  // Screen readers and the keyboard continue from the new page, not from where the link was.
+  useEffect(() => {
+    if (previous.current !== pathname) main.current?.focus({ preventScroll: true })
+    previous.current = pathname
+  }, [pathname])
+
+  return (
+    <div className="flex min-h-dvh flex-col fit:has-data-fit:h-dvh">
+      <header className="mx-auto flex w-full max-w-310 items-center justify-between gap-4 px-4 pt-2 sm:px-5">
+        <Link
+          to="/"
+          className="inline-flex min-h-11 items-center font-semibold underline-offset-4 hover:underline"
+        >
+          Kampanyalar
+        </Link>
+        {meta ? (
+          <Badge variant="outline">{meta.mode === 'test' ? 'Test modu' : 'Canlı mod'}</Badge>
+        ) : null}
+      </header>
+      <main ref={main} tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
+        <Outlet />
+      </main>
+    </div>
+  )
+}
+
+function HomeLink() {
+  return (
+    <Link to="/" className={buttonVariants()}>
+      Ana sayfaya dön
+    </Link>
+  )
+}
+import { useSuspenseQuery } from '@tanstack/react-query'
+import { createFileRoute } from '@tanstack/react-router'
+import * as z from 'zod'
+import { campaignListQuery, campaignQuery, metaQuery } from '@/api/queries'
+import { History } from '@/components/home/history'
+import { RequestForm } from '@/components/home/request-form'
+
+export const Route = createFileRoute('/')({
+  // The id of a campaign whose request fills the box. The request itself stays out of the URL.
+  validateSearch: z.object({ from: z.string().optional().catch(undefined) }),
+  loaderDeps: ({ search }) => ({ from: search.from }),
+  loader: async ({ context: { queryClient }, deps: { from } }) => {
+    const [source] = await Promise.all([
+      from
+        ? queryClient.query({ ...campaignQuery(from), staleTime: 'static' }).catch(() => null)
+        : null,
+      queryClient.query({ ...metaQuery, staleTime: 'static' }),
+      queryClient.query({ ...campaignListQuery, staleTime: 'static' }),
+    ])
+    return { prompt: source?.prompt ?? '' }
+  },
+  component: Home,
+})
+
+function Home() {
+  const { from } = Route.useSearch()
+  const { prompt } = Route.useLoaderData()
+  const { data: meta } = useSuspenseQuery(metaQuery)
+  const { data: campaigns } = useSuspenseQuery(campaignListQuery)
+  return (
+    <div className="mx-auto grid w-full max-w-310 content-start gap-7 px-4 py-4 pb-8 sm:px-5">
+      <title>Kampanyalar</title>
+      <RequestForm key={from} examples={meta.example_prompts} initialPrompt={prompt} />
+      <History campaigns={campaigns} />
+    </div>
+  )
+}
+import { useQuery } from '@tanstack/react-query'
+import { createFileRoute, Link, notFound } from '@tanstack/react-router'
+import { ApiError } from '@/api/client'
+import { campaignQuery } from '@/api/queries'
+import type { Campaign } from '@/api/schema'
+import { Preparation } from '@/components/campaign/preparation'
+import { Stopped } from '@/components/campaign/stopped'
+import { ConnectionNotice } from '@/components/connection-notice'
+import { Tracking } from '@/components/tracking/tracking'
+import { PageMessage } from '@/components/page-message'
+import { buttonVariants } from '@/components/ui/button'
+import { trackingTitle } from '@/lib/delivery'
+import { campaignStatusNames } from '@/lib/status-names'
+import { ServerClock } from '@/live/server-clock'
+import { type CampaignDraft, useCampaignLive } from '@/live/use-campaign-live'
+
+export const Route = createFileRoute('/campaigns/$id')({
+  loader: async ({ context: { queryClient }, params }) => {
+    try {
+      await queryClient.query({ ...campaignQuery(params.id), staleTime: 'static' })
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) throw notFound()
+      throw error
+    }
+  },
+  component: CampaignPage,
+  notFoundComponent: CampaignNotFound,
+})
+
+function CampaignNotFound() {
+  return (
+    <PageMessage
+      title="Kampanya bulunamadı"
+      description="Bu kampanya yok veya başka bir tarayıcıda oluşturulmuş."
+    >
+      <Link to="/" className={buttonVariants()}>
+        Kampanyalara dön
+      </Link>
+    </PageMessage>
+  )
+}
+
+function CampaignPage() {
+  const { id } = Route.useParams()
+  // The failed background read is reported by the notice; the last good data stays on screen.
+  const { data: campaign, dataUpdatedAt } = useQuery({ ...campaignQuery(id), throwOnError: false })
+  const live = useCampaignLive(id)
+
+  if (live.status === 'gone') return <CampaignNotFound />
+  if (!campaign) return null
+  const launched = isLaunched(campaign)
+  return (
+    <ServerClock value={Date.parse(campaign.server_time) - dataUpdatedAt}>
+      <title>{launched ? trackingTitle(campaign) : campaignStatusNames[campaign.status]}</title>
+      <ConnectionNotice
+        lost={live.status === 'lost'}
+        contractBroken={live.contractBroken}
+        updatedAt={dataUpdatedAt}
+        sending={launched && campaign.status !== 'completed'}
+      />
+      <Screen campaign={campaign} draft={live.draft} />
+    </ServerClock>
+  )
+}
+
+const isLaunched = ({ status }: Campaign) =>
+  status === 'queued' || status === 'sending' || status === 'completed'
+
+function Screen({ campaign, draft }: { campaign: Campaign; draft: CampaignDraft | null }) {
+  switch (campaign.status) {
+    case 'generating':
+    case 'ready':
+      return <Preparation campaign={campaign} draft={draft} />
+    case 'rejected':
+    case 'failed':
+      return <Stopped campaign={campaign} />
+    case 'queued':
+    case 'sending':
+    case 'completed':
+      return <Tracking campaign={campaign} />
+  }
+}
+=== src/components/connection-notice.tsx
+ 1 │ import { Alert, AlertDescription, AlertTitle } from './ui/alert'
+ 2 │ 
+ 3 │ const time = new Intl.DateTimeFormat('tr-TR', { timeStyle: 'medium' })
+ 4 │ 
+ 5 │ type Props = { lost: boolean; contractBroken: boolean; updatedAt: number; sending: boolean }
+ 6 │ 
+ 7 │ export function ConnectionNotice({ lost, contractBroken, updatedAt, sending }: Props) {
+ 8 │   if (!lost && !contractBroken) return null
+ 9 │   const lastUpdate = `Ekrandaki bilgiler ${time.format(updatedAt)} itibarıyla.`
+10 │   return (
+11 │     <Alert role="status" className="mx-auto w-[calc(100%-2rem)] max-w-300">
+12 │       <AlertTitle>
+13 │         {lost ? 'Bağlantı koptu, yeniden bağlanılıyor' : 'Yeni bilgiler okunamadı'}
+14 │       </AlertTitle>
+15 │       <AlertDescription>
+16 │         {sending ? 'Gönderim bu ekrandan bağımsız sürer. ' : null}
+17 │         {lost ? lastUpdate : `Sunucudan beklenmeyen bir yanıt geldi. ${lastUpdate}`}
+18 │       </AlertDescription>
+19 │     </Alert>
+20 │   )
+21 │ }
+=== src/components/page-message.tsx
+ 1 │ import type { ReactNode } from 'react'
+ 2 │ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from './ui/empty'
+ 3 │ 
+ 4 │ type Props = { title: string; description: string; children?: ReactNode }
+ 5 │ 
+ 6 │ export function PageMessage({ title, description, children }: Props) {
+ 7 │   return (
+ 8 │     <Empty>
+ 9 │       <EmptyHeader>
+10 │         <EmptyTitle className="text-2xl font-semibold text-balance">
+11 │           <h1>{title}</h1>
+12 │         </EmptyTitle>
+13 │         <EmptyDescription className="text-base">{description}</EmptyDescription>
+14 │       </EmptyHeader>
+15 │       <EmptyContent>{children}</EmptyContent>
+16 │     </Empty>
+17 │   )
+18 │ }
+=== src/components/page-status.tsx
+ 1 │ import { type ErrorComponentProps, useRouter } from '@tanstack/react-router'
+ 2 │ import { ContractError } from '@/api/client'
+ 3 │ import { PageMessage } from './page-message'
+ 4 │ import { Button } from './ui/button'
+ 5 │ import { Spinner } from './ui/spinner'
+ 6 │ 
+ 7 │ export function PageLoading() {
+ 8 │   return (
+ 9 │     <p role="status" className="flex items-center gap-2 text-muted-foreground">
+10 │       <Spinner aria-hidden="true" role="presentation" />
+11 │       Yükleniyor
+12 │     </p>
+13 │   )
+14 │ }
+15 │ 
+16 │ export function LoadError({ error }: ErrorComponentProps) {
+17 │   const router = useRouter()
+18 │   return (
+19 │     <PageMessage
+20 │       title="Sayfa açılamadı"
+21 │       description={
+22 │         error instanceof ContractError
+23 │           ? 'Sunucudan beklenmeyen bir yanıt geldi. Sorun sürerse sayfayı yenile.'
+24 │           : 'Sunucuya ulaşılamadı. Bağlantını kontrol edip tekrar dene.'
+25 │       }
+26 │     >
+27 │       <Button onClick={() => void router.invalidate()}>Tekrar dene</Button>
+28 │     </PageMessage>
+29 │   )
+30 │ }
+=== src/components/home/history.tsx
+ 1 │ import { Link } from '@tanstack/react-router'
+ 2 │ import type { CampaignList } from '@/api/schema'
+ 3 │ import { channelNames, formatDate, formatNumber } from '@/lib/messages'
+ 4 │ import { campaignStatusNames } from '@/lib/status-names'
+ 5 │ 
+ 6 │ const describeChannels = (channels: CampaignList[number]['channels']) =>
+ 7 │   channels
+ 8 │     .map(({ channel, target }) =>
+ 9 │       target === null ? channelNames[channel] : `${channelNames[channel]} ${formatNumber(target)}`,
+10 │     )
+11 │     .join(', ')
+12 │ 
+13 │ /** The server already puts campaigns that wait for a decision first. */
+14 │ export function History({ campaigns }: { campaigns: CampaignList }) {
+15 │   return (
+16 │     <section aria-labelledby="history-title">
+17 │       <h2 id="history-title" className="text-lg font-semibold">
+18 │         Geçmiş kampanyalar
+19 │       </h2>
+20 │       {campaigns.length === 0 ? (
+21 │         <p className="mt-2 border-t py-3 text-muted-foreground">
+22 │           Henüz kampanyan yok. Hazırladığın kampanyalar burada durur.
+23 │         </p>
+24 │       ) : (
+25 │         <ul className="mt-2">
+26 │           {campaigns.map(({ id, prompt, status, created_at, channels, decide_by }) => (
+27 │             <li
+28 │               key={id}
+29 │               className="relative grid grid-cols-[1fr_auto] items-baseline gap-x-5 gap-y-1 border-t py-3 hover:bg-card md:grid-cols-[8.5rem_minmax(0,1fr)_12.5rem_8.5rem]"
+30 │             >
+31 │               <b className="font-semibold">
+32 │                 {decide_by ? 'Karar bekliyor' : campaignStatusNames[status]}
+33 │               </b>
+34 │               <Link
+35 │                 to="/campaigns/$id"
+36 │                 params={{ id }}
+37 │                 className="col-span-full row-start-2 line-clamp-2 wrap-anywhere after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:outline-ring md:col-span-1 md:row-start-1 md:col-start-2"
+38 │               >
+39 │                 {prompt}
+40 │               </Link>
+41 │               <span className="col-span-full row-start-3 text-sm text-muted-foreground md:col-span-1 md:col-start-3 md:row-start-1">
+42 │                 {describeChannels(channels)}
+43 │               </span>
+44 │               <time dateTime={created_at} className="text-sm text-muted-foreground md:col-start-4 md:row-start-1">
+45 │                 {formatDate(created_at)}
+46 │               </time>
+47 │             </li>
+48 │           ))}
+49 │         </ul>
+50 │       )}
+51 │     </section>
+52 │   )
+53 │ }
+=== src/components/home/request-form.tsx
+  1 │ import { useMutation } from '@tanstack/react-query'
+  2 │ import { useNavigate } from '@tanstack/react-router'
+  3 │ import { useRef, useState } from 'react'
+  4 │ import { createCampaign } from '@/api/actions'
+  5 │ import { hasCode } from '@/api/client'
+  6 │ import type { Meta } from '@/api/schema'
+  7 │ import { Button } from '@/components/ui/button'
+  8 │ import { useIntentKey } from '@/lib/intent-key'
+  9 │ import { requestError } from '@/lib/messages'
+ 10 │ 
+ 11 │ type Props = { examples: Meta['example_prompts']; initialPrompt: string }
+ 12 │ 
+ 13 │ export function RequestForm({ examples, initialPrompt }: Props) {
+ 14 │   const navigate = useNavigate()
+ 15 │   const [prompt, setPrompt] = useState(initialPrompt)
+ 16 │   const textarea = useRef<HTMLTextAreaElement>(null)
+ 17 │   const sending = useRef(false)
+ 18 │   const withKey = useIntentKey()
+ 19 │ 
+ 20 │   const create = useMutation({
+ 21 │     // The key becomes the campaign's id (spec §5).
+ 22 │     mutationFn: (text: string) =>
+ 23 │       withKey(text, async (key) => {
+ 24 │         try {
+ 25 │           await createCampaign(text, key)
+ 26 │         } catch (error) {
+ 27 │           // An earlier try with this key did reach the server: the campaign exists.
+ 28 │           if (!hasCode(error, 'generation_in_progress')) throw error
+ 29 │         }
+ 30 │         return key
+ 31 │       }),
+ 32 │     onSuccess: (id) => navigate({ to: '/campaigns/$id', params: { id } }),
+ 33 │     onError: () => textarea.current?.focus(),
+ 34 │     onSettled() {
+ 35 │       sending.current = false
+ 36 │     },
+ 37 │   })
+ 38 │ 
+ 39 │   function submit() {
+ 40 │     // A second click can arrive before the disabled button is on screen.
+ 41 │     if (sending.current || !prompt.trim()) return
+ 42 │     sending.current = true
+ 43 │     create.mutate(prompt.trim())
+ 44 │   }
+ 45 │ 
+ 46 │   function fill(text: string) {
+ 47 │     setPrompt(text)
+ 48 │     create.reset()
+ 49 │     textarea.current?.focus()
+ 50 │   }
+ 51 │ 
+ 52 │   return (
+ 53 │     <form
+ 54 │       aria-label="Yeni kampanya"
+ 55 │       className="rounded-2xl bg-card px-5 py-4.5"
+ 56 │       onSubmit={(event) => {
+ 57 │         event.preventDefault()
+ 58 │         submit()
+ 59 │       }}
+ 60 │     >
+ 61 │       <h1 className="mb-3 text-2xl leading-tight font-semibold text-balance">
+ 62 │         <label htmlFor="prompt">Kime, ne göndermek istiyorsun?</label>
+ 63 │       </h1>
+ 64 │       <textarea
+ 65 │         id="prompt"
+ 66 │         ref={textarea}
+ 67 │         value={prompt}
+ 68 │         readOnly={create.isPending}
+ 69 │         onChange={(event) => setPrompt(event.target.value)}
+ 70 │         placeholder="Müşterileri, teklifi, son gününü ve kanalı yaz."
+ 71 │         aria-invalid={create.isError}
+ 72 │         aria-describedby={create.isError ? 'prompt-error' : undefined}
+ 73 │         className="field-sizing-content block max-h-80 min-h-28 w-full resize-none rounded-lg border border-input bg-background px-3 py-2.5 text-lg placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-invalid:border-2 aria-invalid:border-destructive"
+ 74 │       />
+ 75 │       {create.error ? (
+ 76 │         <p id="prompt-error" role="alert" className="mt-2 text-sm text-destructive">
+ 77 │           {requestError(create.error)}
+ 78 │         </p>
+ 79 │       ) : null}
+ 80 │       <div className="mt-3 flex flex-col gap-3 md:flex-row md:items-end md:justify-between md:gap-6">
+ 81 │         <div>
+ 82 │           <p className="text-sm text-muted-foreground">Örnekler kutuyu doldurur:</p>
+ 83 │           <div className="flex flex-wrap gap-x-5">
+ 84 │             {examples.map(({ title, text }) => (
+ 85 │               <button
+ 86 │                 key={title}
+ 87 │                 type="button"
+ 88 │                 disabled={create.isPending}
+ 89 │                 onClick={() => fill(text)}
+ 90 │                 className="min-h-9 cursor-pointer text-start text-sm underline decoration-input underline-offset-4 hover:decoration-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:text-muted-foreground pointer-coarse:min-h-11"
+ 91 │               >
+ 92 │                 {title}
+ 93 │               </button>
+ 94 │             ))}
+ 95 │           </div>
+ 96 │         </div>
+ 97 │         <Button type="submit" disabled={create.isPending || !prompt.trim()}>
+ 98 │           {create.isPending ? 'Gönderiliyor' : 'Kampanyayı hazırla'}
+ 99 │         </Button>
+100 │       </div>
+101 │     </form>
+102 │   )
+103 │ }
+=== src/components/campaign/audience.tsx
+  1 │ import { acknowledgeUnsupported, sendChange, setIncludeBlocked } from '@/api/actions'
+  2 │ import type { Campaign } from '@/api/schema'
+  3 │ import { Button } from '@/components/ui/button'
+  4 │ import { Switch } from '@/components/ui/switch'
+  5 │ import { useIntentKey } from '@/lib/intent-key'
+  6 │ import { blockReason, formatNumber } from '@/lib/messages'
+  7 │ import {
+  8 │   blockedText,
+  9 │   blockedTotal,
+ 10 │   busyWith,
+ 11 │   failedGeneration,
+ 12 │   isRunning,
+ 13 │   missingTexts,
+ 14 │ } from '@/lib/preparation'
+ 15 │ import { AudienceBars } from './audience-bars'
+ 16 │ import { ActionError } from './card'
+ 17 │ import { InstructionBox, InstructionToggle } from './instruction'
+ 18 │ import { Notice } from './notice'
+ 19 │ import { usePreparation } from './preparation-context'
+ 20 │ import { RetryNotice } from './retry-notice'
+ 21 │ import { useCampaignAction } from './use-campaign-action'
+ 22 │ 
+ 23 │ /** The rule in words, its open questions, and the way to change it. */
+ 24 │ export function AudienceRule() {
+ 25 │   const { campaign, instructions } = usePreparation()
+ 26 │   const { audience } = campaign
+ 27 │   if (!audience) return null
+ 28 │   const failed = failedGeneration(campaign, 'audience_revision')
+ 29 │   return (
+ 30 │     <>
+ 31 │       <p className="text-lg leading-snug font-medium text-pretty wrap-anywhere">
+ 32 │         {audience.description}
+ 33 │       </p>
+ 34 │       {audience.unsupported.length > 0 ? <Unsupported audience={audience} /> : null}
+ 35 │       {failed ? (
+ 36 │         <RetryNotice
+ 37 │           campaignId={campaign.id}
+ 38 │           generation={failed}
+ 39 │           title="Kitle değiştirilemedi"
+ 40 │           kept="Önceki kitle duruyor."
+ 41 │         />
+ 42 │       ) : null}
+ 43 │       {instructions.audience.open || !isRunning(campaign) ? (
+ 44 │         <>
+ 45 │           <div className="-ml-2">
+ 46 │             <InstructionToggle part="audience" />
+ 47 │           </div>
+ 48 │           <InstructionBox part="audience" />
+ 49 │         </>
+ 50 │       ) : null}
+ 51 │     </>
+ 52 │   )
+ 53 │ }
+ 54 │ 
+ 55 │ function Unsupported({ audience }: { audience: NonNullable<Campaign['audience']> }) {
+ 56 │   const { campaign, showLive } = usePreparation()
+ 57 │   const withKey = useIntentKey()
+ 58 │   const acknowledge = useCampaignAction(
+ 59 │     campaign.id,
+ 60 │     () =>
+ 61 │       withKey(audience.unsupported.join('|'), (key) =>
+ 62 │         // The marketer accepts this rule and this number of people, nothing else.
+ 63 │         sendChange(
+ 64 │           campaign,
+ 65 │           ({ audience }) => [audience?.description, audience?.unsupported],
+ 66 │           (c) => acknowledgeUnsupported(c, key),
+ 67 │         ),
+ 68 │       ),
+ 69 │     () => {
+ 70 │       if (missingTexts(campaign).length > 0) showLive()
+ 71 │     },
+ 72 │   )
+ 73 │   return (
+ 74 │     <Notice tone="warning" title={`Bu koşul uygulanamıyor: ${audience.unsupported.join(', ')}`}>
+ 75 │       {audience.unsupported_acknowledged ? (
+ 76 │         <p>Bu koşul olmadan devam ediyorsun.</p>
+ 77 │       ) : (
+ 78 │         <>
+ 79 │           <p>
+ 80 │             Bu bilgi müşteri verisinde yok. Devam edersen mesaj, yukarıdaki kurala uyan{' '}
+ 81 │             {formatNumber(audience.unique_recipients)} kişinin hepsine gider.
+ 82 │           </p>
+ 83 │           <ActionError error={acknowledge.error} />
+ 84 │           <Button
+ 85 │             variant="outline"
+ 86 │             disabled={acknowledge.isPending || isRunning(campaign)}
+ 87 │             onClick={() => acknowledge.run()}
+ 88 │           >
+ 89 │             Bu koşul olmadan devam et
+ 90 │           </Button>
+ 91 │         </>
+ 92 │       )}
+ 93 │     </Notice>
+ 94 │   )
+ 95 │ }
+ 96 │ 
+ 97 │ function BlockedAddresses() {
+ 98 │   const { campaign } = usePreparation()
+ 99 │   const included = campaign.audience?.include_blocked ?? false
+100 │   const change = useCampaignAction<boolean>(campaign.id, (next) =>
+101 │     sendChange(
+102 │       campaign,
+103 │       (c) => c.audience?.include_blocked,
+104 │       (c) => setIncludeBlocked(c, next),
+105 │     ),
+106 │   )
+107 │   const channels = campaign.channels.filter((c) => c.enabled && blockedTotal(c) > 0)
+108 │   if (channels.length === 0) return null
+109 │   const busy = busyWith(campaign)
+110 │   return (
+111 │     <div className="grid justify-items-start gap-2">
+112 │       <p className="font-medium">
+113 │         {channels.map(blockedText).join(' ve ')}{' '}
+114 │         {included ? 'bu kampanyada denenecek' : 'kitleye girmedi'}
+115 │       </p>
+116 │       <ul className="text-sm">
+117 │         {channels.flatMap(({ channel, blocked }) =>
+118 │           blocked.map(({ reason, count }) => (
+119 │             <li key={`${channel}-${reason}`} className="flex gap-2">
+120 │               <b className="min-w-[4ch] text-end font-semibold">{formatNumber(count)}</b>
+121 │               {blockReason(reason)}
+122 │             </li>
+123 │           )),
+124 │         )}
+125 │       </ul>
+126 │       <label className="flex min-h-11 cursor-pointer items-center gap-2.5 has-data-disabled:cursor-not-allowed has-data-disabled:text-muted-foreground">
+127 │         <Switch
+128 │           checked={change.isPending ? change.variables : included}
+129 │           disabled={!!busy}
+130 │           onCheckedChange={(next) => change.run(next)}
+131 │         />
+132 │         Kapalı adresleri de dene
+133 │       </label>
+134 │       {busy ? (
+135 │         <p className="text-sm text-muted-foreground">{busy}, bitince değiştirebilirsin.</p>
+136 │       ) : null}
+137 │       <ActionError error={change.error} />
+138 │     </div>
+139 │   )
+140 │ }
+141 │ 
+142 │ export function AudienceStep() {
+143 │   const { campaign } = usePreparation()
+144 │   return (
+145 │     <section
+146 │       aria-label="Kitle"
+147 │       tabIndex={-1}
+148 │       className="grid content-start gap-x-10 gap-y-6 rounded-2xl bg-card p-5 outline-none lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] fit:max-h-full fit:self-start fit:overflow-auto"
+149 │     >
+150 │       <div className="flex min-w-0 flex-col gap-3">
+151 │         <h2 className="font-semibold">İsteğin</h2>
+152 │         <p className="text-muted-foreground wrap-anywhere">{campaign.prompt}</p>
+153 │         <h2 className="font-semibold">Bundan çıkan kitle</h2>
+154 │         <AudienceRule />
+155 │       </div>
+156 │       <div className="flex min-w-0 flex-col gap-6">
+157 │         <AudienceBars campaign={campaign} />
+158 │         <BlockedAddresses />
+159 │       </div>
+160 │     </section>
+161 │   )
+162 │ }
+=== src/components/campaign/audience-bars.tsx
+ 1 │ import type { Campaign } from '@/api/schema'
+ 2 │ import { channelNames, formatNumber } from '@/lib/messages'
+ 3 │ 
+ 4 │ /** Both channels share one axis: SMS starts at the left, email at the right, so overlap shows. */
+ 5 │ export function AudienceBars({ campaign }: { campaign: Campaign }) {
+ 6 │   const people = campaign.audience?.unique_recipients ?? 0
+ 7 │   const active = campaign.channels.filter((c) => c.enabled && c.recipients > 0)
+ 8 │   const both = active.length === 2 ? active.reduce((sum, c) => sum + c.recipients, 0) - people : 0
+ 9 │   return (
+10 │     <div className="grid gap-3">
+11 │       <p className="font-semibold">{formatNumber(people)} farklı kişi</p>
+12 │       {campaign.channels.map(({ channel, enabled, recipients }) => (
+13 │         <div key={channel} className="grid grid-cols-[4rem_minmax(0,1fr)] items-center gap-3">
+14 │           <p className="text-sm">
+15 │             {channelNames[channel]}
+16 │             <b className="block text-xl leading-tight font-semibold">
+17 │               {enabled ? formatNumber(recipients) : 'Kapalı'}
+18 │             </b>
+19 │           </p>
+20 │           <div aria-hidden="true" className="flex h-7 overflow-hidden rounded-sm border bg-background">
+21 │             <span
+22 │               className={channel === 'email' ? 'ml-auto bg-fill' : 'bg-fill'}
+23 │               style={{ width: enabled && people ? `${(recipients / people) * 100}%` : 0 }}
+24 │             />
+25 │           </div>
+26 │         </div>
+27 │       ))}
+28 │       {both > 0 ? (
+29 │         <p className="text-sm text-muted-foreground">{formatNumber(both)} kişi ikisini de alacak.</p>
+30 │       ) : null}
+31 │     </div>
+32 │   )
+33 │ }
+=== src/components/campaign/card.tsx
+ 1 │ import type { ReactNode, Ref } from 'react'
+ 2 │ import { requestError } from '@/lib/messages'
+ 3 │ 
+ 4 │ type CardProps = {
+ 5 │   title: string
+ 6 │   icon: ReactNode
+ 7 │   action?: ReactNode
+ 8 │   busy?: boolean
+ 9 │   ref?: Ref<HTMLElement>
+10 │   children: ReactNode
+11 │ }
+12 │ 
+13 │ export function Card({ title, icon, action, busy, ref, children }: CardProps) {
+14 │   return (
+15 │     <section
+16 │       ref={ref}
+17 │       aria-label={title}
+18 │       aria-busy={busy}
+19 │       tabIndex={-1}
+20 │       className="flex min-w-0 flex-col gap-3 rounded-2xl bg-card px-5 py-4 outline-none fit:min-h-0 fit:overflow-auto"
+21 │     >
+22 │       <div className="flex min-h-8 shrink-0 items-center gap-2.5 [&>span>svg]:size-5">
+23 │         <span aria-hidden="true">{icon}</span>
+24 │         <h2 className="text-xl font-semibold">{title}</h2>
+25 │         {action ? <div className="ml-auto">{action}</div> : null}
+26 │       </div>
+27 │       {children}
+28 │     </section>
+29 │   )
+30 │ }
+31 │ 
+32 │ /** Keeps the keyboard in the same card when the focused control is about to disappear. */
+33 │ export const focusCard = (element: Element | null) =>
+34 │   element?.closest<HTMLElement>('section')?.focus({ preventScroll: true })
+35 │ 
+36 │ export const ActionError = ({ error, id }: { error: Error | null; id?: string }) =>
+37 │   error ? (
+38 │     <p id={id} role="alert" className="text-sm text-destructive">
+39 │       {requestError(error)}
+40 │     </p>
+41 │   ) : null
+=== src/components/campaign/instruction.tsx
+  1 │ import { useQuery } from '@tanstack/react-query'
+  2 │ import { MessageSquarePlusIcon } from 'lucide-react'
+  3 │ import { useId, useRef } from 'react'
+  4 │ import { revise, sendChange } from '@/api/actions'
+  5 │ import { hasCode } from '@/api/client'
+  6 │ import { metaQuery } from '@/api/queries'
+  7 │ import type { Campaign } from '@/api/schema'
+  8 │ import { Button } from '@/components/ui/button'
+  9 │ import { Textarea } from '@/components/ui/textarea'
+ 10 │ import { useIntentKey } from '@/lib/intent-key'
+ 11 │ import { busyWith, findChannel, type Part, textOf } from '@/lib/preparation'
+ 12 │ import { ActionError, focusCard } from './card'
+ 13 │ import { usePreparation } from './preparation-context'
+ 14 │ import { useCampaignAction } from './use-campaign-action'
+ 15 │ 
+ 16 │ export function InstructionToggle({ part }: { part: Part }) {
+ 17 │   const { instructions, setInstruction } = usePreparation()
+ 18 │   const { open } = instructions[part]
+ 19 │   return (
+ 20 │     <Button
+ 21 │       variant="ghost"
+ 22 │       size="quiet"
+ 23 │       aria-expanded={open}
+ 24 │       onClick={() => setInstruction(part, { open: !open })}
+ 25 │     >
+ 26 │       <MessageSquarePlusIcon data-icon="inline-start" />
+ 27 │       Düzenleme iste
+ 28 │     </Button>
+ 29 │   )
+ 30 │ }
+ 31 │ 
+ 32 │ const questions: Record<Part, string> = {
+ 33 │   audience: 'Kitlede ne değişsin?',
+ 34 │   sms: "SMS'te ne değişsin?",
+ 35 │   email: "Email'de ne değişsin?",
+ 36 │ }
+ 37 │ 
+ 38 │ export function InstructionBox({ part }: { part: Part }) {
+ 39 │   const { campaign, instructions, setInstruction } = usePreparation()
+ 40 │   const { data: meta } = useQuery(metaQuery)
+ 41 │   const { open, text } = instructions[part]
+ 42 │   const box = useRef<HTMLTextAreaElement>(null)
+ 43 │   const id = useId()
+ 44 │   const withKey = useIntentKey()
+ 45 │   const revised = (c: Campaign) =>
+ 46 │     part === 'audience' ? c.audience?.description : textOf(findChannel(c, part))
+ 47 │   const send = useCampaignAction<string>(
+ 48 │     campaign.id,
+ 49 │     (instruction) =>
+ 50 │       withKey(`${part}:${instruction}`, (key) =>
+ 51 │         sendChange(campaign, revised, (c) => revise(c, part, instruction, key)),
+ 52 │       ),
+ 53 │     () => {
+ 54 │       focusCard(box.current)
+ 55 │       setInstruction(part, { open: false, text: '' })
+ 56 │     },
+ 57 │   )
+ 58 │   if (!open) return null
+ 59 │ 
+ 60 │   const busy = busyWith(campaign)
+ 61 │   const invalid = hasCode(send.error, 'test_mode_example_only')
+ 62 │   return (
+ 63 │     <form
+ 64 │       className="grid gap-1.5"
+ 65 │       onSubmit={(event) => {
+ 66 │         event.preventDefault()
+ 67 │         if (text.trim() && !busy) send.run(text.trim())
+ 68 │       }}
+ 69 │     >
+ 70 │       <div className="flex items-end gap-2">
+ 71 │         <Textarea
+ 72 │           ref={box}
+ 73 │           autoFocus
+ 74 │           rows={1}
+ 75 │           value={text}
+ 76 │           readOnly={send.isPending}
+ 77 │           placeholder="Ne değişsin?"
+ 78 │           aria-label={questions[part]}
+ 79 │           aria-invalid={invalid}
+ 80 │           aria-describedby={`${id}-error ${id}-busy`}
+ 81 │           className="max-h-24 min-h-11 resize-none"
+ 82 │           onChange={(event) => setInstruction(part, { text: event.target.value })}
+ 83 │         />
+ 84 │         <Button type="submit" disabled={!!busy || send.isPending || !text.trim()}>
+ 85 │           {send.isPending ? 'Gönderiliyor' : 'Gönder'}
+ 86 │         </Button>
+ 87 │       </div>
+ 88 │       <ActionError id={`${id}-error`} error={send.error} />
+ 89 │       {busy ? (
+ 90 │         <p id={`${id}-busy`} className="text-sm text-muted-foreground">
+ 91 │           {busy}, bitince gönderebilirsin.
+ 92 │         </p>
+ 93 │       ) : null}
+ 94 │       <div className="flex flex-wrap gap-x-4">
+ 95 │         {meta?.example_instructions[part].map((example) => (
+ 96 │           <button
+ 97 │             key={example}
+ 98 │             type="button"
+ 99 │             disabled={send.isPending}
+100 │             onClick={() => {
+101 │               setInstruction(part, { text: example })
+102 │               send.reset()
+103 │               box.current?.focus()
+104 │             }}
+105 │             className="min-h-9 cursor-pointer text-start text-sm underline decoration-input underline-offset-4 hover:decoration-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:text-muted-foreground pointer-coarse:min-h-11"
+106 │           >
+107 │             {example}
+108 │           </button>
+109 │         ))}
+110 │       </div>
+111 │     </form>
+112 │   )
+113 │ }
+=== src/components/campaign/launch-button.tsx
+ 1 │ import { useRef, useState } from 'react'
+ 2 │ import { launch, LaunchUnconfirmed } from '@/api/actions'
+ 3 │ import {
+ 4 │   AlertDialog,
+ 5 │   AlertDialogCancel,
+ 6 │   AlertDialogContent,
+ 7 │   AlertDialogDescription,
+ 8 │   AlertDialogFooter,
+ 9 │   AlertDialogHeader,
+10 │   AlertDialogTitle,
+11 │ } from '@/components/ui/alert-dialog'
+12 │ import { Button } from '@/components/ui/button'
+13 │ import { requestError } from '@/lib/messages'
+14 │ import { messageCounts } from '@/lib/preparation'
+15 │ import { usePreparation } from './preparation-context'
+16 │ import { useCampaignAction } from './use-campaign-action'
+17 │ 
+18 │ function launchError(error: Error): string {
+19 │   if (!(error instanceof LaunchUnconfirmed)) return requestError(error)
+20 │   return error.status === 'ready'
+21 │     ? 'Sunucudan yanıt gelmedi. Kampanya başlamamış görünüyor, yeniden başlatabilirsin.'
+22 │     : 'Sunucudan yanıt gelmedi ve gönderimin başlayıp başlamadığı öğrenilemedi. Bağlantı gelince güncel durum görünür.'
+23 │ }
+24 │ 
+25 │ type Props = { blocked: boolean; describedBy: string }
+26 │ 
+27 │ export function LaunchButton({ blocked, describedBy }: Props) {
+28 │   const { campaign } = usePreparation()
+29 │   /** The version the open dialog describes. Any change to the campaign needs a new confirmation. */
+30 │   const [confirming, setConfirming] = useState<number | null>(null)
+31 │   const cancel = useRef<HTMLButtonElement>(null)
+32 │   const start = useCampaignAction<number>(campaign.id, (version) => launch(campaign.id, version))
+33 │ 
+34 │   const outdated = confirming !== null && (confirming !== campaign.version || blocked)
+35 │   const open =
+36 │     start.isPending || (confirming !== null && !outdated && !start.error && !start.isSuccess)
+37 │   let message: string | null = null
+38 │   if (start.error) message = launchError(start.error)
+39 │   else if (start.isSuccess) message = 'Gönderim başladı. Bağlantı gelince takip ekranı açılır.'
+40 │   else if (outdated) message = 'Kampanya bu arada değişti. Güncel hali ekranda, yeniden kontrol et.'
+41 │ 
+42 │   return (
+43 │     <>
+44 │       {message && !start.isPending ? (
+45 │         <p role="alert" className="order-first basis-full text-sm font-medium text-destructive">
+46 │           {message}
+47 │         </p>
+48 │       ) : null}
+49 │       <Button
+50 │         className="max-sm:flex-1"
+51 │         disabled={blocked || start.isPending || start.isSuccess}
+52 │         aria-describedby={describedBy}
+53 │         onClick={() => {
+54 │           start.reset()
+55 │           setConfirming(campaign.version)
+56 │         }}
+57 │       >
+58 │         Gönderimi başlat
+59 │       </Button>
+60 │       <AlertDialog
+61 │         open={open}
+62 │         onOpenChange={(next) => {
+63 │           if (!next && !start.isPending) setConfirming(null)
+64 │         }}
+65 │       >
+66 │         <AlertDialogContent initialFocus={cancel}>
+67 │           <AlertDialogHeader>
+68 │             <AlertDialogTitle>{messageCounts(campaign)} gönderilsin mi?</AlertDialogTitle>
+69 │             <AlertDialogDescription>
+70 │               Giden mesaj geri alınamaz. Gönderimi istediğin an durdurabilirsin.
+71 │             </AlertDialogDescription>
+72 │           </AlertDialogHeader>
+73 │           <AlertDialogFooter>
+74 │             <AlertDialogCancel ref={cancel} disabled={start.isPending}>
+75 │               Vazgeç
+76 │             </AlertDialogCancel>
+77 │             <Button
+78 │               disabled={start.isPending}
+79 │               onClick={() => {
+80 │                 if (confirming !== null) start.run(confirming)
+81 │               }}
+82 │             >
+83 │               {start.isPending ? 'Başlatılıyor' : 'Gönder'}
+84 │             </Button>
+85 │           </AlertDialogFooter>
+86 │         </AlertDialogContent>
+87 │       </AlertDialog>
+88 │     </>
+89 │   )
+90 │ }
+=== src/components/campaign/live-writing.tsx
+ 1 │ import { UsersIcon } from 'lucide-react'
+ 2 │ import { type RefObject, useRef } from 'react'
+ 3 │ import { channelNames, needsAcknowledgement } from '@/lib/messages'
+ 4 │ import { busyWith, type ChannelName, isRunning, missingTexts } from '@/lib/preparation'
+ 5 │ import { cn } from '@/lib/utils'
+ 6 │ import { draftLength } from '@/live/use-campaign-live'
+ 7 │ import { useFollowWriting } from '@/live/use-follow-writing'
+ 8 │ import type { Campaign } from '@/api/schema'
+ 9 │ import { AudienceRule } from './audience'
+10 │ import { AudienceBars } from './audience-bars'
+11 │ import { Card } from './card'
+12 │ import { MessageCard } from './message-card'
+13 │ import { Placeholder } from './notice'
+14 │ import { usePreparation } from './preparation-context'
+15 │ 
+16 │ /** The channel the AI is on. It writes SMS first; email starts with its first letter. */
+17 │ export function channelBeingWritten(
+18 │   campaign: Campaign,
+19 │   fields: Record<string, string> | null,
+20 │ ): ChannelName | null {
+21 │   if (campaign.status !== 'ready' || !isRunning(campaign)) return null
+22 │   if (campaign.generation?.kind === 'sms_revision') return 'sms'
+23 │   if (campaign.generation?.kind === 'email_revision') return 'email'
+24 │   if (campaign.generation?.kind === 'audience_revision') return null
+25 │   if (Object.keys(fields ?? {}).some((field) => field.startsWith('email.'))) return 'email'
+26 │   return missingTexts(campaign)[0]?.channel ?? null
+27 │ }
+28 │ 
+29 │ /** The only text announced to screen readers while the AI writes (D52). */
+30 │ export function milestone(campaign: Campaign, writing: ChannelName | null): string {
+31 │   if (campaign.status === 'generating') return 'İstek okunuyor.'
+32 │   if (needsAcknowledgement(campaign)) return 'Uygulanamayan koşul için onayın bekleniyor.'
+33 │   if (writing) {
+34 │     const restarted =
+35 │       (campaign.generation?.run ?? 1) > 1 ? 'Yazım yarıda kaldı, baştan yazılıyor. ' : ''
+36 │     return `${restarted}${channelNames[writing]} yazılıyor.`
+37 │   }
+38 │   const busy = busyWith(campaign)
+39 │   if (busy) return `${busy}.`
+40 │   if (missingTexts(campaign).length > 0)
+41 │     return campaign.generation?.status === 'failed' ? 'Metinler yazılamadı.' : 'Metinler eksik.'
+42 │   return 'Metinler hazır.'
+43 │ }
+44 │ 
+45 │ export function LiveWriting({ footer }: { footer: RefObject<HTMLElement | null> }) {
+46 │   const { campaign, typed, writing } = usePreparation()
+47 │   const activeCard = useRef<HTMLElement>(null)
+48 │   useFollowWriting(activeCard, footer, writing && typed ? draftLength(typed) : 0)
+49 │ 
+50 │   return (
+51 │     <div
+52 │       className={cn(
+53 │         'grid content-start gap-4 lg:content-stretch fit:min-h-0 fit:grid-rows-[minmax(0,1fr)]',
+54 │         needsAcknowledgement(campaign)
+55 │           ? 'lg:grid-cols-[minmax(0,1.9fr)_minmax(0,1fr)_minmax(0,1fr)]'
+56 │           : 'lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1.45fr)]',
+57 │       )}
+58 │     >
+59 │       <Card title="Kitle" icon={<UsersIcon />}>
+60 │         <p className="text-sm text-muted-foreground wrap-anywhere">{campaign.prompt}</p>
+61 │         {campaign.audience ? (
+62 │           <>
+63 │             <AudienceRule />
+64 │             <AudienceBars campaign={campaign} />
+65 │           </>
+66 │         ) : (
+67 │           <Placeholder>İstek okunuyor</Placeholder>
+68 │         )}
+69 │       </Card>
+70 │       <MessageCard name="sms" ref={writing === 'sms' ? activeCard : null} />
+71 │       <MessageCard name="email" ref={writing === 'email' ? activeCard : null} />
+72 │     </div>
+73 │   )
+74 │ }
+=== src/components/campaign/message-card.tsx
+  1 │ import { MailIcon, MessageSquareIcon, OctagonXIcon, PencilIcon, TriangleAlertIcon } from 'lucide-react'
+  2 │ import type { ReactNode, Ref } from 'react'
+  3 │ import { generateMissing, sendChange, setChannels } from '@/api/actions'
+  4 │ import type { Campaign } from '@/api/schema'
+  5 │ import { Button } from '@/components/ui/button'
+  6 │ import { Switch } from '@/components/ui/switch'
+  7 │ import { useIntentKey } from '@/lib/intent-key'
+  8 │ import { channelNames, needsAcknowledgement } from '@/lib/messages'
+  9 │ import {
+ 10 │   busyWith,
+ 11 │   type Channel,
+ 12 │   type ChannelName,
+ 13 │   failedGeneration,
+ 14 │   findChannel,
+ 15 │   issueTexts,
+ 16 │   missingTexts,
+ 17 │   textOf,
+ 18 │ } from '@/lib/preparation'
+ 19 │ import { ActionError, Card } from './card'
+ 20 │ import { InstructionBox, InstructionToggle } from './instruction'
+ 21 │ import { MessageEditor } from './message-editor'
+ 22 │ import { EmailPreview, type EmailText, SmsPreview } from './message-preview'
+ 23 │ import { FinalText, SmsMeter, SubjectMeter } from './message-text'
+ 24 │ import { Placeholder } from './notice'
+ 25 │ import { usePreparation } from './preparation-context'
+ 26 │ import { RetryNotice } from './retry-notice'
+ 27 │ import { useCampaignAction } from './use-campaign-action'
+ 28 │ 
+ 29 │ const accusative = { sms: "SMS'i", email: "Email'i" } as const
+ 30 │ 
+ 31 │ type Props = { name: ChannelName; action?: ReactNode; ref?: Ref<HTMLElement> }
+ 32 │ 
+ 33 │ export function MessageCard({ name, action, ref }: Props) {
+ 34 │   const { campaign, writing } = usePreparation()
+ 35 │   const channel = findChannel(campaign, name)
+ 36 │   return (
+ 37 │     <Card
+ 38 │       ref={ref}
+ 39 │       title={channelNames[name]}
+ 40 │       icon={name === 'sms' ? <MessageSquareIcon /> : <MailIcon />}
+ 41 │       action={action}
+ 42 │       busy={writing === name}
+ 43 │     >
+ 44 │       {channel ? (
+ 45 │         <Message channel={channel} />
+ 46 │       ) : (
+ 47 │         <Placeholder>Kitle belli olunca yazılacak.</Placeholder>
+ 48 │       )}
+ 49 │     </Card>
+ 50 │   )
+ 51 │ }
+ 52 │ 
+ 53 │ function Message({ channel }: { channel: Channel }) {
+ 54 │   const { campaign, typed, writing, edits, instructions } = usePreparation()
+ 55 │   const { channel: id } = channel
+ 56 │   const name = channelNames[id]
+ 57 │   const edit = edits[id]
+ 58 │   if (!channel.enabled) {
+ 59 │     return (
+ 60 │       <Placeholder>
+ 61 │         {name} gönderilmeyecek.
+ 62 │         {channel.content ? ' Metin saklanıyor, kanalı açınca geri gelir.' : ''}
+ 63 │       </Placeholder>
+ 64 │     )
+ 65 │   }
+ 66 │   if (channel.recipients === 0) return <NoRecipients channel={channel} />
+ 67 │   // Unsaved text stays on screen even while the AI rewrites this message from another tab.
+ 68 │   if (edit) return <MessageEditor channel={channel} edit={edit} />
+ 69 │   if (writing === id) {
+ 70 │     const text = typed && draftOf(id, typed, writing)
+ 71 │     return (
+ 72 │       <>
+ 73 │         {text || <Placeholder>AI yazmaya başlıyor.</Placeholder>}
+ 74 │         {instructions[id].open ? <InstructionBox part={id} /> : null}
+ 75 │       </>
+ 76 │     )
+ 77 │   }
+ 78 │   if (channel.content) return <ReadyText channel={channel} />
+ 79 │   if (needsAcknowledgement(campaign)) {
+ 80 │     return <Placeholder>Kitle onayını bekliyor. Onaylayınca metin yazılır.</Placeholder>
+ 81 │   }
+ 82 │   if (writing) {
+ 83 │     return (
+ 84 │       (typed && draftOf(id, typed, writing)) || <Placeholder>SMS bitince yazılacak.</Placeholder>
+ 85 │     )
+ 86 │   }
+ 87 │   const failed = failedGeneration(campaign, 'content')
+ 88 │   // One request writes every missing text, so only the first card offers it.
+ 89 │   const first = missingTexts(campaign)[0] === channel
+ 90 │   if (failed) {
+ 91 │     return first ? (
+ 92 │       <RetryNotice
+ 93 │         campaignId={campaign.id}
+ 94 │         generation={failed}
+ 95 │         title={`${name} metni yazılamadı`}
+ 96 │         kept="Kitle olduğu gibi duruyor."
+ 97 │       />
+ 98 │     ) : (
+ 99 │       <Placeholder>{name} metni de yazılamadı. Tekrar deneyince birlikte yazılır.</Placeholder>
+100 │     )
+101 │   }
+102 │   return first ? (
+103 │     <GenerateMissing />
+104 │   ) : (
+105 │     <Placeholder>Metin henüz yok. SMS ile birlikte yazılır.</Placeholder>
+106 │   )
+107 │ }
+108 │ 
+109 │ function ReadyText({ channel }: { channel: Channel }) {
+110 │   const { campaign, setEdit } = usePreparation()
+111 │   const { channel: id, content } = channel
+112 │   const text = textOf(channel)
+113 │   if (!content || !text) return null
+114 │   const failed = failedGeneration(campaign, `${id}_revision`)
+115 │   return (
+116 │     <>
+117 │       <FinalText channel={channel} />
+118 │       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+119 │         <div className="-ml-2 flex flex-wrap gap-x-1">
+120 │           <InstructionToggle part={id} />
+121 │           <Button
+122 │             variant="ghost"
+123 │             size="quiet"
+124 │             onClick={() => setEdit(id, { seen: text, mine: text })}
+125 │           >
+126 │             <PencilIcon data-icon="inline-start" />
+127 │             Elle düzelt
+128 │           </Button>
+129 │         </div>
+130 │         {channel.channel === 'sms' ? (
+131 │           <SmsMeter text={text.text ?? ''} optOut={content.opt_out_text} />
+132 │         ) : (
+133 │           <SubjectMeter subject={text.subject ?? ''} />
+134 │         )}
+135 │       </div>
+136 │       <Issues channel={channel} />
+137 │       {failed ? (
+138 │         <RetryNotice
+139 │           campaignId={campaign.id}
+140 │           generation={failed}
+141 │           title={`${channelNames[id]} değiştirilemedi`}
+142 │           kept="Önceki metin duruyor."
+143 │         />
+144 │       ) : null}
+145 │       <InstructionBox part={id} />
+146 │     </>
+147 │   )
+148 │ }
+149 │ 
+150 │ function Issues({ channel }: { channel: Channel }) {
+151 │   const errors = issueTexts(channel, 'error')
+152 │   const warnings = issueTexts(channel, 'warning')
+153 │   if (errors.length + warnings.length === 0) return null
+154 │   return (
+155 │     <ul className="grid gap-1 text-sm font-medium [&_svg]:mt-0.5 [&_svg]:size-4 [&_svg]:shrink-0">
+156 │       {errors.map((text) => (
+157 │         <li key={text} className="flex gap-1.5 text-destructive">
+158 │           <OctagonXIcon aria-hidden="true" />
+159 │           {text}
+160 │         </li>
+161 │       ))}
+162 │       {warnings.map((text) => (
+163 │         <li key={text} className="flex gap-1.5">
+164 │           <TriangleAlertIcon aria-hidden="true" />
+165 │           {text}
+166 │         </li>
+167 │       ))}
+168 │     </ul>
+169 │   )
+170 │ }
+171 │ 
+172 │ const selected = ({ channels }: Campaign) =>
+173 │   channels.filter((c) => c.enabled).map((c) => c.channel)
+174 │ 
+175 │ function useChannelSwitch(name: ChannelName) {
+176 │   const { campaign } = usePreparation()
+177 │   return useCampaignAction<boolean>(campaign.id, (enabled) =>
+178 │     sendChange(campaign, selected, (c) =>
+179 │       setChannels(
+180 │         c,
+181 │         c.channels
+182 │           .filter((other) => (other.channel === name ? enabled : other.enabled))
+183 │           .map((other) => other.channel),
+184 │       ),
+185 │     ),
+186 │   )
+187 │ }
+188 │ 
+189 │ export function ChannelSwitch({ name }: { name: ChannelName }) {
+190 │   const { campaign } = usePreparation()
+191 │   const change = useChannelSwitch(name)
+192 │   const channel = findChannel(campaign, name)
+193 │   if (!channel) return null
+194 │   const busy = busyWith(campaign)
+195 │   const checked = change.isPending ? change.variables : channel.enabled
+196 │   return (
+197 │     <div className="grid justify-items-end">
+198 │       <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-sm has-data-disabled:cursor-not-allowed has-data-disabled:text-muted-foreground">
+199 │         {busy ? `${busy}, bekle` : checked ? 'Açık' : 'Kapalı'}
+200 │         <Switch
+201 │           aria-label={`${channelNames[name]} kanalı`}
+202 │           checked={checked}
+203 │           disabled={!!busy}
+204 │           onCheckedChange={(next) => change.run(next)}
+205 │         />
+206 │       </label>
+207 │       <ActionError error={change.error} />
+208 │     </div>
+209 │   )
+210 │ }
+211 │ 
+212 │ function NoRecipients({ channel }: { channel: Channel }) {
+213 │   const { campaign } = usePreparation()
+214 │   const turnOff = useChannelSwitch(channel.channel)
+215 │   const name = channelNames[channel.channel]
+216 │   return (
+217 │     <Placeholder>
+218 │       <p>
+219 │         <b className="font-semibold text-foreground">Bu kitlede {name} alacak kimse yok.</b>
+220 │         <br />
+221 │         {channel.content
+222 │           ? 'Kanalı kapatırsan metin saklanır.'
+223 │           : `${name} metni yazılmadı. Kanalı kapatırsan kampanyayı diğer kanalla başlatabilirsin.`}
+224 │       </p>
+225 │       <ActionError error={turnOff.error} />
+226 │       <Button
+227 │         variant="outline"
+228 │         disabled={!!busyWith(campaign) || turnOff.isPending}
+229 │         onClick={() => turnOff.run(false)}
+230 │       >
+231 │         {accusative[channel.channel]} kapat
+232 │       </Button>
+233 │     </Placeholder>
+234 │   )
+235 │ }
+236 │ 
+237 │ function GenerateMissing() {
+238 │   const { campaign } = usePreparation()
+239 │   const withKey = useIntentKey()
+240 │   const generate = useCampaignAction(campaign.id, () =>
+241 │     withKey('generate', (key) =>
+242 │       sendChange(
+243 │         campaign,
+244 │         (c) => [c.audience?.description, missingTexts(c).map(({ channel }) => channel)],
+245 │         (c) => generateMissing(c, key),
+246 │       ),
+247 │     ),
+248 │   )
+249 │   const busy = busyWith(campaign)
+250 │   return (
+251 │     <Placeholder>
+252 │       <p>
+253 │         <b className="font-semibold text-foreground">Metin henüz yok.</b>
+254 │         <br />
+255 │         Kanalı açmak metin yazdırmaz, düğmeye basınca yazılır.
+256 │       </p>
+257 │       <ActionError error={generate.error} />
+258 │       <Button
+259 │         variant="outline"
+260 │         disabled={!!busy || generate.isPending}
+261 │         onClick={() => generate.run()}
+262 │       >
+263 │         Metni üret
+264 │       </Button>
+265 │       {busy ? <p className="text-sm">{busy}, bitince üretebilirsin.</p> : null}
+266 │     </Placeholder>
+267 │   )
+268 │ }
+269 │ 
+270 │ function draftOf(
+271 │   channel: ChannelName,
+272 │   fields: Record<string, string>,
+273 │   writing: ChannelName,
+274 │ ): ReactNode {
+275 │   if (channel === 'sms') {
+276 │     const text = fields['sms.text']
+277 │     return text ? <SmsPreview text={text} writing={writing === 'sms'} /> : null
+278 │   }
+279 │   if (!fields['email.subject']) return null
+280 │   const email: EmailText = {
+281 │     subject: fields['email.subject'],
+282 │     heading: fields['email.heading'] ?? '',
+283 │     paragraphs: Object.keys(fields)
+284 │       .filter((field) => field.startsWith('email.paragraphs.'))
+285 │       .map((field) => fields[field] ?? ''),
+286 │     button_text: fields['email.button_text'] ?? '',
+287 │   }
+288 │   return <EmailPreview email={email} />
+289 │ }
+=== src/components/campaign/message-editor.tsx
+  1 │ import { useId, useRef } from 'react'
+  2 │ import { saveContent, sendChange } from '@/api/actions'
+  3 │ import { hasCode } from '@/api/client'
+  4 │ import { Button } from '@/components/ui/button'
+  5 │ import { Input } from '@/components/ui/input'
+  6 │ import { Textarea } from '@/components/ui/textarea'
+  7 │ import {
+  8 │   busyWith,
+  9 │   type Channel,
+ 10 │   findChannel,
+ 11 │   type MessageText,
+ 12 │   sameText,
+ 13 │   textOf,
+ 14 │   toContent,
+ 15 │ } from '@/lib/preparation'
+ 16 │ import { ActionError, focusCard } from './card'
+ 17 │ import { FinalText, SmsMeter, SubjectMeter } from './message-text'
+ 18 │ import { Notice } from './notice'
+ 19 │ import { type Edit, usePreparation } from './preparation-context'
+ 20 │ import { useCampaignAction } from './use-campaign-action'
+ 21 │ 
+ 22 │ const emailFields = [
+ 23 │   ['subject', 'Konu'],
+ 24 │   ['heading', 'Başlık'],
+ 25 │   ['body', 'Metin'],
+ 26 │   ['button_text', 'Düğme yazısı'],
+ 27 │ ] as const
+ 28 │ 
+ 29 │ export function MessageEditor({ channel, edit }: { channel: Channel; edit: Edit }) {
+ 30 │   const { campaign, setEdit } = usePreparation()
+ 31 │   const name = channel.channel
+ 32 │   const form = useRef<HTMLFormElement>(null)
+ 33 │   const id = useId()
+ 34 │   const onScreen = textOf(channel)
+ 35 │ 
+ 36 │   function close() {
+ 37 │     focusCard(form.current)
+ 38 │     setEdit(name, null)
+ 39 │   }
+ 40 │   const save = useCampaignAction<MessageText>(
+ 41 │     campaign.id,
+ 42 │     (mine) =>
+ 43 │       sendChange(
+ 44 │         campaign,
+ 45 │         (c) => textOf(findChannel(c, name)),
+ 46 │         (c) => saveContent(c, name, toContent(mine)),
+ 47 │       ),
+ 48 │     close,
+ 49 │   )
+ 50 │ 
+ 51 │   const { seen, mine } = edit
+ 52 │   const conflict = !save.isPending && !sameText(onScreen, seen) && !sameText(onScreen, mine)
+ 53 │   const busy = busyWith(campaign)
+ 54 │   const empty = Object.values(mine).some((text) => !text.trim())
+ 55 │   const write = (field: string, text: string) =>
+ 56 │     setEdit(name, { seen, mine: { ...mine, [field]: text } })
+ 57 │   const field = (key: string) => ({
+ 58 │     id: `${id}-${key}`,
+ 59 │     value: mine[key] ?? '',
+ 60 │     readOnly: save.isPending,
+ 61 │     onChange: (event: { target: { value: string } }) => write(key, event.target.value),
+ 62 │   })
+ 63 │ 
+ 64 │   return (
+ 65 │     <form
+ 66 │       ref={form}
+ 67 │       className="flex flex-col gap-3"
+ 68 │       onSubmit={(event) => {
+ 69 │         event.preventDefault()
+ 70 │         if (busy || empty) return
+ 71 │         if (sameText(mine, onScreen)) close()
+ 72 │         else save.run(mine)
+ 73 │       }}
+ 74 │     >
+ 75 │       {conflict ? (
+ 76 │         <div role="alert">
+ 77 │           <Notice tone="warning" title="Bu metin sen yazarken değişti">
+ 78 │             <p>Yeni hali aşağıda. Yazdığın metin de duruyor; birini seç.</p>
+ 79 │             <div className="w-full">
+ 80 │               <FinalText channel={channel} />
+ 81 │             </div>
+ 82 │             <Button type="button" variant="outline" onClick={close}>
+ 83 │               Yenisini al
+ 84 │             </Button>
+ 85 │           </Notice>
+ 86 │         </div>
+ 87 │       ) : null}
+ 88 │       {name === 'sms' ? (
+ 89 │         <>
+ 90 │           <label htmlFor={`${id}-text`} className="text-sm font-medium">
+ 91 │             SMS metni
+ 92 │           </label>
+ 93 │           <Textarea {...field('text')} autoFocus aria-describedby={`${id}-size`} />
+ 94 │           <p className="text-sm text-muted-foreground">
+ 95 │             Sonuna eklenir: {channel.content?.opt_out_text}
+ 96 │           </p>
+ 97 │           <SmsMeter
+ 98 │             id={`${id}-size`}
+ 99 │             text={mine.text ?? ''}
+100 │             optOut={channel.content?.opt_out_text ?? ''}
+101 │           />
+102 │         </>
+103 │       ) : (
+104 │         <>
+105 │           {emailFields.map(([key, label]) => (
+106 │             <div key={key} className="grid gap-1 sm:grid-cols-[6.5rem_minmax(0,1fr)] sm:items-center">
+107 │               <label htmlFor={`${id}-${key}`} className="text-sm font-medium">
+108 │                 {label}
+109 │               </label>
+110 │               {key === 'body' ? (
+111 │                 <Textarea {...field(key)} className="max-h-60" />
+112 │               ) : (
+113 │                 <Input
+114 │                   {...field(key)}
+115 │                   autoFocus={key === 'subject'}
+116 │                   aria-describedby={key === 'subject' ? `${id}-size` : undefined}
+117 │                 />
+118 │               )}
+119 │             </div>
+120 │           ))}
+121 │           <SubjectMeter id={`${id}-size`} subject={mine.subject ?? ''} />
+122 │         </>
+123 │       )}
+124 │       {conflict && hasCode(save.error, 'stale_version') ? null : <ActionError error={save.error} />}
+125 │       <div className="flex flex-wrap items-center gap-2">
+126 │         <Button type="submit" disabled={!!busy || empty || save.isPending}>
+127 │           {save.isPending ? 'Kaydediliyor' : conflict ? 'Benimkini kaydet' : 'Kaydet'}
+128 │         </Button>
+129 │         {conflict ? null : (
+130 │           <Button type="button" variant="outline" disabled={save.isPending} onClick={close}>
+131 │             Vazgeç
+132 │           </Button>
+133 │         )}
+134 │         {busy || empty ? (
+135 │           <p className="text-sm text-muted-foreground">
+136 │             {busy ? `${busy}, bitince kaydedebilirsin.` : 'Boş alan bırakma.'}
+137 │           </p>
+138 │         ) : null}
+139 │       </div>
+140 │     </form>
+141 │   )
+142 │ }
+=== src/components/campaign/message-preview.tsx
+ 1 │ import { type ReactNode, useLayoutEffect, useRef } from 'react'
+ 2 │ 
+ 3 │ const SAMPLE_NAMES: Record<string, string> = { first_name: 'Elif', last_name: 'Yılmaz' }
+ 4 │ 
+ 5 │ /** Shows variables with sample values. Everything stays text; nothing is parsed as HTML. */
+ 6 │ function withSampleNames(text: string): ReactNode[] {
+ 7 │   return text.split(/(\{\{(?:first|last)_name\}\})/).map((part, index) => {
+ 8 │     const sample = SAMPLE_NAMES[part.slice(2, -2)]
+ 9 │     return part.startsWith('{{') && sample ? (
+10 │       <span key={index} className="border-b-[1.5px] border-dashed border-muted-foreground">
+11 │         {sample}
+12 │       </span>
+13 │     ) : (
+14 │       part
+15 │     )
+16 │   })
+17 │ }
+18 │ 
+19 │ const Caret = () => (
+20 │   <span data-caret aria-hidden="true" className="ml-0.5 inline-block h-[1.05em] w-0.5 bg-foreground align-[-.15em]" />
+21 │ )
+22 │ 
+23 │ type SmsProps = { text: string; optOut?: string; writing?: boolean }
+24 │ 
+25 │ export function SmsPreview({ text, optOut, writing = false }: SmsProps) {
+26 │   return (
+27 │     <div className="rounded-xl border bg-background px-4 py-3.5 whitespace-pre-line wrap-anywhere">
+28 │       {text}
+29 │       {writing ? <Caret /> : null}
+30 │       {optOut ? <span className="text-muted-foreground">{optOut}</span> : null}
+31 │     </div>
+32 │   )
+33 │ }
+34 │ 
+35 │ export type EmailText = {
+36 │   subject: string
+37 │   heading: string
+38 │   paragraphs: string[]
+39 │   button_text: string
+40 │ }
+41 │ 
+42 │ /** Without `optOut` the text is still being written. */
+43 │ export function EmailPreview({ email, optOut }: { email: EmailText; optOut?: string }) {
+44 │   const writing = optOut === undefined
+45 │   const box = useRef<HTMLDivElement>(null)
+46 │   const atEnd = useRef(true)
+47 │ 
+48 │   // The box scrolls by itself on large screens: stay at the end unless the reader moved away.
+49 │   useLayoutEffect(() => {
+50 │     if (writing && atEnd.current && box.current) box.current.scrollTop = box.current.scrollHeight
+51 │   })
+52 │ 
+53 │   const { subject, heading, paragraphs, button_text } = email
+54 │   const last = button_text ? 'button' : paragraphs.length ? 'text' : heading ? 'heading' : 'subject'
+55 │   return (
+56 │     <div
+57 │       ref={box}
+58 │       onScroll={({ currentTarget: el }) => {
+59 │         atEnd.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8
+60 │       }}
+61 │       tabIndex={writing ? undefined : 0}
+62 │       role="group"
+63 │       aria-label="Email önizlemesi"
+64 │       className="min-h-0 overflow-auto rounded-xl border bg-background wrap-anywhere"
+65 │     >
+66 │       <div className="sticky top-0 grid gap-0.5 border-b bg-background px-4 py-2">
+67 │         <span className="text-sm text-muted-foreground">Konu</span>
+68 │         <strong className="font-semibold">
+69 │           {subject}
+70 │           {writing && last === 'subject' ? <Caret /> : null}
+71 │         </strong>
+72 │       </div>
+73 │       <div className="grid justify-items-start gap-2.5 px-4 py-3">
+74 │         {heading ? (
+75 │           <h3 className="text-xl leading-tight font-semibold text-balance">
+76 │             {heading}
+77 │             {writing && last === 'heading' ? <Caret /> : null}
+78 │           </h3>
+79 │         ) : null}
+80 │         {paragraphs.map((paragraph, index) => (
+81 │           <p key={index} className="whitespace-pre-line">
+82 │             {withSampleNames(paragraph)}
+83 │             {writing && last === 'text' && index === paragraphs.length - 1 ? <Caret /> : null}
+84 │           </p>
+85 │         ))}
+86 │         {button_text ? (
+87 │           <span className="rounded-md bg-primary px-4 py-2 font-medium text-primary-foreground">
+88 │             {button_text}
+89 │           </span>
+90 │         ) : null}
+91 │       </div>
+92 │       {writing ? null : (
+93 │         <p className="border-t px-4 py-2 text-sm text-muted-foreground">{optOut}</p>
+94 │       )}
+95 │     </div>
+96 │   )
+97 │ }
+=== src/components/campaign/message-text.tsx
+ 1 │ import { type Channel, smsSize, subjectSize } from '@/lib/preparation'
+ 2 │ import { cn } from '@/lib/utils'
+ 3 │ import { EmailPreview, SmsPreview } from './message-preview'
+ 4 │ 
+ 5 │ export function FinalText({ channel }: { channel: Channel }) {
+ 6 │   if (!channel.content) return null
+ 7 │   return channel.channel === 'sms' ? (
+ 8 │     <SmsPreview text={channel.content.text} optOut={channel.content.opt_out_text} />
+ 9 │   ) : (
+10 │     <EmailPreview email={channel.content} optOut={channel.content.opt_out_text} />
+11 │   )
+12 │ }
+13 │ 
+14 │ const over = (size: { characters: number; limit: number }) =>
+15 │   cn(size.characters > size.limit && 'font-medium text-destructive')
+16 │ 
+17 │ type SmsMeterProps = { text: string; optOut: string; id?: string }
+18 │ 
+19 │ export function SmsMeter({ text, optOut, id }: SmsMeterProps) {
+20 │   const size = smsSize(text, optOut)
+21 │   return (
+22 │     <p id={id} className="flex flex-wrap gap-x-3.5 text-sm text-muted-foreground">
+23 │       <span className={over(size)}>
+24 │         {size.characters}/{size.limit} karakter, ret metni dahil
+25 │       </span>
+26 │       <span>{size.parts} SMS olarak ücretlendirilir</span>
+27 │     </p>
+28 │   )
+29 │ }
+30 │ 
+31 │ export function SubjectMeter({ subject, id }: { subject: string; id?: string }) {
+32 │   const size = subjectSize(subject)
+33 │   return (
+34 │     <p id={id} className="flex flex-wrap gap-x-3.5 text-sm text-muted-foreground">
+35 │       <span className={over(size)}>
+36 │         Konu {size.characters}/{size.limit} karakter
+37 │       </span>
+38 │       <span>Örnek ad: Elif</span>
+39 │     </p>
+40 │   )
+41 │ }
+=== src/components/campaign/notice.tsx
+ 1 │ import { OctagonXIcon, TriangleAlertIcon } from 'lucide-react'
+ 2 │ import type { ReactNode } from 'react'
+ 3 │ import { cn } from '@/lib/utils'
+ 4 │ 
+ 5 │ type Props = { tone: 'warning' | 'error'; title: string; children: ReactNode }
+ 6 │ 
+ 7 │ export function Notice({ tone, title, children }: Props) {
+ 8 │   const Icon = tone === 'error' ? OctagonXIcon : TriangleAlertIcon
+ 9 │   return (
+10 │     <div
+11 │       className={cn(
+12 │         'grid grid-cols-[1.25rem_minmax(0,1fr)] gap-2.5 rounded-lg border-[1.5px] bg-background p-3',
+13 │         tone === 'error' ? 'border-destructive' : 'border-foreground',
+14 │       )}
+15 │     >
+16 │       <Icon aria-hidden="true" className={cn('mt-0.5 size-5', tone === 'error' && 'text-destructive')} />
+17 │       <div className="grid justify-items-start gap-2.5">
+18 │         <p className="font-semibold">{title}</p>
+19 │         {children}
+20 │       </div>
+21 │     </div>
+22 │   )
+23 │ }
+24 │ 
+25 │ export function Placeholder({ children }: { children: ReactNode }) {
+26 │   return (
+27 │     <div className="grid justify-items-start gap-3 rounded-xl border-[1.5px] border-dashed border-input px-4 py-5 text-muted-foreground">
+28 │       {children}
+29 │     </div>
+30 │   )
+31 │ }
+=== src/components/campaign/preparation.tsx
+  1 │ import { useEffect, useRef, useState } from 'react'
+  2 │ import type { Campaign } from '@/api/schema'
+  3 │ import { Button } from '@/components/ui/button'
+  4 │ import { Spinner } from '@/components/ui/spinner'
+  5 │ import {
+  6 │   audienceBlockers,
+  7 │   type ChannelName,
+  8 │   isRunning,
+  9 │   launchBlockers,
+ 10 │   missingTexts,
+ 11 │   type Part,
+ 12 │ } from '@/lib/preparation'
+ 13 │ import type { CampaignDraft } from '@/live/use-campaign-live'
+ 14 │ import { useTypedDraft } from '@/live/use-typed-draft'
+ 15 │ import { AudienceStep } from './audience'
+ 16 │ import { LaunchButton } from './launch-button'
+ 17 │ import { channelBeingWritten, LiveWriting, milestone } from './live-writing'
+ 18 │ import { ChannelSwitch, MessageCard } from './message-card'
+ 19 │ import { type Edit, type Instruction, PreparationContext } from './preparation-context'
+ 20 │ import { ReviewStep } from './review-step'
+ 21 │ import { type Step, Steps } from './steps'
+ 22 │ 
+ 23 │ const closed: Instruction = { open: false, text: '' }
+ 24 │ const stepNames = ['Canlı yazım', '1. adım', '2. adım', '3. adım']
+ 25 │ const nextLabels = ['Kitleyi kontrol et', 'Mesajlara geç', 'Kontrole geç']
+ 26 │ 
+ 27 │ type Props = { campaign: Campaign; draft: CampaignDraft | null }
+ 28 │ 
+ 29 │ /** Live writing first, then three steps. Which steps are open is derived, never stored (D50). */
+ 30 │ export function Preparation({ campaign, draft }: Props) {
+ 31 │   const [step, setStep] = useState<Step>(() =>
+ 32 │     campaign.status === 'generating' || missingTexts(campaign).length > 0 ? 0 : 1,
+ 33 │   )
+ 34 │   const [instructions, setInstructions] = useState<Record<Part, Instruction>>({
+ 35 │     audience: closed,
+ 36 │     sms: closed,
+ 37 │     email: closed,
+ 38 │   })
+ 39 │   const [edits, setEdits] = useState<Partial<Record<ChannelName, Edit>>>({})
+ 40 │   const typed = useTypedDraft(draft)
+ 41 │   const writing = channelBeingWritten(campaign, typed)
+ 42 │   const footer = useRef<HTMLDivElement>(null)
+ 43 │   const stage = useRef<HTMLDivElement>(null)
+ 44 │   const shown = useRef(step)
+ 45 │ 
+ 46 │   // The keyboard and the reader start at the top of the new step.
+ 47 │   useEffect(() => {
+ 48 │     if (shown.current === step) return
+ 49 │     shown.current = step
+ 50 │     stage.current?.focus({ preventScroll: true })
+ 51 │     scrollTo({ top: 0, behavior: 'instant' })
+ 52 │   }, [step])
+ 53 │ 
+ 54 │   const value = {
+ 55 │     campaign,
+ 56 │     typed,
+ 57 │     writing,
+ 58 │     instructions,
+ 59 │     setInstruction: (part: Part, change: Partial<Instruction>) =>
+ 60 │       setInstructions((all) => ({ ...all, [part]: { ...all[part], ...change } })),
+ 61 │     edits,
+ 62 │     setEdit: (channel: ChannelName, edit: Edit | null) =>
+ 63 │       setEdits(({ [channel]: _, ...others }) => (edit ? { ...others, [channel]: edit } : others)),
+ 64 │     showLive: () => setStep(0),
+ 65 │   }
+ 66 │ 
+ 67 │   const running = isRunning(campaign)
+ 68 │   const toLaunch = launchBlockers(campaign, Object.keys(edits) as ChannelName[])
+ 69 │   const blockers = step <= 1 ? audienceBlockers(campaign) : toLaunch
+ 70 │   const blocked = blockers.length > 0 || (step === 0 && running)
+ 71 │ 
+ 72 │   let status = blockers[0] ?? ''
+ 73 │   if (step === 0) status = milestone(campaign, writing)
+ 74 │   else if (blockers.length > 1) status += ` Ve ${blockers.length - 1} neden daha.`
+ 75 │   else if (!status && step === 1 && running) status = 'Metinler arka planda yazılıyor.'
+ 76 │   else if (!status && step === 3) status = 'Göndermeden önce onayın sorulacak.'
+ 77 │ 
+ 78 │   return (
+ 79 │     <PreparationContext value={value}>
+ 80 │       <div data-fit className="flex min-h-0 flex-1 flex-col">
+ 81 │         <h1 className="sr-only">Kampanya hazırlığı</h1>
+ 82 │         <Steps step={step} onStep={setStep} />
+ 83 │         <div
+ 84 │           ref={stage}
+ 85 │           role="group"
+ 86 │           aria-label={stepNames[step]}
+ 87 │           tabIndex={-1}
+ 88 │           className="mx-auto grid w-full max-w-310 flex-1 px-4 py-3 outline-none sm:px-5 fit:min-h-0 fit:grid-rows-[minmax(0,1fr)]"
+ 89 │         >
+ 90 │           {step === 0 ? <LiveWriting footer={footer} /> : null}
+ 91 │           {step === 1 ? <AudienceStep /> : null}
+ 92 │           {step === 2 ? (
+ 93 │             <div className="grid content-start gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,8fr)] fit:min-h-0 fit:grid-rows-[minmax(0,1fr)] fit:content-stretch">
+ 94 │               <MessageCard name="sms" action={<ChannelSwitch name="sms" />} />
+ 95 │               <MessageCard name="email" action={<ChannelSwitch name="email" />} />
+ 96 │             </div>
+ 97 │           ) : null}
+ 98 │           {step === 3 ? <ReviewStep /> : null}
+ 99 │         </div>
+100 │         <div ref={footer} className="sticky bottom-0 border-t border-foreground bg-background">
+101 │           <div className="mx-auto flex min-h-16 max-w-310 flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2 sm:px-5">
+102 │             {step > 1 ? (
+103 │               <Button variant="outline" onClick={() => setStep((step - 1) as Step)}>
+104 │                 Geri
+105 │               </Button>
+106 │             ) : null}
+107 │             <div className="flex items-center gap-2 max-sm:order-first max-sm:basis-full sm:min-w-0 sm:flex-1">
+108 │               {running ? <Spinner aria-hidden="true" role="presentation" /> : null}
+109 │               <p id="step-status" role="status" className="text-sm font-medium">
+110 │                 {status}
+111 │               </p>
+112 │             </div>
+113 │             {step === 3 ? (
+114 │               <LaunchButton blocked={blocked} describedBy="step-status" />
+115 │             ) : (
+116 │               <Button
+117 │                 className="max-sm:flex-1"
+118 │                 disabled={blocked}
+119 │                 aria-describedby="step-status"
+120 │                 onClick={() => setStep((step + 1) as Step)}
+121 │               >
+122 │                 {nextLabels[step]}
+123 │               </Button>
+124 │             )}
+125 │           </div>
+126 │         </div>
+127 │       </div>
+128 │     </PreparationContext>
+129 │   )
+130 │ }
+=== src/components/campaign/retry-notice.tsx
+ 1 │ import { retryGeneration } from '@/api/actions'
+ 2 │ import type { Campaign } from '@/api/schema'
+ 3 │ import { Button } from '@/components/ui/button'
+ 4 │ import { generationError } from '@/lib/messages'
+ 5 │ import { ActionError } from './card'
+ 6 │ import { Notice } from './notice'
+ 7 │ import { useCampaignAction } from './use-campaign-action'
+ 8 │ 
+ 9 │ type Props = {
+10 │   campaignId: string
+11 │   generation: NonNullable<Campaign['generation']>
+12 │   title: string
+13 │   /** What the failure did not touch. */
+14 │   kept: string
+15 │ }
+16 │ 
+17 │ export function RetryNotice({ campaignId, generation, title, kept }: Props) {
+18 │   const retry = useCampaignAction(campaignId, () => retryGeneration(campaignId, generation.id))
+19 │   return (
+20 │     <Notice tone="error" title={title}>
+21 │       <p>
+22 │         {generationError(generation.error)} {kept}
+23 │       </p>
+24 │       <ActionError error={retry.error} />
+25 │       <Button variant="outline" disabled={retry.isPending} onClick={() => retry.run()}>
+26 │         Tekrar dene
+27 │       </Button>
+28 │     </Notice>
+29 │   )
+30 │ }
+=== src/components/campaign/review-step.tsx
+ 1 │ import { channelNames, formatNumber } from '@/lib/messages'
+ 2 │ import { launchWarnings, messageCounts } from '@/lib/preparation'
+ 3 │ import { cn } from '@/lib/utils'
+ 4 │ import { FinalText } from './message-text'
+ 5 │ import { Notice } from './notice'
+ 6 │ import { usePreparation } from './preparation-context'
+ 7 │ 
+ 8 │ export function ReviewStep() {
+ 9 │   const { campaign } = usePreparation()
+10 │   const enabled = campaign.channels.filter((c) => c.enabled)
+11 │   const warnings = launchWarnings(campaign)
+12 │   return (
+13 │     <section
+14 │       aria-label="Kontrol"
+15 │       tabIndex={-1}
+16 │       className={cn(
+17 │         'grid gap-x-7 gap-y-6 rounded-2xl bg-card p-5 outline-none fit:min-h-0 fit:grid-rows-[minmax(0,1fr)]',
+18 │         enabled.length === 2
+19 │           ? 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.5fr)]'
+20 │           : 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]',
+21 │       )}
+22 │     >
+23 │       <div className="flex min-w-0 flex-col gap-3 fit:min-h-0 fit:overflow-auto">
+24 │         <h2 className="text-2xl leading-tight font-semibold">{messageCounts(campaign)}</h2>
+25 │         <p className="font-medium">
+26 │           {formatNumber(campaign.audience?.unique_recipients ?? 0)} farklı kişi
+27 │         </p>
+28 │         <p className="wrap-anywhere">{campaign.audience?.description}</p>
+29 │         {warnings.length > 0 ? (
+30 │           <Notice tone="warning" title="Göndermeden önce bil">
+31 │             <ul className="grid list-disc gap-1.5 pl-4 text-sm">
+32 │               {warnings.map((warning) => (
+33 │                 <li key={warning}>{warning}</li>
+34 │               ))}
+35 │             </ul>
+36 │           </Notice>
+37 │         ) : null}
+38 │         <p className="text-sm text-muted-foreground">
+39 │           Metin ve kural başlattıktan sonra değişmez. Bu arada izni kapanan kişiye mesaj gitmez.
+40 │         </p>
+41 │       </div>
+42 │       {enabled.map((channel) => (
+43 │         <div key={channel.channel} className="flex min-w-0 flex-col gap-3 fit:min-h-0 fit:overflow-auto">
+44 │           <h2 className="text-lg font-semibold">{channelNames[channel.channel]}</h2>
+45 │           <FinalText channel={channel} />
+46 │         </div>
+47 │       ))}
+48 │     </section>
+49 │   )
+50 │ }
+=== src/components/campaign/steps.tsx
+  1 │ import { channelNames, formatNumber, needsAcknowledgement } from '@/lib/messages'
+  2 │ import {
+  3 │   audienceBlockers,
+  4 │   type ChannelName,
+  5 │   isRunning,
+  6 │   issueTexts,
+  7 │   launchBlockers,
+  8 │   missingTexts,
+  9 │ } from '@/lib/preparation'
+ 10 │ import type { Campaign } from '@/api/schema'
+ 11 │ import { cn } from '@/lib/utils'
+ 12 │ import { usePreparation } from './preparation-context'
+ 13 │ 
+ 14 │ /** 0 is the live writing screen; 1 to 3 are the numbered steps (D50). */
+ 15 │ export type Step = 0 | 1 | 2 | 3
+ 16 │ type Status = { text: string; tone?: 'attention' | 'error' }
+ 17 │ 
+ 18 │ function audienceStatus(campaign: Campaign): Status {
+ 19 │   if (!campaign.audience) return { text: 'İstek okunuyor' }
+ 20 │   if (needsAcknowledgement(campaign)) return { text: 'Onayın gerekiyor', tone: 'attention' }
+ 21 │   if (campaign.generation?.kind === 'audience_revision' && isRunning(campaign))
+ 22 │     return { text: 'Yeniden sayılıyor' }
+ 23 │   return { text: `${formatNumber(campaign.audience.unique_recipients)} farklı kişi` }
+ 24 │ }
+ 25 │ 
+ 26 │ function messagesStatus(campaign: Campaign, editing: readonly ChannelName[]): Status {
+ 27 │   const enabled = campaign.channels.filter((c) => c.enabled)
+ 28 │   if (audienceBlockers(campaign).length > 0) return { text: 'Önce kitle' }
+ 29 │   if (isRunning(campaign)) return { text: 'AI yazıyor' }
+ 30 │   if (enabled.length === 0) return { text: 'İki kanal da kapalı', tone: 'attention' }
+ 31 │   if (enabled.some((c) => editing.includes(c.channel)))
+ 32 │     return { text: 'Kaydedilmedi', tone: 'attention' }
+ 33 │   const nobody = enabled.find((c) => c.recipients === 0)
+ 34 │   if (nobody) return { text: `${channelNames[nobody.channel]} için 0 kişi`, tone: 'attention' }
+ 35 │   if (missingTexts(campaign).length > 0)
+ 36 │     return campaign.generation?.kind === 'content' && campaign.generation.status === 'failed'
+ 37 │       ? { text: 'Yazılamadı', tone: 'error' }
+ 38 │       : { text: 'Metin eksik', tone: 'attention' }
+ 39 │   const invalid = enabled.find((c) => issueTexts(c, 'error').length > 0)
+ 40 │   if (invalid) return { text: `${channelNames[invalid.channel]} düzeltilmeli`, tone: 'error' }
+ 41 │   return { text: `${enabled.map((c) => channelNames[c.channel]).join(' ve ')} yazıldı` }
+ 42 │ }
+ 43 │ 
+ 44 │ type Props = { step: Step; onStep: (step: Step) => void }
+ 45 │ 
+ 46 │ export function Steps({ step, onStep }: Props) {
+ 47 │   const { campaign, edits } = usePreparation()
+ 48 │   const editing = Object.keys(edits) as ChannelName[]
+ 49 │   const canReview = launchBlockers(campaign, editing).length === 0
+ 50 │   const steps = [
+ 51 │     { name: 'Kitle', open: !!campaign.audience, status: audienceStatus(campaign) },
+ 52 │     {
+ 53 │       name: 'Mesajlar',
+ 54 │       open: audienceBlockers(campaign).length === 0,
+ 55 │       status: messagesStatus(campaign, editing),
+ 56 │     },
+ 57 │     {
+ 58 │       name: 'Kontrol',
+ 59 │       open: canReview,
+ 60 │       status: { text: canReview ? 'Başlatmaya hazır' : 'Önce diğerleri bitmeli' } as Status,
+ 61 │     },
+ 62 │   ]
+ 63 │   return (
+ 64 │     <ol
+ 65 │       aria-label="Adımlar"
+ 66 │       className="mx-auto grid w-full max-w-310 grid-cols-3 gap-1.5 px-4 pt-1 sm:gap-2 sm:px-5"
+ 67 │     >
+ 68 │       {steps.map(({ name, open, status }, index) => {
+ 69 │         const number = (index + 1) as Step
+ 70 │         const current = step === number
+ 71 │         return (
+ 72 │           <li key={name}>
+ 73 │             <button
+ 74 │               type="button"
+ 75 │               aria-current={current ? 'step' : undefined}
+ 76 │               disabled={!open && !current}
+ 77 │               onClick={() => onStep(number)}
+ 78 │               className="flex h-full min-h-13 w-full cursor-pointer items-center gap-3 rounded-lg border bg-background px-2.5 py-1.5 text-start leading-tight transition-colors hover:not-disabled:bg-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:text-muted-foreground aria-[current=step]:border-foreground aria-[current=step]:ring-1 aria-[current=step]:ring-foreground motion-reduce:transition-none sm:px-3.5"
+ 79 │             >
+ 80 │               <span
+ 81 │                 className={cn(
+ 82 │                   'hidden size-7 shrink-0 place-items-center rounded-full border-[1.5px] border-current text-sm font-semibold sm:grid',
+ 83 │                   current && 'bg-primary text-primary-foreground',
+ 84 │                 )}
+ 85 │               >
+ 86 │                 {number}
+ 87 │               </span>
+ 88 │               <span className="min-w-0">
+ 89 │                 <b className="block font-semibold">{name}</b>
+ 90 │                 <span
+ 91 │                   className={cn(
+ 92 │                     'block text-sm wrap-anywhere text-muted-foreground',
+ 93 │                     status.tone === 'attention' && 'font-medium text-foreground',
+ 94 │                     status.tone === 'error' && 'font-medium text-destructive',
+ 95 │                   )}
+ 96 │                 >
+ 97 │                   {status.text}
+ 98 │                 </span>
+ 99 │               </span>
+100 │             </button>
+101 │           </li>
+102 │         )
+103 │       })}
+104 │     </ol>
+105 │   )
+106 │ }
+=== src/components/campaign/stopped.tsx
+ 1 │ import { Link } from '@tanstack/react-router'
+ 2 │ import { retryGeneration } from '@/api/actions'
+ 3 │ import type { Campaign } from '@/api/schema'
+ 4 │ import { PageMessage } from '@/components/page-message'
+ 5 │ import { Button, buttonVariants } from '@/components/ui/button'
+ 6 │ import { generationError, requestError } from '@/lib/messages'
+ 7 │ import { useCampaignAction } from './use-campaign-action'
+ 8 │ 
+ 9 │ /** Rejected and failed campaigns: what happened, what the marketer wrote, and the next step. */
+10 │ export function Stopped({ campaign }: { campaign: Campaign }) {
+11 │   if (campaign.status === 'rejected') {
+12 │     return (
+13 │       <PageMessage
+14 │         title="Bu istekten kampanya çıkmadı"
+15 │         description={campaign.rejection_reason ?? 'İstek bir pazarlama kampanyası değil.'}
+16 │       >
+17 │         <Prompt text={campaign.prompt} />
+18 │         <NewCampaign id={campaign.id}>İsteği düzenle</NewCampaign>
+19 │       </PageMessage>
+20 │     )
+21 │   }
+22 │   if (campaign.failure?.stage === 'expansion') {
+23 │     return (
+24 │       <PageMessage
+25 │         title="Gönderim başlatılamadı"
+26 │         description="Alıcı listesi hazırlanamadı. Hiç mesaj gitmedi."
+27 │       >
+28 │         <Prompt text={campaign.prompt} />
+29 │         <NewCampaign id={campaign.id}>Bu istekle yeni kampanya</NewCampaign>
+30 │       </PageMessage>
+31 │     )
+32 │   }
+33 │   return <RuleFailed campaign={campaign} />
+34 │ }
+35 │ 
+36 │ function RuleFailed({ campaign }: { campaign: Campaign }) {
+37 │   const { id, generation, failure } = campaign
+38 │   const retry = useCampaignAction(id, async () => {
+39 │     if (generation) await retryGeneration(id, generation.id)
+40 │   })
+41 │   return (
+42 │     <PageMessage
+43 │       title="Kitle hazırlanamadı"
+44 │       description={`${generationError(failure?.code)} Yazdığın istek duruyor.`}
+45 │     >
+46 │       <Prompt text={campaign.prompt} />
+47 │       {retry.error ? (
+48 │         <p role="alert" className="text-destructive">
+49 │           {requestError(retry.error)}
+50 │         </p>
+51 │       ) : null}
+52 │       <Button disabled={retry.isPending || !generation} onClick={() => retry.run()}>
+53 │         Tekrar dene
+54 │       </Button>
+55 │     </PageMessage>
+56 │   )
+57 │ }
+58 │ 
+59 │ const Prompt = ({ text }: { text: string }) => (
+60 │   <blockquote className="w-full rounded-xl bg-card p-4 text-start text-base wrap-anywhere">
+61 │     {text}
+62 │   </blockquote>
+63 │ )
+64 │ 
+65 │ function NewCampaign({ id, children }: { id: string; children: string }) {
+66 │   return (
+67 │     <Link to="/" search={{ from: id }} className={buttonVariants()}>
+68 │       {children}
+69 │     </Link>
+70 │   )
+71 │ }
+=== src/components/ui/button.tsx
+ 1 │ import { Button as ButtonPrimitive } from "@base-ui/react/button"
+ 2 │ import { cva, type VariantProps } from "class-variance-authority"
+ 3 │ import { cn } from "cn"
+ 4 │ 
+ 5 │ const buttonVariants = cva(
+ 6 │   "group/button inline-flex shrink-0 items-center justify-center rounded-lg border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-[transform,background-color] duration-150 ease-[cubic-bezier(.23,1,.32,1)] outline-none select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring active:not-disabled:scale-[.97] disabled:cursor-not-allowed disabled:border-border disabled:bg-disabled disabled:text-muted-foreground motion-reduce:transition-none aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+ 7 │   {
+ 8 │     variants: {
+ 9 │       variant: {
+10 │         default: "bg-primary text-primary-foreground hover:not-disabled:bg-primary/85",
+11 │         outline:
+12 │           "border-foreground bg-background hover:not-disabled:bg-muted aria-expanded:bg-muted aria-expanded:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
+13 │         secondary:
+14 │           "bg-secondary text-secondary-foreground hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_5%)] aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
+15 │         ghost:
+16 │           "hover:not-disabled:bg-disabled aria-expanded:bg-disabled disabled:border-transparent disabled:bg-transparent dark:hover:bg-muted/50",
+17 │         destructive:
+18 │           "bg-destructive/10 text-destructive hover:bg-destructive/20 focus-visible:border-destructive/40 focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:hover:bg-destructive/30 dark:focus-visible:ring-destructive/40",
+19 │         link: "text-primary underline-offset-4 hover:underline",
+20 │       },
+21 │       size: {
+22 │         default:
+23 │           "min-h-11 gap-2 px-4.5 py-2 text-base",
+24 │         xs: "h-6 gap-1 rounded-[min(var(--radius-md),10px)] px-2 text-xs in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3",
+25 │         sm: "h-7 gap-1 rounded-[min(var(--radius-md),12px)] px-2.5 text-[0.8rem] in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3.5",
+26 │         quiet: "min-h-10 gap-1.5 px-2 text-sm pointer-coarse:min-h-11",
+27 │         lg: "h-9 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
+28 │         icon: "size-8",
+29 │         "icon-xs":
+30 │           "size-6 rounded-[min(var(--radius-md),10px)] in-data-[slot=button-group]:rounded-lg [&_svg:not([class*='size-'])]:size-3",
+31 │         "icon-sm":
+32 │           "size-7 rounded-[min(var(--radius-md),12px)] in-data-[slot=button-group]:rounded-lg",
+33 │         "icon-lg": "size-9",
+34 │       },
+35 │     },
+36 │     defaultVariants: {
+37 │       variant: "default",
+38 │       size: "default",
+39 │     },
+40 │   }
+41 │ )
+42 │ 
+43 │ function Button({
+44 │   className,
+45 │   variant = "default",
+46 │   size = "default",
+47 │   ...props
+48 │ }: ButtonPrimitive.Props & VariantProps<typeof buttonVariants>) {
+49 │   return (
+50 │     <ButtonPrimitive
+51 │       data-slot="button"
+52 │       className={cn(buttonVariants({ variant, size, className }))}
+53 │       {...props}
+54 │     />
+55 │   )
+56 │ }
+57 │ 
+58 │ export { Button, buttonVariants }
+=== src/components/ui/alert-dialog.tsx
+  1 │ import * as React from "react"
+  2 │ import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog"
+  3 │ import { cn } from "cn"
+  4 │ 
+  5 │ import { Button } from "@/components/ui/button"
+  6 │ 
+  7 │ function AlertDialog({ ...props }: AlertDialogPrimitive.Root.Props) {
+  8 │   return <AlertDialogPrimitive.Root data-slot="alert-dialog" {...props} />
+  9 │ }
+ 10 │ 
+ 11 │ function AlertDialogTrigger({ ...props }: AlertDialogPrimitive.Trigger.Props) {
+ 12 │   return (
+ 13 │     <AlertDialogPrimitive.Trigger data-slot="alert-dialog-trigger" {...props} />
+ 14 │   )
+ 15 │ }
+ 16 │ 
+ 17 │ function AlertDialogPortal({ ...props }: AlertDialogPrimitive.Portal.Props) {
+ 18 │   return (
+ 19 │     <AlertDialogPrimitive.Portal data-slot="alert-dialog-portal" {...props} />
+ 20 │   )
+ 21 │ }
+ 22 │ 
+ 23 │ function AlertDialogOverlay({
+ 24 │   className,
+ 25 │   ...props
+ 26 │ }: AlertDialogPrimitive.Backdrop.Props) {
+ 27 │   return (
+ 28 │     <AlertDialogPrimitive.Backdrop
+ 29 │       data-slot="alert-dialog-overlay"
+ 30 │       className={cn(
+ 31 │         "fixed inset-0 isolate z-50 bg-black/10 duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+ 32 │         className
+ 33 │       )}
+ 34 │       {...props}
+ 35 │     />
+ 36 │   )
+ 37 │ }
+ 38 │ 
+ 39 │ function AlertDialogContent({
+ 40 │   className,
+ 41 │   size = "default",
+ 42 │   ...props
+ 43 │ }: AlertDialogPrimitive.Popup.Props & {
+ 44 │   size?: "default" | "sm"
+ 45 │ }) {
+ 46 │   return (
+ 47 │     <AlertDialogPortal>
+ 48 │       <AlertDialogOverlay />
+ 49 │       <AlertDialogPrimitive.Popup
+ 50 │         data-slot="alert-dialog-content"
+ 51 │         data-size={size}
+ 52 │         className={cn(
+ 53 │           "group/alert-dialog-content fixed top-1/2 left-1/2 z-50 grid w-full -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-4 text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none data-[size=default]:max-w-xs data-[size=sm]:max-w-xs data-[size=default]:sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+ 54 │           className
+ 55 │         )}
+ 56 │         {...props}
+ 57 │       />
+ 58 │     </AlertDialogPortal>
+ 59 │   )
+ 60 │ }
+ 61 │ 
+ 62 │ function AlertDialogHeader({
+ 63 │   className,
+ 64 │   ...props
+ 65 │ }: React.ComponentProps<"div">) {
+ 66 │   return (
+ 67 │     <div
+ 68 │       data-slot="alert-dialog-header"
+ 69 │       className={cn(
+ 70 │         "grid grid-rows-[auto_1fr] place-items-center gap-1.5 text-center has-data-[slot=alert-dialog-media]:grid-rows-[auto_auto_1fr] has-data-[slot=alert-dialog-media]:gap-x-4 sm:group-data-[size=default]/alert-dialog-content:place-items-start sm:group-data-[size=default]/alert-dialog-content:text-left sm:group-data-[size=default]/alert-dialog-content:has-data-[slot=alert-dialog-media]:grid-rows-[auto_1fr]",
+ 71 │         className
+ 72 │       )}
+ 73 │       {...props}
+ 74 │     />
+ 75 │   )
+ 76 │ }
+ 77 │ 
+ 78 │ function AlertDialogFooter({
+ 79 │   className,
+ 80 │   ...props
+ 81 │ }: React.ComponentProps<"div">) {
+ 82 │   return (
+ 83 │     <div
+ 84 │       data-slot="alert-dialog-footer"
+ 85 │       className={cn(
+ 86 │         "-mx-4 -mb-4 flex flex-col-reverse gap-2 rounded-b-xl border-t bg-muted/50 p-4 group-data-[size=sm]/alert-dialog-content:grid group-data-[size=sm]/alert-dialog-content:grid-cols-2 sm:flex-row sm:justify-end",
+ 87 │         className
+ 88 │       )}
+ 89 │       {...props}
+ 90 │     />
+ 91 │   )
+ 92 │ }
+ 93 │ 
+ 94 │ function AlertDialogMedia({
+ 95 │   className,
+ 96 │   ...props
+ 97 │ }: React.ComponentProps<"div">) {
+ 98 │   return (
+ 99 │     <div
+100 │       data-slot="alert-dialog-media"
+101 │       className={cn(
+102 │         "mb-2 inline-flex size-10 items-center justify-center rounded-md bg-muted sm:group-data-[size=default]/alert-dialog-content:row-span-2 *:[svg:not([class*='size-'])]:size-6",
+103 │         className
+104 │       )}
+105 │       {...props}
+106 │     />
+107 │   )
+108 │ }
+109 │ 
+110 │ function AlertDialogTitle({
+111 │   className,
+112 │   ...props
+113 │ }: React.ComponentProps<typeof AlertDialogPrimitive.Title>) {
+114 │   return (
+115 │     <AlertDialogPrimitive.Title
+116 │       data-slot="alert-dialog-title"
+117 │       className={cn(
+118 │         "font-heading text-base font-medium sm:group-data-[size=default]/alert-dialog-content:group-has-data-[slot=alert-dialog-media]/alert-dialog-content:col-start-2",
+119 │         className
+120 │       )}
+121 │       {...props}
+122 │     />
+123 │   )
+124 │ }
+125 │ 
+126 │ function AlertDialogDescription({
+127 │   className,
+128 │   ...props
+129 │ }: React.ComponentProps<typeof AlertDialogPrimitive.Description>) {
+130 │   return (
+131 │     <AlertDialogPrimitive.Description
+132 │       data-slot="alert-dialog-description"
+133 │       className={cn(
+134 │         "text-sm text-balance text-muted-foreground md:text-pretty *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground",
+135 │         className
+136 │       )}
+137 │       {...props}
+138 │     />
+139 │   )
+140 │ }
+141 │ 
+142 │ function AlertDialogAction({
+143 │   className,
+144 │   ...props
+145 │ }: React.ComponentProps<typeof Button>) {
+146 │   return (
+147 │     <Button
+148 │       data-slot="alert-dialog-action"
+149 │       className={cn(className)}
+150 │       {...props}
+151 │     />
+152 │   )
+153 │ }
+154 │ 
+155 │ function AlertDialogCancel({
+156 │   className,
+157 │   variant = "outline",
+158 │   size = "default",
+159 │   ...props
+160 │ }: AlertDialogPrimitive.Close.Props &
+161 │   Pick<React.ComponentProps<typeof Button>, "variant" | "size">) {
+162 │   return (
+163 │     <AlertDialogPrimitive.Close
+164 │       data-slot="alert-dialog-cancel"
+165 │       className={cn(className)}
+166 │       render={<Button variant={variant} size={size} />}
+167 │       {...props}
+168 │     />
+169 │   )
+170 │ }
+171 │ 
+172 │ export {
+173 │   AlertDialog,
+174 │   AlertDialogAction,
+175 │   AlertDialogCancel,
+176 │   AlertDialogContent,
+177 │   AlertDialogDescription,
+178 │   AlertDialogFooter,
+179 │   AlertDialogHeader,
+180 │   AlertDialogMedia,
+181 │   AlertDialogOverlay,
+182 │   AlertDialogPortal,
+183 │   AlertDialogTitle,
+184 │   AlertDialogTrigger,
+185 │ }
+=== src/components/ui/textarea.tsx
+ 1 │ import * as React from "react"
+ 2 │ import { cn } from "cn"
+ 3 │ 
+ 4 │ function Textarea({ className, ...props }: React.ComponentProps<"textarea">) {
+ 5 │   return (
+ 6 │     <textarea
+ 7 │       data-slot="textarea"
+ 8 │       className={cn(
+ 9 │         "flex field-sizing-content min-h-16 w-full rounded-lg border border-input bg-background px-3 py-2 text-base transition-colors outline-none placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:bg-input/50 disabled:opacity-50 aria-invalid:border-destructive aria-invalid:border-2 dark:bg-input/30 dark:disabled:bg-input/80 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40",
+10 │         className
+11 │       )}
+12 │       {...props}
+13 │     />
+14 │   )
+15 │ }
+16 │ 
+17 │ export { Textarea }
+=== src/components/ui/input.tsx
+ 1 │ import * as React from "react"
+ 2 │ import { Input as InputPrimitive } from "@base-ui/react/input"
+ 3 │ import { cn } from "cn"
+ 4 │ 
+ 5 │ function Input({ className, type, ...props }: React.ComponentProps<"input">) {
+ 6 │   return (
+ 7 │     <InputPrimitive
+ 8 │       type={type}
+ 9 │       data-slot="input"
+10 │       className={cn(
+11 │         "h-11 w-full min-w-0 rounded-lg border border-input bg-background px-3 py-1 text-base transition-colors outline-none file:inline-flex file:h-6 file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-input/50 disabled:opacity-50 aria-invalid:border-destructive aria-invalid:border-2 dark:bg-input/30 dark:disabled:bg-input/80 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40",
+12 │         className
+13 │       )}
+14 │       {...props}
+15 │     />
+16 │   )
+17 │ }
+18 │ 
+19 │ export { Input }
+=== src/components/ui/switch.tsx
+ 1 │ import { Switch as SwitchPrimitive } from "@base-ui/react/switch"
+ 2 │ import { cn } from "cn"
+ 3 │ 
+ 4 │ function Switch({
+ 5 │   className,
+ 6 │   size = "default",
+ 7 │   ...props
+ 8 │ }: SwitchPrimitive.Root.Props & {
+ 9 │   size?: "sm" | "default"
+10 │ }) {
+11 │   return (
+12 │     <SwitchPrimitive.Root
+13 │       data-slot="switch"
+14 │       data-size={size}
+15 │       className={cn(
+16 │         "peer group/switch relative inline-flex shrink-0 items-center rounded-full border border-transparent transition-colors outline-none group-has-[:focus-visible]/field-label:border-transparent group-has-[:focus-visible]/field-label:ring-0 after:absolute after:-inset-x-3 after:-inset-y-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 data-[size=default]:h-6 data-[size=default]:w-10.5 data-[size=sm]:h-[14px] data-[size=sm]:w-[24px] dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 data-checked:bg-primary data-unchecked:bg-input dark:data-unchecked:bg-input/80 data-disabled:cursor-not-allowed data-disabled:opacity-50",
+17 │         className
+18 │       )}
+19 │       {...props}
+20 │     >
+21 │       <SwitchPrimitive.Thumb
+22 │         data-slot="switch-thumb"
+23 │         className="pointer-events-none block rounded-full bg-background ring-0 transition-transform motion-reduce:transition-none group-data-[size=default]/switch:size-5 group-data-[size=sm]/switch:size-3 group-data-[size=default]/switch:data-checked:translate-x-5 group-data-[size=sm]/switch:data-checked:translate-x-[calc(100%-2px)] dark:data-checked:bg-primary-foreground group-data-[size=default]/switch:data-unchecked:translate-x-0.5 group-data-[size=sm]/switch:data-unchecked:translate-x-0 dark:data-unchecked:bg-foreground"
+24 │       />
+25 │     </SwitchPrimitive.Root>
+26 │   )
+27 │ }
+28 │ 
+29 │ export { Switch }

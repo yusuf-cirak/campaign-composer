@@ -1,0 +1,520 @@
+## 8. HTTP API
+
+| Yöntem | Yol | İş |
+|---|---|---|
+| POST | `/api/campaigns` | İstekten kampanya oluşturur |
+| GET | `/api/meta` | Çalışma modu, örnek istekler ve örnek talimatlar |
+| GET | `/api/campaigns`, `/api/campaigns/:id` | Yalnızca kendi kampanyaları |
+| GET | `/api/campaigns/:id/events` | SSE |
+| POST | `/api/campaigns/:id/audience/revise` | Kitleyi talimatla değiştirir |
+| POST | `/api/campaigns/:id/content/generate` | Seçili kanalların eksik metinlerini tek çağrıda üretir |
+| POST | `/api/campaigns/:id/content/:channel/revise` | Metni talimatla değiştirir |
+| POST | `/api/campaigns/:id/generations/:generationId/retry` | Başarısız üretimi yeniden kuyruğa koyar |
+| PATCH | `/api/campaigns/:id/content/:channel` | Elle düzenler |
+| PATCH | `/api/campaigns/:id/channels` | Kanalları değiştirir |
+| POST | `/api/campaigns/:id/acknowledge-unsupported` | Desteklenmeyen koşulları onaylar |
+| PATCH | `/api/campaigns/:id/audience` | "Kapalı adresleri de dene" anahtarını değiştirir, yeni sayıyı döner |
+| POST | `/api/campaigns/:id/launch` | Başlatır |
+| POST | `/api/campaigns/:id/channels/:channel/cancel` | Gönderimi iptal eder, geri alınamaz |
+
+- `GET /api/campaigns`, son 50 kampanyayı yeniden eskiye sıralar.
+- Liste her kampanya için istek, `created_at`, kanallar ve durum döner. Alıcıları hazırlanmışsa kanal başına `target_count` da gelir; taslak için kitle sorgusu çalışmaz.
+- Test modunda örnek dışı metin 422 `test_mode_example_only` alır (§5, Test modu).
+- Kampanya oluşturma, `content/generate`, iki `revise` ve `acknowledge-unsupported` AI çağrısı başlatabildiği için `Idempotency-Key` ister (§5).
+- Başlatılmamış kampanyayı değiştiren her istek `version` taşır, eskiyse 409 döner. İptal isteğinin koşulu kanalın durumudur (§6).
+- Kitle değişirse desteklenmeyen koşul onayı sıfırlanır.
+- Başkasının kampanyası 404 döner.
+- Cookie `HttpOnly` ve `SameSite=Strict`'tir; `GET /api/meta` ve kampanya oluşturma verir. Cookie yoksa liste boş, kampanya 404 döner.
+- Değiştiren isteklerde `Origin`, isteğin `Host` değeriyle aynı değilse 403 döner. `Origin` yoksa istek kabul edilir; tarayıcı `POST` ve `PATCH`'te onu hep yollar. nginx `Host` başlığını port dahil olduğu gibi geçirir.
+- Bütün başarılı istekler 200 döner.
+- İstek metni en fazla 2.000, talimat en fazla 500 karakterdir (Unicode). Boş veya uzun metin 400, 64 KB'tan büyük gövde 413 alır.
+- `/livez`, `/readyz` ve `/metrics` web adresinden değil, servislerin kendi yerel portlarından açılır. Adresler README'de yazar.
+
+### `GET /api/campaigns/:id`
+
+```json
+{
+  "id": "0199…", "prompt": "…", "status": "sending", "version": 7,
+  "server_time": "…",
+  "rejection_reason": null,
+  "failure": null,
+  "generation": {"id": "0199…", "kind": "content", "status": "running", "run": 1, "restarted": false, "error": null},
+  "audience": {
+    "description": "Son 30 günde sepetine ürün ekleyen …",
+    "everyone": false,
+    "unique_recipients": 6200,
+    "include_blocked": false,
+    "unsupported": [], "unsupported_acknowledged": false
+  },
+  "channels": [
+    {
+      "channel": "sms", "enabled": true, "recipients": 3000,
+      "blocked": [{"reason": "landline", "count": 7}],
+      "content": {"text": "…", "opt_out_text": "…", "issues": [{"field": "text", "code": "too_long", "severity": "error"}]},
+      "delivery": {
+        "status": "cancelling", "target": 3000,
+        "counts": {"delivered": 612, "awaiting": 88, "pending": 2063, "retry": 9, "skipped": 14, "failed": 214, "unconfirmed": 0},
+        "reasons": [{"status": "failed", "reason": "content_rejected", "count": 200}],
+        "wait": null,
+        "cancel_reason": "content_rejected"
+      }
+    }
+  ]
+}
+```
+
+- `generation` süren üretimdir; süren yoksa sonuncusudur. `kind`: `rule`, `content`, `audience_revision`, `sms_revision`, `email_revision`. `status` değerleri `ai_calls` ile aynıdır. `run`, `runs` değeridir; ilk çalıştırmadan önce 0'dır. `restarted`, son denemenin ilk çalıştırması yarıda kaldıysa `true`'dur.
+- `failure`: `{"stage": "rule" | "expansion", "code": "…"}`. `wait`: `{"reason": "rate_limited" | "unavailable" | "auth", "until": "…"}`.
+- `delivery` başlatmadan önce, `content` metin yokken `null`'dır. `failure`, `wait` ve `cancel_reason` yalnızca geçerliyken doludur. `delivery.status`: `sending`, `cancelling`, `cancelled`, `completed`.
+- Email'in `content` alanları: `subject`, `heading`, `paragraphs`, `button_text`, `button_url`, `opt_out_text`, `issues`. `issues[].severity`: `error` başlatmayı engeller, `warning` engellemez.
+- `issues[].code`: `too_long`, `empty`, `unknown_variable`, `link_not_allowed` hatadır; `discount_changed` uyarıdır. `blocked[].reason`: `landline`, `invalid_format`, `unknown_number`, `mailbox_not_found`. Ekran bilmediği kodda genel bir açıklama gösterir.
+- `delivery.reasons[].reason`, duruma göre:
+  - `skipped`: `consent_revoked`, `rule_mismatch`, `address_blocked`, `cancelled`
+  - `failed`: `landline`, `invalid_format`, `unknown_number`, `mailbox_not_found`, `mailbox_full`, `unreachable`, `content_rejected`, `recipient_rejected`, `unrecognized_error`, `unresolved_variable`, `unknown_outcome`, `expired`
+  - `unconfirmed`: `no_result`
+- `cancel_reason`: pazarlamacı iptal ettiyse `user`, sistem iptal ettiyse `content_rejected` veya `request_rejected`.
+- Yedi sayıyı backend hazır verir, toplamları her yanıtta `target` değerine eşittir; ekran gönderim durumlarını toplamaz. Neden kodlarının Türkçesi ekrandadır, bilinmeyen kodlar "Diğer nedenler" altında toplanır.
+- Gövdeler: `cancel` `{}`; `retry` `{"run": 2}` (ekranda görülen numara, eskiyse 409 `stale_version`); kampanya oluşturma `{"prompt"}`; `revise` `{"version", "instruction"}`; `content/generate`, `acknowledge-unsupported` ve `launch` `{"version"}`; `channels` `{"version", "channels"}`; `audience` `{"version", "include_blocked"}`.
+- Elle düzenleme `version` ile yalnızca yazılabilen alanları taşır ve hepsi zorunludur. SMS: `text`. Email: `subject`, `heading`, `paragraphs`, `button_text`.
+- Kampanyayı değiştiren her istek, commit'ten sonraki tam durumu döner.
+- `unsupported`, desteklenmeyen koşulların Türkçe metinlerinin listesidir.
+- `server_time`, durumun veritabanından okunduğu andır (DB saati). Geri sayımı bilgisayarın yanlış saatinden korur; ekran, gösterdiğinden eski `server_time` taşıyan durumu atar. Tek başına değişmesi `state` olayı yollatmaz.
+
+### `GET /api/campaigns` ve `GET /api/meta`
+
+- Liste öğesi: `id`, `prompt`, `status`, `created_at`, `channels` (`channel` ve `target`; taslakta `target` `null`'dır).
+- Meta: `mode` (`test` veya `live`), `example_prompts` (`title`, `text`), `example_instructions` (`audience`, `sms`, `email`; her biri metin listesi).
+
+### Hata yanıtları
+
+Gövde: `{"code": "…"}`; 500'de ayrıca `trace_id` bulunur. Fiber'ın kendi hataları da bu biçimdedir. İç hata metni dönmez.
+
+| HTTP | Kodlar |
+|---|---|
+| 400 | `invalid_request` |
+| 403 | `forbidden` (`Origin` yanlış) |
+| 404 | `not_found` |
+| 409 | `generation_in_progress`, `stale_version`, `already_launched`, `not_editable`, `channel_state_changed`, `invalid_key` |
+| 422 | `test_mode_example_only`, `not_launchable` |
+| 413 | `too_large` |
+| 429 | `rate_limited` |
+| 500 | `internal` |
+
+- `not_editable`: `rejected` veya `failed` kampanya değiştirilmek istendi. `not_launchable`: metin hatalı, kitle 0 veya koşul onaylanmamış.
+- Birden çok neden varsa sıra `already_launched`, `not_editable`, `generation_in_progress`, `stale_version`'dır, çünkü ekran `stale_version` alınca değişikliği bir kez yeniden yollar.
+- Koşullu `UPDATE` satır değiştirmezse kampanya bir kez okunur ve aynı `domain` kontrolü nedeni bulur; kontrol temizse `stale_version` döner. Yazma tekrarlanmaz.
+- Ekran 409 alınca güncel durumu ister.
+
+### SSE olayları
+
+| Olay | `id` | İçerik |
+|---|---|---|
+| `state` | Yok | `GET /api/campaigns/:id` ile aynı tam durum. Her bağlantının ilk olayıdır, sonra her değişiklikte gelir |
+| `draft` | `{üretim}.{çalıştırma}.{Valkey kayıt ID'si}` | `run`, `field`, `delta` ve `replay`. `replay`, bağlantı açılırken gönderilen eski parçalarda `true`'dur; ekran bunları harf harf oynatmadan gösterir. `field`: `sms.text`, `email.subject`, `email.heading`, `email.paragraphs.N`, `email.button_text` |
+| `draft_reset` | Yok | Ekrandaki taslağı siler; `run` ve `restarted` taşır. `restarted` `true` ise ekran yazımın baştan başladığını yazar |
+| `ping` | Yok | 15 saniyede bir. Yorum satırı değil olaydır, çünkü JavaScript yorum satırını göremez |
+
+- `state` olayından sonra süren üretim varsa taslak gelir. `Last-Event-ID` süren üretimin süren çalıştırmasına aitse yalnızca sonraki parçalar gider. Başlık yoksa, eski çalıştırmaya aitse veya kayıt bulunamıyorsa önce `draft_reset`, sonra taslağın tamamı gider.
+- `state`, `ping` ve `draft_reset` olaylarının kimliği yoktur; devam noktasını bozmazlar.
+- `state` üretimin bittiğini söyledikten sonra o üretimin taslağı yollanmaz.
+- Yeni bağlantının ilk `state` olayı, bir saniyeden yeni ortak okuma varsa odur, yoksa taze okumadır.
+- Kampanya 10 saniye boyunca Postgres'ten okunamazsa `api` onun akışlarını kapatır; tek bir hatalı okuma akışı kapatmaz.
+- Her yazmanın süresi 10 saniyedir; okumayan istemcinin akışı kapanır. Kimlik başına en fazla 20 akış açılır, fazlası 429 alır.
+- Sunucu kopan tarayıcıyı ancak yazınca fark eder. Bu yüzden 2 saniyede bir yorum satırı da yollar; yoksa kapanan sekme 20 akışlık hakkı bir sonraki `ping`'e kadar tutardı. Ekran bu satırları görmez. İstek timeout'u bu yola uygulanmaz.
+- Ekranın yeniden bağlanma, sekme ve cache kuralları D52'dedir.
+
+### D40. Tekrarı satırın kendi durumu önler
+**Karar:** AI çağrısı başlatan her niyet için ekran bir UUIDv7 üretir ve `Idempotency-Key` olarak yollar. Backend bu değeri açtığı satırın ID'si yapar. Ne yapılacağını satırın durumu belirler:
+
+| Gelen istek | Durum | Sonuç |
+|---|---|---|
+| Aynı key | Üretim sürüyor veya bitti | Kampanyanın güncel hali döner, yeni çağrı yok |
+| Tekrar dene | Üretim başarısız, çalıştırma numarası güncel | Aynı satır yeniden kuyruğa girer |
+| Tekrar dene | Çalıştırma numarası eski | Reddedilir; geç gelen ikinci istek yeni çağrı açmaz |
+| Başka kampanyanın veya işlemin key'i | Herhangi biri | Reddedilir |
+| Yeni key | Üretim sürüyor | Reddedilir |
+| Yeni key | Üretim bitti | Niyet yenidir, kabul edilir |
+| Herhangi biri | Kampanya başlatıldı | Reddedilir; kampanya bir daha değişmez ve gönderilmez |
+
+Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte yapılır, sonra tek transaction'da `version` koşullu `UPDATE` ve River işi yazılır. Hiç satır değişmezse iş eklenmez.
+
+Üretim sürerken elle düzenleme, kanal değiştirme ve başlatma da reddedilir. Butonun kapanması yalnızca görsel kolaylıktır.
+
+**Neden:** ID ile kayıt aynı satırda olduğu için ayrışamaz; tekilliği primary key garanti eder. Pazarlamacı aynı talimatı bilerek yeniden isteyebilir. Üretim sırasında düzenlemeye izin verilseydi AI sonucu elle yazılanı ezebilir veya eski metin gönderilebilirdi.
+
+**Diğer katmanlar:** Elle düzenleme `version`, başlatma `status`, River işleri satır durumu, mesajlar `deliveries` satırı ile korunur. Ek key saklanmaz.
+
+**Elenen seçenekler:** [ADR 0014](docs/adr/0014-idempotency-satir-durumu.md)
+
+### D13. Kişi, izin verdiği her seçili kanaldan bir mesaj alır
+**Karar:** `deliveries` üzerindeki unique key: `campaign_id + customer_id + channel`.
+
+**Neden:** "Aynı mesaj iki kez gitmez" kuralını uygulama kodu değil, veritabanı garanti eder.
+
+### D15. Arka plan işleri River ile Postgres'te çalışır
+**Karar:** Kampanya durumu ve "alıcıları hazırla" işi aynı transaction'da yazılır. İşleri [River](https://github.com/riverqueue/river) yürütür. Hangfire gibi, uygulamanın kendi veritabanını kullanan açık kaynaklı bir Go kütüphanesidir. Şu işler River'dadır: AI üretimi (D27), alıcı hazırlama, gönderim zinciri (D19), webhook olaylarının işlenmesi ve kontrol işi (D43), temizlik ve izin değiştirici.
+
+**Neden:** İş ile durum [birlikte kaydedilir veya birlikte iptal olur](https://riverqueue.com/docs/transactional-enqueueing). Başlatılan kampanya kaybolmaz. Kendi kuyruğumuzu, outbox tablomuzu ve zamanlayıcımızı yazmayız.
+
+**Kurallar:**
+- River bir işi [birden çok kez çalıştırabilir](https://riverqueue.com/docs/reliable-workers). Bütün işler tekrar çalışmaya dayanıklı yazılır.
+- River yarıda kalan **işi** tekrar başlatır. Hangi **mesajın** tekrar gönderileceğine D21 ve D22'ye göre bizim kodumuz karar verir. AI'ın yeniden çağrılıp çağrılmayacağına da bizim kodumuz karar verir (D27).
+- River çöken bir işi varsayılan olarak [1 saat sonra](https://riverqueue.com/docs/maintenance-services) kurtarır. Bizde gönderim işinin zaman aşımı 30 saniye, kurtarma süresi 60 saniyedir. Alıcı hazırlama işinin zaman aşımı 5 dakikadır.
+
+**Bilinen sınır:** River henüz 1.0 değildir (v0.51.3, 18 Aralık 2026). Sürüm sabitlenir. Zincir, çökme ve kilit davranışı denendi ([ADR 0028](docs/adr/0028-kilit-sirasi.md)).
+
+**Elenen seçenekler:** [ADR 0005](docs/adr/0005-river-secildi-nats-cikarildi.md)
+
+### D16. Kişi kaydı `deliveries` tablosudur, NATS kullanılmaz
+**Karar:** Her kişi ve kanal için `deliveries` tablosunda bir satır vardır. Bu tablo kime ne olduğunun kaydıdır; işi worker'lara River dağıtır.
+
+**Neden:** NATS yalnızca üç haber taşıyordu. Bunun için ek servis ve outbox gerekirdi.
+
+**Elenen seçenekler:** [ADR 0005](docs/adr/0005-river-secildi-nats-cikarildi.md)
+
+### D18. Kişileri hazırlama işi tekrar çalışabilir
+**Karar:** Kişiler, kanallar, sayaçlar, kampanyanın `sending` durumu, `expanded_at` ve ilk gönderim işi tek transaction'da yazılır. Yarıda kalan hazırlamadan geriye hiçbir şey kalmaz. Bu sırada kitlesi 0'a düşen kanal, hedef 0 ile hemen `completed` olur.
+
+**Neden:** "Bu kampanyanın bir kaydı varsa iş yapılmıştır" kontrolü, yazma yarıda kesilirse kalan kişileri sessizce kaybeder. 10.000 müşteride iki kanalın yazılması 256 ms sürdü ([ölçüm](docs/adr/0028-kilit-sirasi.md)); sayfalara bölmek gerekmez.
+
+### D55. Gönderim sırasında önce kampanya kanalı kilitlenir
+**Karar:** Başlatılmış kampanyanın gönderimlerini değiştiren her transaction önce `campaign_channels` satırını kilitler. Satırlar kilit alındıktan sonra, ayrı bir sorguyla okunur; yeni duruma `domain` içindeki saf bir fonksiyon karar verir.
+
+- Bütün tablolar için tek kilit sırası vardır ([spec §6](docs/spec.md)).
+- Kanalı ve kampanyayı kapatan kontrolü, kanalı kilitleyen her transaction en sonda yapar.
+- Provider ve AI çağrılırken açık transaction yoktur.
+- Hazırlık ekranındaki düzenlemeler kilitle değil, `version` ile korunur (D40).
+- Takılan kampanyayı arayan onarım işi yazılmaz; açık kanalda her zaman yapılacak iş kaldığı testlerde tek sorguyla kanıtlanır.
+
+**Neden:** Kilit olmadan son iki sonuç aynı anda gelince iki iş de öbürünü sürüyor sanır; denemede 500 kampanyanın 499'u `sending` durumunda kaldı, kilitle hiçbiri kalmadı. Kanal ayrıca iptal edildikten sonra kişi yeniden sıraya dönemez. Onarım işi, kilit hatasını gizlerdi.
+
+**Bilinen sınır:** Aynı kampanya kanalının işleri birbirini bekler. Saniyede 100 sonuç gelirken 100 kişinin yazılması p99 7,3 ms yerine 8,9 ms sürdü.
+
+**Elenen seçenekler:** [ADR 0028](docs/adr/0028-kilit-sirasi.md)
+
+### D48. Hazırlık ekranı üretim bitene kadar bekler
+**Karar:**
+- **`generating` yalnızca ilk kural çağrısıdır.** Kural geçerliyse kampanya `ready` olur. İçerik hatası bütün sayfada değil, yalnızca metin kartlarında görünür.
+- **Anahtarlar AI çağrısı başlatmaz.** Kanal veya kapalı adres anahtarı metni eksik bırakırsa kart **Metni üret** düğmesi gösterir. Düğme bütün eksik metinleri tek çağrıda üretir. Kapatılan kanalın metni saklanır.
+- **Üretim sürerken** diğer kartlara yazılabilir, ama kaydetme, talimat, anahtarlar ve başlatma bitene kadar kapalıdır. Beklerken basılan işlem sıraya alınmaz.
+- **Elle düzenleme** Kaydet ve Vazgeç ile yapılır. Kaydedilmemiş değişiklik varken başlatma ve o kartın talimatı kapalıdır; sayfadan çıkmak onay ister.
+- **409 gelince** yazılan metin silinmez. Başlatma hiçbir zaman otomatik tekrarlanmaz.
+- **Başlat** ve **İptal et** onay penceresi ister.
+
+**Neden:** Hazır kitle, içerik hatası yüzünden kaybolmamalıdır. Bir anahtar habersiz para harcamamalıdır. Sıraya alınan işlem, AI'ın yeni metni görülmeden onu silebilir veya binlerce kişiye gönderebilirdi. Otomatik kayıt, üretimle ve `version` ile sürekli çakışırdı.
+
+**Ayrıntı:** [Ekranların durumları ve akışı](docs/wayfinder/frontend/issues/01-ekran-durumlari.md)
+
+### D50. Hazırlık önce canlı yazılır, sonra üç adımda kontrol edilir
+**Karar:**
+- **Canlı yazım:** İstek gönderilince kitle, SMS ve email aynı ekranda açılır ve sırayla dolar: önce kitle, sonra SMS, sonra email. Yazılan metin hep görünür; dar ekranda sayfa yazıyı izler, pazarlamacı kaydırınca bırakır. Yazım bitince ekran kendiliğinden değişmez.
+- **Daktilo görünümü:** Gelen metin parçası ekrana birkaç harflik adımlarla dökülür. Gelmemiş metin gösterilmez.
+- **Üç adım:** 1 Kitle, 2 Mesajlar (SMS ve email yan yana), 3 Kontrol. Adımların durumu üstte hep görünür, geri dönmek serbesttir. İleri gidilemiyorsa nedeni düğmenin yanında yazar.
+- **Kart düğmeleri:** Metnin altında **Düzenleme iste** ve **Elle düzelt** durur; kitle kartında yalnızca **Düzenleme iste** vardır. Talimat kutusu ve örnekleri **Düzenleme iste**'ye basınca açılır, kapatılınca yazılan kaybolmaz. Düğmeler yazım bitince canlı ekranda da görünür.
+- **Kaydırma:** Masaüstünde sayfa kaymaz, uzun içerik kendi kartında kayar. Küçük pencerede ve telefonda sayfa kayabilir.
+- **Başlatma:** Son metinler, sayılar ve uyarılar Kontrol adımındadır. Onay penceresi yalnızca sayıyı, mesajın geri alınamayacağını ve **Vazgeç** ile **Gönder** düğmelerini gösterir.
+
+**Neden:** Metnin yazılışı canlı görünmelidir; yalnızca adımlar olsaydı pazarlamacı 1. adımdayken metinler görünmeden yazılırdı. Sıralı akış tek AI çağrısıyla olur. Onay penceresi kalır, çünkü **Kontrole geç** ve **Gönderimi başlat** aynı yerdedir; çift tıklama gönderimi başlatmamalıdır.
+
+**Elenen seçenekler:** [ADR 0023](docs/adr/0023-hazirlik-yerlesimi.md)
+
+### D38. Kod tek projedir, clean architecture kullanır
+**Karar:** Dört katman vardır: `domain`, `application`, `infrastructure`, `presentation`. Bağımlılık içe doğrudur; somut servisleri interface'lere yalnızca `cmd` bağlar. Use case'ler `composer`, `campaign` ve `delivery` paketlerindedir, `domain` tek pakettir. `api`, `worker` ve `mock-provider` ayrı programlardır.
+
+- Interface'i kullanan use case paketi tanımlar; tablo başına repository yazılmaz.
+- Use case transaction görmez. Değişikliğin tamamını tek metotla kaydeder; transaction `infrastructure/postgres` içinde pgx ile yazılır, ORM kullanılmaz.
+- Bağımlılık yönünü `make test` içindeki bir Go testi denetler.
+- Modular monolith yapılmaz. Design pattern yalnızca somut bir sorunu çözüyorsa kullanılır.
+
+**Neden:** Webhook işleme tek transaction'da gönderime, sayaca, izne, kapalı adrese ve kampanyaya yazar; alanlara bölünmüş bir düzen bunu böler. Kayıt tek metotta olunca, bir yazmanın yanlışlıkla transaction dışında kalıp zinciri koparması önlenir.
+
+**Kod düzeni:** [docs/design/backend.md](docs/design/backend.md)
+
+**Elenen seçenekler:** [ADR 0012](docs/adr/0012-modular-monolith.md)
+
+### D54. Durumu olan dört nesne vardır, geçiş kuralı yalnızca Go kodundadır
+**Karar:** Kampanya, üretim, kampanya kanalı ve gönderim. Müşteri nesne değildir; yalnızca seçilir ve okunur.
+
+- **Kopya yoktur:** Başlatılmış kampanya değişmediği için kuralı ve metni ikinci bir tabloya kopyalanmaz.
+- **Durum olayı yoktur:** Kampanyanın durumu, onu değiştiren transaction'da yazılır.
+- **Geçişler:** Hangi durumdan hangisine geçileceğine `domain` karar verir. SQL yalnızca satırın hâlâ okunan durumda olduğunu kontrol eder.
+- **Çelişkili durum kurulamaz:** Kampanya, üretim ve kanalda durum yalnızca metotlarla değişir. Atlanma ve başarısızlık nedenleri ayrı tiplerdir.
+- **Toplu değişiklik:** Sonuç kişiye göre değişiyorsa satırlar gruplarla okunur ve `domain` karar verir. Herkeste aynıysa yalnızca SQL çalışır.
+- **Kurala uymayan metin** saklanır ve gösterilir, ama kampanya başlatılamaz. Sorunlar saklanmaz, her okumada hesaplanır. İstenenden farklı indirim yalnızca uyarıdır.
+- **Başarısız kampanya** hangi aşamada kaldığını saklar. Alıcı hazırlama kendiliğinden 5 kez denenir; sonra kampanya kesin olarak `failed` olur ve **Tekrar dene** çalışmaz.
+
+**Neden:** Kural tek yerde olunca kod ile SQL ayrışamaz. Durum olayla değişseydi mesajlar giderken ekranda "Alıcılar hazırlanıyor" yazabilirdi. Aşama bilinmeseydi, eski bir başarısız üretimi yeniden denemek başlatılmış kampanyayı canlandırıp AI'a para harcatabilirdi.
+
+**Elenen seçenekler:** [ADR 0027](docs/adr/0027-domain-modeli.md)
+
+# Frontend'in backend'den beklediği değişiklikler
+
+Arayüz sahte API'yle bitirilirken ortaya çıkan ve backend yazılırken uygulanması gereken işler. API'nin tek kaynağı [spec.md](../spec.md)'dir; alan ve kodlar oradadır. Burada yalnızca **ne yapılacağı, yapılmazsa ekranda ne bozulacağı ve hangi ticket'ta yapılacağı** yazar. İş bitince satır işaretlenir.
+
+## Sözleşmeye eklenenler
+
+Spec §8'e yazıldı, backend bu adları üretmelidir.
+
+- [x] **`issues[].code`**: `too_long`, `empty`, `unknown_variable`, `link_not_allowed`, `discount_changed`. Ticket [05](../issues/05-icerik-uretimi.md).
+- [ ] **`blocked[].reason`**: `landline`, `invalid_format`, `unknown_number`, `mailbox_not_found`. Ticket [21](../issues/21-kapali-adresler.md).
+- [ ] **`delivery.reasons[].reason`**: Atlanan, başarısız ve doğrulanamayanların kodları. Bilinmeyen kod ekranda "Diğer nedenler" olur, sayı kaybolmaz. Ticket [11](../issues/11-izin-degisimi.md), [12](../issues/12-provider-hatalari.md), [19](../issues/19-teslim-sonucu.md), [20](../issues/20-iptal.md).
+- [ ] **`unrecognized_error` ve `unresolved_variable`**: Yeni başarısızlık nedenleri. Türkçe metinleri [23](../issues/23-web-yeni-sozlesme.md)'te eklenir. Ticket [10](../issues/10-gonderim.md), [19](../issues/19-teslim-sonucu.md).
+- [x] **`draft.replay`**: Bağlantı açılırken gönderilen eski parçalarda `true`. Yoksa yenilenen sayfa metni baştan harf harf yazar. Ticket [05](../issues/05-icerik-uretimi.md).
+- [ ] **`cancel`**: Gövdesi `{}`. Yanıtta `delivery.status` `sending`, `cancelling`, `cancelled` veya `completed`, neden `delivery.cancel_reason` alanındadır. Ticket [20](../issues/20-iptal.md).
+
+## Davranışlar
+
+- [ ] **`server_time`, verinin veritabanından okunduğu andır (DB saati), yanıtın gönderildiği an değil.** Ekran, elindekinden eski `server_time` taşıyan durumu atar. Gönderilme anı yazılırsa **İptal et**'ten önce okunmuş bir SSE durumu, sonra geldiği için kanalı bir saniyeliğine yeniden "Gönderiliyor" gösterir. Ticket [14](../issues/14-canli-takip.md).
+- [ ] **Durum ve sayılar aynı anlık görüntüden okunur** (tek sorgu veya `REPEATABLE READ`). İki ayrı sorguda araya giren gönderim, yedi sayının toplamını hedeften farklı yapar. Ticket [14](../issues/14-canli-takip.md).
+- [ ] **`GET /api/campaigns/:id` her zaman Postgres'ten okur**, saniyelik SSE okumasının sonucunu paylaşmaz. Ekran her değişiklikten sonra bu yanıtı ister ve kendi değişikliğini görmelidir. Ticket [14](../issues/14-canli-takip.md).
+- [ ] **Durum değiştiren her istek, işlem commit olduktan sonra kampanyanın tam halini döner.** Farklı gövde, işlem başarılı olsa da ekranda hata gösterir. Ticket [04](../issues/04-istekten-kitleye.md), [06](../issues/06-duzenleme.md), [20](../issues/20-iptal.md).
+- [ ] **`wait` yalnızca bekleyeni olan `sending` kanalda doludur.** 401 ve 403'te `until` sonraki deneme anıdır ve her denemede ilerler. Ticket [12](../issues/12-provider-hatalari.md).
+- [ ] **Tamamlanan kampanyada SSE açık kalır**, `awaiting` 0 olana kadar değişiklik yollar. Bağlantıyı ekran kapatır. Ticket [14](../issues/14-canli-takip.md).
+- [x] **Her hata yanıtı `{"code": "…"}` gövdesi taşır**, istek sınırı (429) dahil. Ticket [02](../issues/02-proje-iskeleti.md).
+
+## Kurulum
+
+- [x] **nginx, `/events` yolunda tamponlama yapmaz** (`proxy_buffering off`) ve okuma zaman aşımı 15 saniyelik `ping`'den uzundur. Yoksa canlı ekran susar ve her 35 saniyede yeniden bağlanır. Ticket [02](../issues/02-proje-iskeleti.md).
+- [x] **nginx, bilinmeyen yolda `index.html` döner.** `/campaigns/:id` adresi yenilenince 404 olmamalıdır. Ticket [02](../issues/02-proje-iskeleti.md).
+- [x] **Go testi örnek yanıtlar üretir**, bunlar `web/src/api/schema.ts` ile denetlenir (D53). Web tarafı hazır (`contract.test.tsx`), dosyaları Go testi yazacak. Ticket [04](../issues/04-istekten-kitleye.md).
+- [x] **`web/` testi yolladığı istek gövdelerini `internal/contract/testdata/api/` altındaki örneklerle karşılaştırır**, Go testi aynı dosyaları okur (D60). Backend bilinmeyen alanı reddettiği için bir yazım farkı düğmeyi tamamen bozar. Web tarafı hazır (`contract.test.tsx`), Go tarafı bekliyor. Ticket [04](../issues/04-istekten-kitleye.md).
+
+## Ekranda değişecekler
+
+Bu işler bitti: [22](../issues/22-web-testleri-jsdom.md) ve [23](../issues/23-web-yeni-sozlesme.md).
+web/src/api/contract.test.tsx:101:  launch: {
+web/src/flow.test.tsx:17:test('from request to launch and cancel with the keyboard alone', async () => {
+web/src/steps.test.tsx:4:import { audienceBlockers, launchBlockers, smsSize } from '@/lib/preparation'
+web/src/steps.test.tsx:66:test('an open edit closes the launch and the instruction of its card', async () => {
+web/src/steps.test.tsx:192:test('nobody in the whole audience: the screen says so and the launch stays closed', () => {
+web/src/steps.test.tsx:198:  expect(launchBlockers(empty, [])).toContain('Bu kitlede kimse yok. Kitleyi değiştir.')
+web/src/steps.test.tsx:233:test('double clicking to the review never launches; the dialog starts on cancel', async () => {
+web/src/steps.test.tsx:235:  // The launch button takes the place of the clicked one, so the second click lands on it.
+web/src/steps.test.tsx:246:test('a double click on send launches once', async () => {
+web/src/steps.test.tsx:253:  expect(changes()).toEqual(['POST /launch'])
+web/src/steps.test.tsx:256:test('launching an outdated campaign asks again', async () => {
+web/src/steps.test.tsx:263:  expect(changes()).toEqual(['POST /launch'])
+web/src/steps.test.tsx:280:test('a lost launch answer shows what really happened, without a second launch', async () => {
+web/src/steps.test.tsx:285:  expect(changes()).toEqual(['POST /launch'])
+web/src/steps.test.tsx:288:test('a launch that never arrived is reported and not repeated', async () => {
+web/src/steps.test.tsx:290:  server.use(http.post('/api/campaigns/:id/launch', () => HttpResponse.error()))
+web/src/steps.test.tsx:294:  expect(changes()).toEqual(['POST /launch'])
+web/src/tracking.test.tsx:329:  expect(requestError(new ApiError(422, 'not_launchable'))).toMatch(/başlatılamaz/)
+./.cache/mod/golang.org/x/text@v0.45.0/collate/build/contract_test.go
+./.cache/mod/golang.org/x/text@v0.45.0/internal/colltab/contract_test.go
+./internal/presentation/httpapi/contract_test.go
+package test
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"os"
+	"os/exec"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gofiber/fiber/v3"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+
+	"smart-campaign-composer/internal/application/campaign"
+	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/application/delivery"
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/llm"
+	"smart-campaign-composer/internal/infrastructure/postgres"
+	"smart-campaign-composer/internal/infrastructure/river"
+	"smart-campaign-composer/internal/infrastructure/valkey"
+	"smart-campaign-composer/internal/presentation/httpapi"
+	"smart-campaign-composer/internal/presentation/worker"
+	"smart-campaign-composer/internal/test/testkit"
+)
+
+// The test program starts itself again as a second process when a test has to kill one.
+const (
+	roleEnv   = "SCC_TEST_ROLE"
+	dbEnv     = "SCC_TEST_DB"
+	valkeyEnv = "SCC_TEST_VALKEY"
+	aiEnv     = "SCC_TEST_AI"
+	addrEnv   = "SCC_TEST_ADDR"
+)
+
+func TestMain(m *testing.M) {
+	switch os.Getenv(roleEnv) {
+	case "":
+		os.Exit(m.Run())
+	case "worker":
+		must(runWorker(context.Background(), os.Getenv(dbEnv), os.Getenv(valkeyEnv), remoteAI{os.Getenv(aiEnv)}, zap.NewNop()))
+	case "api":
+		app, _, err := newAPI(context.Background(), os.Getenv(dbEnv), os.Getenv(valkeyEnv), stackOptions{log: zap.NewNop()})
+		must(err)
+		must(httpapi.Listen(app, os.Getenv(addrEnv))(context.Background()))
+	}
+}
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func openStore(ctx context.Context, url string) (*postgres.DB, func(), error) {
+	pool, err := postgres.Open(ctx, url)
+	if err != nil {
+		return nil, nil, err
+	}
+	jobs, err := river.NewJobs(pool)
+	return postgres.New(pool, jobs), pool.Close, err
+}
+
+func newAPI(ctx context.Context, url, cache string, o stackOptions) (*fiber.App, func(), error) {
+	log := o.log
+	const manyRequests = 1000 // tests create campaigns faster than people
+	store, closeStore, err := openStore(ctx, url)
+	if err != nil {
+		return nil, nil, err
+	}
+	client, err := valkey.Open(cache, log)
+	if err != nil {
+		return nil, nil, err
+	}
+	stop := func() { client.Close(); closeStore() }
+	return httpapi.New(httpapi.Options{
+		Log: log, IsLiveMode: o.isLive,
+		OwnerLimit: cmp.Or(o.ownerLimit, manyRequests), IPLimit: cmp.Or(o.ipLimit, manyRequests),
+		Composer:  composer.New(store, log, !o.isLive),
+		Campaigns: campaign.New(store),
+		Live:      campaign.NewLive(store, log, campaign.LiveTimings{Every: 100 * time.Millisecond, GiveUp: 2 * time.Second}),
+		Feed:      composer.NewFeed(valkey.NewDrafts(client), log),
+		Policy:    domain.ContentPolicy{AllowedDomains: []string{"magaza.example"}},
+		ButtonURL: "https://magaza.example/sepet",
+	}), stop, nil
+}
+
+func runWorker(ctx context.Context, url, cache string, ai composer.LLM, log *zap.Logger) error {
+	pool, err := postgres.Open(ctx, url)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	jobs, err := river.NewJobs(pool)
+	if err != nil {
+		return err
+	}
+	client, err := valkey.Open(cache, log)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	store := postgres.New(pool, jobs)
+	runner, err := river.NewClient(pool, log, river.ClientOptions{
+		Workers: worker.New(worker.Options{
+			Cleanup:   delivery.NewCleanup(store),
+			Generator: composer.NewGenerator(store, valkey.NewDrafts(client), ai, testBudget, log),
+		}),
+		Periodic:     worker.Periodic(),
+		PollInterval: 100 * time.Millisecond,
+	})
+	if err != nil {
+		return err
+	}
+	return river.Run(ctx, runner, 10*time.Second)
+}
+
+// scriptedAI answers with a function and remembers the calls.
+type scriptedAI struct {
+	mu     sync.Mutex
+	calls  []composer.Call
+	answer func(ctx context.Context, n int, call composer.Call) (string, error)
+}
+
+func (*scriptedAI) MostUSD(composer.Call) float64 { return 0.01 }
+
+func (a *scriptedAI) Write(ctx context.Context, call composer.Call, onText func(string)) (composer.Answer, error) {
+	a.mu.Lock()
+	a.calls = append(a.calls, call)
+	n := len(a.calls)
+	a.mu.Unlock()
+	if a.answer == nil {
+		return llm.Mock{}.Write(ctx, call, onText)
+	}
+	text, err := a.answer(ctx, n, call)
+	if err == nil {
+		onText(text)
+	}
+	return composer.Answer{Text: text, Usage: composer.Usage{Model: "scripted", InputTokens: 10, OutputTokens: 5, CostUSD: 0.001}}, err
+}
+
+func (a *scriptedAI) kinds() []domain.GenerationKind {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var kinds []domain.GenerationKind
+	for _, c := range a.calls {
+		kinds = append(kinds, c.Kind)
+	}
+	return kinds
+}
+
+func answers(texts ...string) func(context.Context, int, composer.Call) (string, error) {
+	return func(_ context.Context, n int, _ composer.Call) (string, error) {
+		return texts[min(n, len(texts))-1], nil
+	}
+}
+
+func toJSON(t testing.TB, v any) string {
+	t.Helper()
+	raw, err := json.Marshal(v, json.Deterministic(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+type stackOptions struct {
+	template testkit.Template
+	ai       composer.LLM
+	log      *zap.Logger
+	isLive   bool
+	noWorker bool
+	cache    string // the shared Valkey unless set
+	// AI requests per minute, unlimited unless set.
+	ownerLimit, ipLimit int
+}
+
+// stack is api and worker in this process over real Postgres and Valkey.
+type stack struct {
+	testing.TB
+	db     testkit.DB
+	addr   string
+	log    *zap.Logger
+	logged *lockedBuffer // what api and worker of this process log, unless the test brings its own logger
+}
+
+const (
+	testWait   = 60 * time.Second
+	testBudget = 5.0 // dollars a day
+)
+
+// memoryLog keeps the log lines so a test can read them.
+func memoryLog() (*zap.Logger, *lockedBuffer) {
+	kept := &lockedBuffer{}
+	return zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewDevelopmentEncoderConfig()), kept, zapcore.DebugLevel)), kept
+}
+
+func newStack(t testing.TB, o stackOptions) *stack {
+	t.Helper()
+	log, logged := memoryLog()
+	if o.log == nil {
+		o.log = log
+	}
+	if o.ai == nil {

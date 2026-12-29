@@ -1,0 +1,804 @@
+rivershared@v0.51.3/riversharedmaintenance/river_shared_maintenance.go:130:func (s *QueueMaintainerServiceBase) StaggerStart(ctx context.Context) bool {
+rivershared@v0.51.3/riversharedmaintenance/river_shared_maintenance.go-131-	if !s.staggerStartupDisabled {
+rivershared@v0.51.3/riversharedmaintenance/river_shared_maintenance.go-132-		serviceutil.CancellableSleep(ctx, randutil.DurationBetween(0*time.Second, 1*time.Second))
+rivershared@v0.51.3/riversharedmaintenance/river_shared_maintenance.go-133-	}
+rivershared@v0.51.3/riversharedmaintenance/river_shared_maintenance.go-134-	return ctx.Err() == nil
+rivershared@v0.51.3/riversharedmaintenance/river_shared_maintenance.go-135-}
+rivershared@v0.51.3/riversharedmaintenance/river_shared_maintenance.go-136-
+rivershared@v0.51.3/riversharedmaintenance/river_shared_maintenance.go-137-// StaggerStartupDisable sets whether the short staggered sleep on start up
+rivershared@v0.51.3/riversharedmaintenance/river_shared_maintenance.go-138-// is disabled. This is useful in tests where the extra sleep involved in a
+rivershared@v0.51.3/riversharedmaintenance/river_shared_maintenance.go-139-// staggered start up is not helpful for test run time.
+rivershared@v0.51.3/riversharedmaintenance/river_shared_maintenance.go-140-func (s *QueueMaintainerServiceBase) StaggerStartupDisable(disabled bool) {
+rivershared@v0.51.3/riversharedmaintenance/river_shared_maintenance.go-141-	s.staggerStartupDisabled = disabled
+rivershared@v0.51.3/riversharedmaintenance/river_shared_maintenance.go-142-}
+rivershared@v0.51.3/riversharedmaintenance/river_shared_maintenance.go-143-
+rivershared@v0.51.3/riversharedmaintenance/river_shared_maintenance.go-144-func (s *QueueMaintainerServiceBase) StaggerStartupIsDisabled() bool {
+rivershared@v0.51.3/riversharedmaintenance/river_shared_maintenance.go-145-	return s.staggerStartupDisabled
+rivershared@v0.51.3/riversharedmaintenance/river_shared_maintenance.go-146-}
+../river@v0.51.3/internal/rivercommon/river_common.go:21:// HotOperationTimeout attempts to standardize timeouts for some "hot"
+../river@v0.51.3/internal/rivercommon/river_common.go:29:const HotOperationTimeout = 10 * time.Second
+rivershared@v0.51.3/riverpilot/standard_pilot.go:37:	return timeoututil.WithTimeoutV(ctx, rivercommon.HotOperationTimeout, "StandardPilot.JobGetAvailable", func(ctx context.Context) (*riverdriver.JobGetAvailableResult, error) {
+895: 	// to shut down. In that situation, we want to finish fetching any jobs we are
+896: 	// in the midst of fetching, work them, and then stop. Otherwise we'd have a
+897: 	// risk of shutting down when we had already fetched jobs in the database,
+898: 	// leaving those jobs stranded. We'd then potentially have to release them
+899: 	// back to the queue.
+900: 	ctx := context.WithoutCancel(workCtx)
+901: 
+902: 	// Maximum size of the `attempted_by` array on each job row. This maximum is
+903: 	// rarely hit, but exists to protect against degenerate cases.
+904: 	const maxAttemptedBy = 100
+905: 
+906: 	var startedAt time.Time
+907: 	if len(p.metricEmitHooks) > 0 {
+908: 		startedAt = time.Now()
+909: 	}
+910: 
+911: 	res, err := p.pilot.JobGetAvailable(ctx, p.exec, p.state, &riverdriver.JobGetAvailableParams{
+912: 		ClientID:       p.config.ClientID,
+913: 		Kind:           p.fetchKind,
+914: 		MaxAttemptedBy: maxAttemptedBy,
+915: 		MaxToLock:      count,
+916: 		Now:            p.Time.NowOrNil(),
+917: 		Queue:          p.config.Queue,
+918: 		ProducerID:     p.id.Load(),
+919: 		Schema:         p.config.Schema,
+920: 	})
+921: 	if err != nil {
+922: 		fetchResultCh <- producerFetchResult{err: err}
+923: 		return
+924: 	}
+925: 	if res == nil { // tolerate a pilot returning a nil result when it locks no jobs
+926: 		res = &riverdriver.JobGetAvailableResult{}
+927: 	}
+928: 
+929: 	if len(p.metricEmitHooks) > 0 {
+930: 		p.emitMetric(ctx, &rivertype.HookMetricEmitParams{
+931: 			Metric: &rivertype.JobGetAvailableDurationMetric{
+932: 				Duration: time.Since(startedAt),
+933: 				Queue:    p.config.Queue,
+934: 			},
+935: 		})
+936: 		p.emitMetric(ctx, &rivertype.HookMetricEmitParams{
+937: 			Metric: &rivertype.JobGetAvailableCountMetric{
+938: 				Count: len(res.Jobs),
+939: 				Queue: p.config.Queue,
+940: 			},
+941: 		})
+942: 	}
+943: 
+944: 	fetchResultCh <- producerFetchResult{decodeErrors: res.DecodeErrors, jobs: res.Jobs}
+945: }
+319: func (p *producer) StartWorkContext(fetchCtx, workCtx context.Context) error {
+320: 	fetchCtx, shouldStart, started, stopped := p.StartInit(fetchCtx)
+321: 	if !shouldStart {
+322: 		return nil
+323: 	}
+324: 
+325: 	// Workers can be registered after the client is constructed, so capture
+326: 	// kinds at startup. Keep an empty registry non-nil to avoid fetching all kinds.
+327: 	p.fetchKind = nil
+328: 	if p.config.FetchOnlyKnownKinds {
+329: 		p.fetchKind = make([]string, 0, len(p.workers.workersMap))
+330: 		for kind := range p.workers.workersMap {
+331: 			p.fetchKind = append(p.fetchKind, kind)
+332: 		}
+333: 		slices.Sort(p.fetchKind)
+334: 	}
+335: 
+336: 	isExpectedShutdownError := func(err error) bool {
+337: 		return errors.Is(err, startstop.ErrStop) || strings.HasSuffix(err.Error(), "conn closed") || fetchCtx.Err() != nil
+338: 	}
+339: 
+340: 	fetchedQueue, err := timeoututil.WithTimeoutV(fetchCtx, 10*time.Second, p.Name+".StartWorkContext", func(ctx context.Context) (*rivertype.Queue, error) {
+341: 		p.Logger.DebugContext(ctx, p.Name+": Fetching initial queue settings", slog.String("queue", p.config.Queue))
+342: 		return p.exec.QueueCreateOrSetUpdatedAt(ctx, &riverdriver.QueueCreateOrSetUpdatedAtParams{
+343: 			Metadata: []byte("{}"),
+344: 			Name:     p.config.Queue,
+345: 			Now:      p.Time.NowOrNil(),
+346: 			Schema:   p.config.Schema,
+347: 		})
+348: 	})
+349: 	if err != nil {
+350: 		stopped()
+351: 		if isExpectedShutdownError(err) {
+352: 			return nil
+353: 		}
+354: 		p.Logger.ErrorContext(fetchCtx, p.Name+": Error fetching initial queue settings", slog.String("err", err.Error()))
+355: 		return err
+356: 	}
+357: 
+358: 	initiallyPaused := fetchedQueue != nil && (fetchedQueue.PausedAt != nil)
+359: 	initialMetadata := []byte("{}")
+360: 	if fetchedQueue != nil {
+361: 		initialMetadata = fetchedQueue.Metadata
+362: 		if err := p.pilot.QueueMetadataChanged(fetchCtx, p.exec, &riverpilot.QueueMetadataChangedParams{
+363: 			Queue:    p.config.Queue,
+364: 			Metadata: initialMetadata,
+365: 		}); err != nil {
+366: 			p.Logger.ErrorContext(fetchCtx, p.Name+": Error setting fetched queue metadata with pilot", slog.String("queue", p.config.Queue), slog.String("err", err.Error()))
+367: 		}
+368: 	}
+369: 	p.paused = initiallyPaused
+370: 	p.queueMetadata = initialMetadata
+371: 
+372: 	id := p.id.Load()
+373: 	id, p.state, err = p.pilot.ProducerInit(fetchCtx, p.exec, &riverpilot.ProducerInitParams{
+374: 		ClientID:   p.config.ClientID,
+375: 		ProducerID: id,
+376: 		Queue:      p.config.Queue,
+377: 		Schema:     p.config.Schema,
+378: 	})
+379: 	if err != nil {
+380: 		stopped()
+381: 		if isExpectedShutdownError(err) {
+382: 			return nil
+383: 		}
+384: 		p.Logger.ErrorContext(fetchCtx, p.Name+": Error initializing producer state", slog.String("err", err.Error()))
+385: 		return err
+386: 	}
+387: 	p.id.Store(id)
+388: 
+389: 	p.fetchLimiter = chanutil.NewDebouncedChan(fetchCtx, p.config.FetchCooldown, true)
+390: 
+391: 	var (
+392: 		controlSub *notifier.Subscription
+393: 		insertSub  *notifier.Subscription
+394: 	)
+395: 	if p.config.Notifier != nil {
+396: 		var err error
+397: 
+398: 		handleInsertNotification := func(topic notifier.NotificationTopic, payload string) {
+399: 			var decoded insertPayload
+400: 			if err := json.Unmarshal([]byte(payload), &decoded); err != nil {
+401: 				p.Logger.ErrorContext(workCtx, p.Name+": Failed to unmarshal insert notification payload", slog.String("err", err.Error()))
+402: 				return
+403: 			}
+404: 			if decoded.Queue != p.config.Queue {
+405: 				return
+406: 			}
+407: 			p.Logger.DebugContext(workCtx, p.Name+": Received insert notification", slog.String("queue", decoded.Queue))
+408: 			p.fetchLimiter.Call()
+409: 		}
+410: 		insertSub, err = p.config.Notifier.Listen(fetchCtx, notifier.NotificationTopicInsert, handleInsertNotification)
+411: 		if err != nil {
+412: 			stopped()
+413: 			if strings.HasSuffix(err.Error(), "conn closed") || errors.Is(err, context.Canceled) {
+414: 				return nil
+415: 			}
+416: 			return err
+417: 		}
+418: 
+419: 		controlSub, err = p.config.Notifier.Listen(fetchCtx, notifier.NotificationTopicControl, p.handleControlNotification(workCtx))
+420: 		if err != nil {
+1010: 			}, driver.GetExecutor())
+1011: 			maintenanceServices = append(maintenanceServices, jobCleaner)
+1012: 			client.testSignals.jobCleaner = &jobCleaner.TestSignals
+1013: 		}
+1014: 
+1015: 		{
+1016: 			jobRescuer := maintenance.NewRescuer(archetype, &maintenance.JobRescuerConfig{
+1017: 				ClientJobTimeout:  config.JobTimeout,
+1018: 				ClientRetryPolicy: config.RetryPolicy,
+1019: 				Pilot:             client.pilot,
+1020: 				RescueAfter:       config.RescueStuckJobsAfter,
+1021: 				Schema:            config.Schema,
+1022: 				WorkUnitFactoryFunc: func(kind string) workunit.WorkUnitFactory {
+1023: 					if workerInfo, ok := config.Workers.workersMap[kind]; ok {
+1024: 						return workerInfo.workUnitFactory
+1025: 					}
+1026: 					return nil
+1027: 				},
+1028: 			}, driver.GetExecutor())
+1029: 			maintenanceServices = append(maintenanceServices, jobRescuer)
+1030: 			client.testSignals.jobRescuer = &jobRescuer.TestSignals
+1031: 		}
+1032: 
+1033: 		{
+1034: 			jobScheduler := maintenance.NewJobScheduler(archetype, &maintenance.JobSchedulerConfig{
+1035: 				Interval:     config.schedulerInterval,
+1036: 				NotifyInsert: client.maybeNotifyInsertForQueues,
+1037: 				Schema:       config.Schema,
+1038: 			}, driver.GetExecutor())
+1039: 			maintenanceServices = append(maintenanceServices, jobScheduler)
+1040: 			client.testSignals.jobScheduler = &jobScheduler.TestSignals
+1041: 		}
+1042: 
+1043: 		{
+1044: 			periodicJobEnqueuer, err := maintenance.NewPeriodicJobEnqueuer(archetype, &maintenance.PeriodicJobEnqueuerConfig{
+1045: 				AdvisoryLockPrefix: config.AdvisoryLockPrefix,
+1046: 				PluginLookupGlobal: client.pluginLookupGlobal,
+1047: 				Insert:             client.insertMany,
+1048: 				Pilot:              client.pilot,
+1049: 				Schema:             config.Schema,
+1050: 			}, driver.GetExecutor())
+1051: 			if err != nil {
+1052: 				return nil, err
+1053: 			}
+1054: 			maintenanceServices = append(maintenanceServices, periodicJobEnqueuer)
+1055: 			client.testSignals.periodicJobEnqueuer = &periodicJobEnqueuer.TestSignals
+1056: 
+1057: 			client.periodicJobs = newPeriodicJobBundle(client.config, periodicJobEnqueuer)
+1058: 			client.periodicJobs.AddMany(config.PeriodicJobs)
+1059: 		}
+1060: 
+1061: 		{
+1062: 			queueCleaner := maintenance.NewQueueCleaner(archetype, &maintenance.QueueCleanerConfig{
+1063: 				RetentionPeriod: maintenance.QueueRetentionPeriodDefault,
+1064: 				Schema:          config.Schema,
+1065: 			}, driver.GetExecutor())
+1066: 			maintenanceServices = append(maintenanceServices, queueCleaner)
+1067: 			client.testSignals.queueCleaner = &queueCleaner.TestSignals
+1068: 		}
+1069: 
+1070: 		if driver.DatabaseName() == riverdriver.DatabaseNameSQLite {
+1071: 			sqliteNotificationCleaner := maintenance.NewSQLiteNotificationCleaner(archetype, &maintenance.SQLiteNotificationCleanerConfig{
+1072: 				Schema: config.Schema,
+1073: 			}, driver.GetExecutor())
+1074: 			maintenanceServices = append(maintenanceServices, sqliteNotificationCleaner)
+1075: 		}
+380: 
+381: 		s.Logger.DebugContext(ctx, s.Name+riversharedmaintenance.LogPrefixRunLoopStarted)
+382: 		defer s.Logger.DebugContext(ctx, s.Name+riversharedmaintenance.LogPrefixRunLoopStopped)
+383: 
+384: 		defer startstop.StopAllParallel(subServices...)
+385: 
+386: 		// Drain the signal to recalculate next run if it's been sent (i.e. Add
+387: 		// or AddMany called before Start). We're about to schedule jobs from
+388: 		// scratch, and therefore don't need to immediately do so again.
+389: 		select {
+390: 		case <-s.recalculateNextRun:
+391: 		default:
+392: 		}
+393: 
+394: 		var lastHandleSeen rivertype.PeriodicJobHandle = -1 // so handle 0 is considered
+395: 
+396: 		validateInsertRunOnStartAndScheduleNewlyAdded := func() {
+397: 			if ctx.Err() != nil {
+398: 				return
+399: 			}
+400: 
+401: 			var (
+402: 				insertParamsMany        []*rivertype.JobInsertParams
+403: 				now                     = s.Time.Now()
+404: 				periodicJobUpsertParams = &riverpilot.PeriodicJobUpsertManyParams{Schema: s.Config.Schema}
+405: 				periodicJobsToKeepAlive = make(map[rivertype.PeriodicJobHandle]*PeriodicJob)
+406: 			)
+407: 
+408: 			func() {
+409: 				s.mu.RLock()
+410: 				defer s.mu.RUnlock()
+411: 
+412: 				// Handle periodic jobs in sorted order so we can correctly account
+413: 				// for the most recently added one that we've seen.
+414: 				sortedPeriodicJobHandles := maputil.Keys(s.periodicJobs)
+415: 				slices.Sort(sortedPeriodicJobHandles)
+416: 
+417: 				for _, handle := range sortedPeriodicJobHandles {
+418: 					if handle <= lastHandleSeen {
+419: 						continue
+420: 					}
+421: 
+422: 					lastHandleSeen = handle
+423: 
+424: 					periodicJob := s.periodicJobs[handle].mustValidate()
+425: 
+426: 					if nextRunAt, ok := initialPeriodicJobsMap[periodicJob.ID]; periodicJob.ID != "" && ok {
+427: 						periodicJob.nextRunAt = nextRunAt
+428: 						delete(initialPeriodicJobsMap, periodicJob.ID)
+429: 					} else {
+430: 						periodicJob.nextRunAt = periodicJob.ScheduleFunc(now)
+431: 					}
+432: 
+433: 					if periodicJob.ID != "" {
+434: 						periodicJobsToKeepAlive[handle] = periodicJob
+435: 						periodicJobUpsertParams.Jobs = append(periodicJobUpsertParams.Jobs, &riverpilot.PeriodicJobUpsertParams{
+436: 							ID:        periodicJob.ID,
+437: 							NextRunAt: periodicJob.nextRunAt,
+438: 							UpdatedAt: s.Time.Now(),
+439: 						})
+440: 					}
+441: 
+442: 					if !periodicJob.RunOnStart {
+443: 						continue
+444: 					}
+445: 
+446: 					if insertParams, ok := s.insertParamsFromConstructor(ctx, periodicJob.ID, periodicJob.ConstructorFunc, now); ok {
+447: 						insertParamsMany = append(insertParamsMany, insertParams)
+448: 					}
+449: 				}
+450: 			}()
+451: 
+452: 			s.insertBatch(ctx, insertParamsMany, periodicJobUpsertParams, periodicJobsToKeepAlive)
+453: 
+454: 			if len(insertParamsMany) > 0 {
+455: 				s.Logger.DebugContext(ctx, s.Name+": Inserted RunOnStart jobs", "num_jobs", len(insertParamsMany))
+456: 			}
+457: 		}
+458: 
+459: 		// Run any jobs that need to run on start and calculate initial runs.
+460: 		validateInsertRunOnStartAndScheduleNewlyAdded()
+461: 
+462: 		s.TestSignals.EnteredLoop.Signal(struct{}{})
+463: 
+464: 		timerUntilNextRun := time.NewTimer(s.timeUntilNextRun())
+465: 
+466: 		for {
+467: 			select {
+468: 			case <-timerUntilNextRun.C:
+469: 				var (
+470: 					insertParamsMany        []*rivertype.JobInsertParams
+471: 					periodicJobUpsertParams = &riverpilot.PeriodicJobUpsertManyParams{Schema: s.Config.Schema}
+472: 					periodicJobsToKeepAlive = make(map[rivertype.PeriodicJobHandle]*PeriodicJob)
+473: 				)
+474: 
+475: 				now := s.Time.Now()
+476: 
+477: 				// Add a small margin to the current time so we're not only
+478: 				// running jobs that are already ready, but also ones ready at
+479: 				// this exact moment or ready in the very near future.
+480: 				nowWithMargin := now.Add(100 * time.Millisecond)
+481: 
+482: 				func() {
+483: 					s.mu.RLock()
+484: 					defer s.mu.RUnlock()
+485: 
+486: 					for handle, periodicJob := range s.periodicJobs {
+487: 						if periodicJob.nextRunAt.IsZero() || !periodicJob.nextRunAt.Before(nowWithMargin) {
+488: 							continue
+489: 						}
+490: 
+491: 						if insertParams, ok := s.insertParamsFromConstructor(ctx, periodicJob.ID, periodicJob.ConstructorFunc, periodicJob.nextRunAt); ok {
+492: 							insertParamsMany = append(insertParamsMany, insertParams)
+493: 						}
+494: 
+495: 						// Although we may have inserted a new job a little
+496: 						// preemptively due to the margin applied above, try to stay
+497: 						// as true as possible to the original schedule by using the
+498: 						// original run time when calculating the next one.
+499: 						periodicJob.nextRunAt = periodicJob.ScheduleFunc(periodicJob.nextRunAt)
+500: 
+501: 						if periodicJob.ID != "" {
+502: 							periodicJobsToKeepAlive[handle] = periodicJob
+503: 							periodicJobUpsertParams.Jobs = append(periodicJobUpsertParams.Jobs, &riverpilot.PeriodicJobUpsertParams{
+504: 								ID:        periodicJob.ID,
+505: 								NextRunAt: periodicJob.nextRunAt,
+506: 								UpdatedAt: s.Time.Now(),
+507: 							})
+508: 						}
+509: 					}
+510: 				}()
+511: 
+512: 				s.insertBatch(ctx, insertParamsMany, periodicJobUpsertParams, periodicJobsToKeepAlive)
+513: 
+514: 			case <-s.recalculateNextRun:
+515: 				if !timerUntilNextRun.Stop() {
+516: 					<-timerUntilNextRun.C
+517: 				}
+518: 
+519: 			case <-ctx.Done():
+520: 				// Clean up timer resources. We know it has _not_ received from the
+521: 				// timer since its last reset because that would have led us to the case
+522: 				// above instead of here.
+523: 				if !timerUntilNextRun.Stop() {
+524: 					<-timerUntilNextRun.C
+525: 				}
+526: 				return
+527: 			}
+528: 
+529: 			// Insert any RunOnStart initial runs for new jobs that've been
+530: 			// added since the last run loop.
+531: 			validateInsertRunOnStartAndScheduleNewlyAdded()
+532: 
+533: 			// Reset the timer after the insert loop has finished so it's
+534: 			// paused during work. Makes its firing more deterministic.
+535: 			timerUntilNextRun.Reset(s.timeUntilNextRun())
+536: 		}
+537: 	}()
+538: 
+539: 	return nil
+540: }
+541: 
+542: func (s *PeriodicJobEnqueuer) insertBatch(ctx context.Context, insertParamsMany []*rivertype.JobInsertParams, periodicJobUpsertParams *riverpilot.PeriodicJobUpsertManyParams, periodicJobsToKeepAlive map[rivertype.PeriodicJobHandle]*PeriodicJob) {
+543: 	if ctx.Err() != nil || (len(insertParamsMany) < 1 && len(periodicJobUpsertParams.Jobs) < 1) {
+544: 		return
+545: 	}
+546: 
+547: 	// Check the service context when logging, so query timeouts still surface
+548: 	// while shutdown errors (including driver-specific errors) stay quiet.
+549: 	serviceCtx := ctx
+550: 	ctx, cancel := context.WithTimeout(ctx, riversharedmaintenance.TimeoutDefault)
+551: 	defer cancel()
+552: 
+553: 	tx, err := s.exec.Begin(ctx)
+554: 	if err != nil {
+555: 		if serviceCtx.Err() == nil {
+556: 			s.Logger.ErrorContext(ctx, s.Name+": Error starting transaction", "error", err.Error())
+557: 		}
+558: 		return
+559: 	}
+560: 	defer dbutil.RollbackWithoutCancel(ctx, tx)
+561: 
+562: 	if len(insertParamsMany) > 0 {
+563: 		if _, err := s.Config.Insert(ctx, tx, insertParamsMany); err != nil {
+564: 			if serviceCtx.Err() == nil {
+565: 				s.Logger.ErrorContext(ctx, s.Name+": Error inserting periodic jobs",
+566: 					"error", err.Error(), "num_jobs", len(insertParamsMany))
+567: 			}
+568: 			return
+569: 		}
+570: 	}
+571: 
+572: 	if len(periodicJobUpsertParams.Jobs) > 0 {
+573: 		if _, err = s.Config.Pilot.PeriodicJobUpsertMany(ctx, tx, periodicJobUpsertParams); err != nil {
+574: 			if serviceCtx.Err() == nil {
+575: 				s.Logger.ErrorContext(ctx, s.Name+": Error upserting periodic job next run times",
+576: 					"error", err.Error(), "num_jobs", len(insertParamsMany), "num_next_run_at_upserts", len(periodicJobUpsertParams.Jobs))
+577: 			}
+578: 			return
+579: 		}
+580: 	}
+581: 
+582: 	if err := tx.Commit(ctx); err != nil {
+583: 		if serviceCtx.Err() == nil {
+584: 			s.Logger.ErrorContext(ctx, s.Name+": Error committing transaction", "error", err.Error())
+585: 		}
+586: 		return
+587: 	}
+588: 
+589: 	if len(periodicJobsToKeepAlive) > 0 {
+590: 		s.mu.Lock()
+591: 		for handle, periodicJob := range periodicJobsToKeepAlive {
+592: 			if s.periodicJobs[handle] == periodicJob {
+593: 				periodicJob.keepAlive = true
+594: 			}
+595: 		}
+596: 		s.mu.Unlock()
+597: 	}
+598: 
+599: 	if len(insertParamsMany) > 0 {
+600: 		s.TestSignals.InsertedJobs.Signal(struct{}{})
+601: 	}
+602: 	if len(periodicJobUpsertParams.Jobs) > 0 {
+603: 		s.TestSignals.PeriodicJobUpserted.Signal(struct{}{})
+604: 	}
+605: }
+606: 
+607: func (s *PeriodicJobEnqueuer) insertParamsFromConstructor(ctx context.Context, periodicJobID string, constructorFunc func() (*rivertype.JobInsertParams, error), scheduledAt time.Time) (*rivertype.JobInsertParams, bool) {
+608: 	insertParams, err := constructorFunc()
+609: 	if err != nil {
+610: 		if errors.Is(err, ErrNoJobToInsert) {
+611: 			s.Logger.InfoContext(ctx, s.Name+": nil returned from periodic job constructor, skipping")
+612: 			s.TestSignals.SkippedJob.Signal(struct{}{})
+613: 			return nil, false
+614: 		}
+615: 		s.Logger.ErrorContext(ctx, s.Name+": Internal error generating periodic job", "error", err.Error())
+616: 		return nil, false
+617: 	}
+618: 
+619: 	if insertParams.ScheduledAt == nil {
+620: 		insertParams.ScheduledAt = &scheduledAt
+621: 	}
+622: 
+623: 	if periodicJobID != "" {
+624: 		var err error
+625: 		if insertParams.Metadata, err = sjson.SetBytes(insertParams.Metadata, rivercommon.MetadataKeyPeriodicJobID, periodicJobID); err != nil {
+626: 			s.Logger.ErrorContext(ctx, s.Name+": Error setting periodic metadata", "error", err.Error())
+627: 		}
+628: 	}
+629: 
+630: 	if insertParams.Metadata, err = sjson.SetBytes(insertParams.Metadata, "periodic", true); err != nil {
+631: 		s.Logger.ErrorContext(ctx, s.Name+": Error setting periodic metadata", "error", err.Error())
+632: 		return nil, false
+633: 	}
+634: 
+635: 	return insertParams, true
+636: }
+637: 
+638: func (s *PeriodicJobEnqueuer) periodicJobKeepAliveAndReapPeriodically(ctx context.Context, shouldStart bool, started, stopped func()) error {
+639: 	if !shouldStart {
+640: 		return nil
+cat: internal/infrastructure/postgres/pool.go: The system cannot find the file specified. (os error 2)
+// Package bootstrap opens what api and worker share and runs a process until it is told to stop.
+package bootstrap
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	valkeygo "github.com/valkey-io/valkey-go"
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/infrastructure/config"
+	"smart-campaign-composer/internal/infrastructure/postgres"
+	"smart-campaign-composer/internal/infrastructure/river"
+	"smart-campaign-composer/internal/infrastructure/telemetry"
+	"smart-campaign-composer/internal/infrastructure/valkey"
+	"smart-campaign-composer/internal/obs"
+)
+
+// Shared holds the open resources of one process.
+type Shared struct {
+	Log       *zap.Logger
+	Telemetry *telemetry.Telemetry
+	Pool      *pgxpool.Pool
+	Jobs      *river.Jobs
+	DB        *postgres.DB
+	Valkey    valkeygo.Client
+	closers   []func()
+}
+
+// Open starts telemetry, Postgres, migrations, seed and Valkey, in that order.
+func Open(ctx context.Context, service string, cfg config.Base, stdout io.Writer) (_ *Shared, err error) {
+	s := &Shared{}
+	defer func() {
+		if err != nil {
+			s.Close()
+		}
+	}()
+	if s.Telemetry, err = telemetry.Setup(ctx, service, cfg.OTLPEndpoint, stdout); err != nil {
+		return nil, err
+	}
+	s.Log = s.Telemetry.Log
+	obs.Announce(ctx)
+	s.closers = append(s.closers, func() { _ = s.Telemetry.Close(context.WithoutCancel(ctx)) })
+
+	if s.Pool, err = postgres.Open(ctx, cfg.DatabaseURL.Reveal()); err != nil {
+		return nil, err
+	}
+	s.closers = append(s.closers, s.Pool.Close)
+	if err = postgres.Migrate(ctx, s.Pool, postgres.Seed); err != nil {
+		return nil, err
+	}
+	if s.Jobs, err = river.NewJobs(s.Pool); err != nil {
+		return nil, err
+	}
+	s.DB = postgres.New(s.Pool, s.Jobs, s.Log)
+	if s.Valkey, err = valkey.Open(cfg.ValkeyAddr, s.Log); err != nil {
+		return nil, err
+	}
+	s.closers = append(s.closers, s.Valkey.Close)
+	return s, nil
+}
+
+// Close releases everything in reverse order, telemetry last.
+func (s *Shared) Close() {
+	for i := len(s.closers) - 1; i >= 0; i-- {
+		s.closers[i]()
+	}
+	s.closers = nil
+}
+
+// Component runs until ctx ends and then returns after cleaning up.
+type Component func(ctx context.Context) error
+
+// SignalContext ends when the process is asked to stop.
+func SignalContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
+
+// Run stops all components when the first one returns or parent ends, and waits for all of them.
+func Run(parent context.Context, components ...Component) error {
+	ctx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
+	var (
+		wg       sync.WaitGroup
+		mu       sync.Mutex
+		failures []error
+	)
+	for _, run := range components {
+		wg.Go(func() {
+			err := run(ctx)
+			if err == nil && ctx.Err() == nil {
+				err = errors.New("a component stopped early")
+			}
+			if err != nil {
+				mu.Lock()
+				failures = append(failures, err)
+				mu.Unlock()
+				cancel(err)
+			}
+		})
+	}
+	wg.Wait()
+	return errors.Join(failures...)
+}
+
+// StartInternal serves health checks and metrics on a port that the web server never exposes. It keeps
+// answering "not ready" while the process drains, until stop is called. A nil ready means the process
+// depends on nothing.
+func StartInternal(
+	ctx context.Context, addr string, metrics http.Handler, ready func(context.Context) error,
+) (stop func(), err error) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		const patience = 2 * time.Second
+		checkCtx, cancel := context.WithTimeout(r.Context(), patience)
+		defer cancel()
+		if ctx.Err() != nil || (ready != nil && ready(checkCtx) != nil) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	})
+	mux.Handle("GET /metrics", metrics)
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("listening on %s: %w", addr, err)
+	}
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	var wg sync.WaitGroup
+	wg.Go(func() { _ = server.Serve(listener) })
+	return func() {
+		_ = server.Close()
+		wg.Wait()
+	}, nil
+}
+package bootstrap_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"testing"
+	"time"
+
+	"smart-campaign-composer/internal/infrastructure/bootstrap"
+	"smart-campaign-composer/internal/infrastructure/config"
+	"smart-campaign-composer/internal/test/testkit"
+)
+
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	return listener.Addr().String()
+}
+
+func status(t *testing.T, url string) int {
+	t.Helper()
+	response, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	return response.StatusCode
+}
+
+func TestOpen_SurvivesValkeyAndReportsPostgres(t *testing.T) {
+	db := testkit.NewDB(t, testkit.Seeded)
+	postgres := testkit.NewProxy(t, fmt.Sprintf("%s:%d", db.Config().ConnConfig.Host, db.Config().ConnConfig.Port))
+	postgres.Open(t)
+	cache := testkit.NewProxy(t, testkit.ValkeyAddr(t)) // closed: Valkey is down at startup
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	shared, err := bootstrap.Open(ctx, "test", config.Base{
+		DatabaseURL: config.NewSecret("postgres://postgres:test@" + postgres.Addr + "/" + db.Config().ConnConfig.Database),
+		ValkeyAddr:  cache.Addr,
+	}, t.Output())
+	if err != nil {
+		t.Fatalf("the process did not start without valkey: %v", err)
+	}
+	defer shared.Close()
+	addr := freeAddr(t)
+	stop, err := bootstrap.StartInternal(ctx, addr, shared.Telemetry.Metrics, shared.Pool.Ping)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+
+	ping := func() error { return shared.Valkey.Do(t.Context(), shared.Valkey.B().Ping().Build()).Error() }
+	if ping() == nil {
+		t.Fatal("valkey answered although it is down")
+	}
+	if got := status(t, "http://"+addr+"/readyz"); got != http.StatusOK {
+		t.Errorf("readyz without valkey: %d, want 200", got)
+	}
+	cache.Open(t)
+	testkit.Eventually(t, 10*time.Second, "valkey to connect without a restart", func() bool { return ping() == nil })
+
+	postgres.Close()
+	if got := status(t, "http://"+addr+"/readyz"); got != http.StatusServiceUnavailable {
+		t.Errorf("readyz without postgres: %d, want 503", got)
+	}
+	if got := status(t, "http://"+addr+"/livez"); got != http.StatusOK {
+		t.Errorf("livez without postgres: %d, want 200", got)
+	}
+	postgres.Open(t)
+	testkit.Eventually(t, 10*time.Second, "postgres to be ready again", func() bool {
+		return status(t, "http://"+addr+"/readyz") == http.StatusOK
+	})
+	cancel()
+	if got := status(t, "http://"+addr+"/readyz"); got != http.StatusServiceUnavailable {
+		t.Errorf("readyz while stopping: %d, want 503", got)
+	}
+}
+
+func TestRun_OneFailureStopsTheRest(t *testing.T) {
+	broken := errors.New("broken")
+	isStopped := false
+	err := bootstrap.Run(t.Context(),
+		func(context.Context) error { return broken },
+		func(ctx context.Context) error { <-ctx.Done(); isStopped = true; return nil })
+	if !errors.Is(err, broken) || !isStopped {
+		t.Errorf("err = %v, other component stopped = %v", err, isStopped)
+	}
+	if err := bootstrap.Run(t.Context(), func(context.Context) error { return nil }); err == nil {
+		t.Error("a component that ends on its own was not reported")
+	}
+}
+FROM golang:1.27 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/ cmd/
+COPY internal/ internal/
+RUN CGO_ENABLED=0 go build -trimpath -o /out/ ./cmd/...
+
+FROM alpine:3.23
+RUN apk add --no-cache ca-certificates tzdata && adduser -D -H app
+COPY --from=build /out/ /usr/local/bin/
+USER app
+HEALTHCHECK --interval=2s --timeout=3s --retries=30 CMD wget -qO- http://127.0.0.1:9090/readyz
+module smart-campaign-composer
+
+go 1.27.4
+
+require (
+	github.com/exaring/otelpgx v0.14.0
+	github.com/go-viper/mapstructure/v2 v2.6.0
+	github.com/gofiber/contrib/v3/otel v1.4.1
+	github.com/gofiber/fiber/v3 v3.8.0
+	github.com/google/go-cmp v0.7.0
+	github.com/jackc/pgx/v5 v5.12.0
+	github.com/knadh/koanf/providers/env/v2 v2.0.2
+	github.com/knadh/koanf/v2 v2.4.1
+	github.com/maximhq/bifrost/core v1.21.0
+	github.com/pressly/goose/v3 v3.30.2
+	github.com/prometheus/client_golang v1.25.0
+	github.com/riverqueue/river v0.51.3
+	github.com/riverqueue/river/riverdriver/riverpgxv5 v0.51.3
+	github.com/riverqueue/river/rivertype v0.51.3
+	github.com/riverqueue/rivercontrib/otelriver v0.12.0
+	github.com/testcontainers/testcontainers-go v0.45.0
+	github.com/valkey-io/valkey-go v1.0.81
+	github.com/valkey-io/valkey-go/valkeyotel v1.0.81
+	go.opentelemetry.io/contrib/bridges/otelzap v0.21.1
+	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0
+	go.opentelemetry.io/otel v1.48.0
+	go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp v0.24.0
+	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp v1.48.0
+	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.48.0
+	go.opentelemetry.io/otel/exporters/prometheus v0.70.0
+	go.opentelemetry.io/otel/metric v1.48.0
+	go.opentelemetry.io/otel/sdk v1.48.0
+	go.opentelemetry.io/otel/sdk/log v1.48.0
+	go.opentelemetry.io/otel/sdk/metric v1.48.0
+	go.opentelemetry.io/otel/trace v1.48.0
+	go.opentelemetry.io/proto/otlp v1.11.0
+	go.uber.org/zap v1.28.0
+	go.uber.org/zap/exp v0.3.0
+	google.golang.org/protobuf v1.36.12
+)
+
+require (
+	cloud.google.com/go v0.123.0 // indirect
+	cloud.google.com/go/compute/metadata v0.9.0 // indirect
+	dario.cat/mergo v1.0.2 // indirect
+	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.24.0 // indirect
+	github.com/Azure/azure-sdk-for-go/sdk/azidentity v1.15.0 // indirect

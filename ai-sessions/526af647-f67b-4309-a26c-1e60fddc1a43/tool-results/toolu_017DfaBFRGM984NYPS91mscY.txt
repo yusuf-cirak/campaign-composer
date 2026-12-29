@@ -1,0 +1,247 @@
+internal\application\composer\composer_test.go:12:func TestTextReader_FindsTheTextsInAnyPieces(t *testing.T) {
+internal\application\composer\composer_test.go:46:func TestReadRule(t *testing.T) {
+internal\application\composer\composer_test.go:87:func TestReadTexts_NeedsEveryAskedChannel(t *testing.T) {
+internal\application\composer\repeat_test.go:27:func TestWrite_RepeatsOnlyARefusalToStart(t *testing.T) {
+internal\domain\content_test.go:21:func TestSMSCheck_Links(t *testing.T) {
+internal\domain\content_test.go:61:func TestCheck_LengthCountsCharacters(t *testing.T) {
+internal\domain\content_test.go:86:func TestCheck_VariablesAndDiscount(t *testing.T) {
+internal\domain\result_test.go:26:func TestApplyResults_EveryResultMeetsTheStateItFinds(t *testing.T) {
+internal\domain\result_test.go:102:func TestApplyResults_RetriesWaitLongerEachTime(t *testing.T) {
+internal\domain\result_test.go:115:func TestAsked_TimesDoubleAndEnd(t *testing.T) {
+internal\domain\result_test.go:138:func TestJudgeBatch_OnlyBeforeTheFirstDelivery(t *testing.T) {
+internal\domain\rule_test.go:8:func TestRule_ValidateRejectsWhatSQLCannotExpress(t *testing.T) {
+internal\domain\rule_test.go:68:func TestRule_UnknownValuesBecomeUnsupported(t *testing.T) {
+internal\domain\turn_test.go:8:func TestShareTurn_FillsPlacesTheOtherSideLeaves(t *testing.T) {
+internal\domain\turn_test.go:39:func TestInterruption_BackoffGrowsToAMinute(t *testing.T) {
+internal\domain\turn_test.go:54:func TestCloseTurn_EveryOutcomeKeepsTheRightToAnAttempt(t *testing.T) {
+internal\infrastructure\bootstrap\bootstrap_test.go:37:func TestOpen_SurvivesValkeyAndReportsPostgres(t *testing.T) {
+internal\infrastructure\bootstrap\bootstrap_test.go:87:func TestRun_OneFailureStopsTheRest(t *testing.T) {
+internal\infrastructure\config\config_test.go:15:var workerEnv = []string{"SCC_DATABASE_URL=postgres://x", "SCC_PROVIDER_KEY=k"}
+internal\infrastructure\config\config_test.go:17:func TestLoad_ReportsEveryProblemAtOnce(t *testing.T) {
+internal\infrastructure\config\config_test.go:20:		"SCC_DATABASE_URL=postgres://x", "SCC_AI_DAILY_BUDGET_USD=abc", "SCC_RETRY_WAITS=1m,soon", "SCC_AI_MODELS=x",
+internal\infrastructure\config\config_test.go:25:	for _, want := range []string{"ai_daily_budget_usd", "retry_waits", "SCC_AI_MODELS", "SCC_PROVIDER_KEY"} {
+internal\infrastructure\config\config_test.go:32:func TestLoad_EmptyValueKeepsDefault(t *testing.T) {
+internal\infrastructure\config\config_test.go:34:	c, err := LoadWorker(append(workerEnv, "SCC_AI_DAILY_BUDGET_USD=", "SCC_RETRY_WAITS=1s, 2s", "SCC_CONSENT_TOGGLER=false"))
+internal\infrastructure\config\config_test.go:49:func TestLoadAPI_RejectsWorkerSettings(t *testing.T) {
+internal\infrastructure\config\config_test.go:51:	_, err := LoadAPI([]string{"SCC_DATABASE_URL=x", "SCC_WEBHOOK_SECRET=s", "SCC_AI_MODEL=m"})
+internal\infrastructure\config\config_test.go:52:	if err == nil || !strings.Contains(err.Error(), "SCC_AI_MODEL") {
+internal\infrastructure\config\config_test.go:53:		t.Errorf("err = %v, want unknown SCC_AI_MODEL", err)
+internal\infrastructure\config\config_test.go:57:func TestSecret_NeverPrints(t *testing.T) {
+internal\infrastructure\llm\live_test.go:35:func TestNewLive_RefusesAnUnknownPrice(t *testing.T) {
+internal\infrastructure\llm\live_test.go:41:func TestLive_EveryOutcomeIsOneRequest(t *testing.T) {
+internal\infrastructure\llm\live_test.go:97:func TestLive_TimeoutIsOneRequestAndCountsAsPaid(t *testing.T) {
+internal\infrastructure\llm\live_test.go:129:func TestLive_SendsOnlyWhatTheModelAccepts(t *testing.T) {
+internal\infrastructure\llm\live_test.go:173:func TestRuleSchema_FitsEveryExample(t *testing.T) {
+internal\infrastructure\postgres\audience_test.go:77:func TestAudience_RuleSelectsTheRightPeople(t *testing.T) {
+internal\infrastructure\postgres\audience_test.go:132:func TestAudience_CountMatchesPlainSQL(t *testing.T) {
+internal\infrastructure\postgres\audience_test.go:156:func TestAudience_UniqueLooksOnlyAtSelectedChannels(t *testing.T) {
+internal\infrastructure\postgres\audience_test.go:193:func TestAudience_BiggestRuleIsFastEnough(t *testing.T) {
+internal\infrastructure\postgres\migrate_test.go:16:func TestMigrate_ConcurrentStartsRunItOnce(t *testing.T) {
+internal\infrastructure\postgres\migrate_test.go:43:func TestMigrate_KeepsExistingCustomers(t *testing.T) {
+internal\infrastructure\postgres\migrate_test.go:55:func TestMigrate_InterruptedSeedLeavesNothing(t *testing.T) {
+internal\infrastructure\postgres\migrate_test.go:79:func TestNewDB_TestsDoNotSeeEachOther(t *testing.T) {
+internal\infrastructure\postgres\migrate_test.go:88:func TestID_RoundTripsThroughPostgres(t *testing.T) {
+internal\infrastructure\postgres\migrate_test.go:104:func TestSchema_RejectsContradictions(t *testing.T) {
+internal\infrastructure\postgres\seed_test.go:32:func TestSeed_AudienceSizes(t *testing.T) {
+internal\infrastructure\postgres\seed_test.go:65:func TestSeed_SamePeopleOnEverySetup(t *testing.T) {
+internal\infrastructure\postgres\seed_test.go:80:func TestSeed_CoversSpecialCustomers(t *testing.T) {
+internal\infrastructure\postgres\seed_test.go:99:func TestCheckBehavior_GuardsWrites(t *testing.T) {
+internal\infrastructure\provider\client_test.go:65:func TestSend_RequestMatchesTheSharedExamples(t *testing.T) {
+internal\infrastructure\provider\client_test.go:79:func TestSend_ClientNeverRepeatsARequest(t *testing.T) {
+internal\infrastructure\provider\client_test.go:130:func TestSend_AnswersBecomeOutcomes(t *testing.T) {
+internal\infrastructure\provider\privacy_test.go:16:func TestSend_SpansCarryNoAddressOfARefusal(t *testing.T) {
+internal\infrastructure\provider\webhook_test.go:16:func TestWebhook_SharedExamples(t *testing.T) {
+internal\infrastructure\provider\webhook_test.go:61:func TestWebhook_BrokenEventsAreLeftOut(t *testing.T) {
+internal\infrastructure\provider\webhook_test.go:94:func TestLookup_ReadsAllPagesOrNothing(t *testing.T) {
+internal\infrastructure\river\river_test.go:18:func TestJobs_FollowTheTransaction(t *testing.T) {
+internal\infrastructure\river\river_test.go:63:func TestRun_FinishesTheRunningJobBeforeStopping(t *testing.T) {
+internal\infrastructure\river\river_test.go:105:func TestJobs_WakePullsOnlyScheduledJobs(t *testing.T) {
+internal\infrastructure\telemetry\telemetry_test.go:44:func TestStart_FieldsReachChildSpansAndLogsOnce(t *testing.T) {
+internal\infrastructure\telemetry\telemetry_test.go:85:func TestSampler_OnlyRealWorkStartsATrace(t *testing.T) {
+internal\infrastructure\telemetry\telemetry_test.go:108:func TestStartRoot_UsesBatchAsTraceAndLinksBack(t *testing.T) {
+internal\infrastructure\telemetry\telemetry_test.go:131:func TestSetup_ExportsMetricsWithoutCollector(t *testing.T) {
+internal\mockprovider\server_test.go:119:	for deadline := time.Now().Add(10 * time.Second); len(f.seen()) < n; time.Sleep(5 * time.Millisecond) {
+internal\mockprovider\server_test.go:140:func TestContract_ExamplesFit(t *testing.T) {
+internal\mockprovider\server_test.go:179:func TestSend_AcceptsAndReportsLater(t *testing.T) {
+internal\mockprovider\server_test.go:212:func TestSend_LimitsEachChannelPerSecond(t *testing.T) {
+internal\mockprovider\server_test.go:236:	time.Sleep(time.Until(begin.Add(1100 * time.Millisecond))) // the window itself is under test
+internal\mockprovider\server_test.go:242:func TestLimit_WindowSlides(t *testing.T) {
+internal\mockprovider\server_test.go:256:func TestQuery_Pages(t *testing.T) {
+internal\mockprovider\server_test.go:288:func TestQuery_UnknownBatches(t *testing.T) {
+internal\mockprovider\server_test.go:291:	time.Sleep(2 * time.Millisecond) // the id holds milliseconds
+internal\mockprovider\server_test.go:296:	time.Sleep(2 * time.Millisecond)
+internal\mockprovider\server_test.go:302:func TestScenario_Responses(t *testing.T) {
+internal\mockprovider\server_test.go:348:func TestWebhook_Delivery(t *testing.T) {
+internal\mockprovider\server_test.go:404:func TestFate_CoversEveryResultAndRepeats(t *testing.T) {
+internal\presentation\httpapi\contract_test.go:29:func TestContract_RequestExamples(t *testing.T) {
+internal\presentation\httpapi\contract_test.go:91:func TestContract_ResponseExamples(t *testing.T) {
+internal\presentation\httpapi\server_test.go:32:func TestErrors_AlwaysHaveACodeAndNeverDetails(t *testing.T) {
+internal\presentation\httpapi\server_test.go:84:func TestOrigin_OnlyOwnPagesMayWrite(t *testing.T) {
+internal\presentation\httpapi\server_test.go:107:func TestMeta_TellsTheModeAndGivesAnIdentity(t *testing.T) {
+internal\presentation\httpapi\webhooks_test.go:33:func TestWebhook_BrokenBodiesLeaveNoAddressBehind(t *testing.T) {
+internal\test\ai_test.go:43:func TestLiveMode_FreeTextBecomesADraftAndItsPriceIsKept(t *testing.T) {
+internal\test\ai_test.go:84:func TestLiveMode_FailuresAreRepeatedAtMostOnce(t *testing.T) {
+internal\test\ai_test.go:114:func TestBudget_ParallelCampaignsStopAtTheLimit(t *testing.T) {
+internal\test\ai_test.go:147:func TestBudget_ReservationsOfDeadCallsEndWithTheDay(t *testing.T) {
+internal\test\ai_test.go:193:func TestLimits_CountOnlyRequestsThatMayStartTheAI(t *testing.T) {
+internal\test\architecture_test.go:82:func TestArchitecture_ImportsFollowTheLayers(t *testing.T) {
+internal\test\architecture_test.go:117:func TestArchitecture_RuleCatchesForbiddenImports(t *testing.T) {
+internal\test\blocks_test.go:57:func TestBlocks_OnlyPermanentFaultsCloseAnAddress(t *testing.T) {
+internal\test\blocks_test.go:103:func TestBlocks_TryingAgainOpensWhatWorks(t *testing.T) {
+internal\test\cancel_test.go:34:func TestCancel_StopsOneChannelForGood(t *testing.T) {
+internal\test\cancel_test.go:73:func TestCancel_AnswersToTheWrongMoment(t *testing.T) {
+internal\test\cancel_test.go:125:func TestCancel_WhileARequestIsOnItsWay(t *testing.T) {
+internal\test\cancel_test.go:168:func TestCancel_BySystemWhenEverybodyRefusesTheText(t *testing.T) {
+internal\test\cancel_test.go:197:func TestCancel_NotBySystem(t *testing.T) {
+internal\test\cancel_test.go:222:func TestCancel_HugeChannelSurvivesACrashAndBlocksNobody(t *testing.T) {
+internal\test\compose_test.go:38:func TestCreate_EveryExampleWorksInTestMode(t *testing.T) {
+internal\test\compose_test.go:62:func TestCreate_IstanbulCountMatchesSQL(t *testing.T) {
+internal\test\compose_test.go:80:func TestCreate_InvalidRuleGetsExactlyOneCorrection(t *testing.T) {
+internal\test\compose_test.go:109:func TestCreate_UnsupportedConditionWaitsForApproval(t *testing.T) {
+internal\test\compose_test.go:134:func TestCreate_EmptyAudienceWritesNoTexts(t *testing.T) {
+internal\test\compose_test.go:147:func TestCreate_TestModeRefusesOtherPrompts(t *testing.T) {
+internal\test\compose_test.go:168:func TestCreate_ChecksKeyAndLength(t *testing.T) {
+internal\test\compose_test.go:189:func TestCreate_TwentyEqualRequestsMakeOneCampaign(t *testing.T) {
+internal\test\compose_test.go:223:func TestCampaign_IsHiddenFromOthers(t *testing.T) {
+internal\test\compose_test.go:250:func TestList_RunsNoAudienceQuery(t *testing.T) {
+internal\test\compose_test.go:265:func TestCreate_GenerationAndJobAreWrittenTogether(t *testing.T) {
+internal\test\compose_test.go:276:func TestGenerate_PersonalDataNeverLeavesTheAnswer(t *testing.T) {
+internal\test\compose_test.go:401:func TestCrash_KilledAPIDoesNotStopTheGeneration(t *testing.T) {
+internal\test\compose_test.go:428:func TestCrash_StoredAnswerIsUsedAgain(t *testing.T) {
+internal\test\compose_test.go:464:func TestCrash_WhileTheAIWritesCostsOneMoreCall(t *testing.T) {
+internal\test\consent_test.go:15:func TestSend_ConsentClosedAfterThePreparationStopsOneChannel(t *testing.T) {
+internal\test\consent_test.go:65:func TestToggler_OneCopyWorksAndARestartStillReverts(t *testing.T) {
+internal\test\consent_test.go:101:func TestToggler_LaterWriteWins(t *testing.T) {
+internal\test\consent_test.go:132:func TestToggler_AnHourKeepsTheShareOfConsents(t *testing.T) {
+internal\test\crash_test.go:57:func TestCrash_KilledSenderLosesNobody(t *testing.T) {
+internal\test\crash_test.go:174:func TestCrash_RestartedRunLeavesFinishedPeopleAlone(t *testing.T) {
+internal\test\crash_test.go:188:func TestCrash_ReceiptOfAnOlderAttemptIsNoProof(t *testing.T) {
+internal\test\crash_test.go:211:func TestValkey_SendingDoesNotNeedIt(t *testing.T) {
+internal\test\crash_test.go:259:func TestUnclear_AcceptedWithoutAnAnswerIsFound(t *testing.T) {
+internal\test\crash_test.go:285:func TestUnclear_LostMessageGoesOutTwiceMoreAtMost(t *testing.T) {
+internal\test\crash_test.go:313:func TestUnclear_ResultWhileWaitingIsEnough(t *testing.T) {
+internal\test\crash_test.go:329:func TestUnclear_AnHourWithoutAnAnswerEndsIt(t *testing.T) {
+internal\test\crash_test.go:354:func TestUnclear_RestartedProviderSaysItDoesNotKnow(t *testing.T) {
+internal\test\crash_test.go:373:func TestUnclear_DatabaseOutageAfterTheAnswerHeals(t *testing.T) {
+internal\test\crash_test.go:404:func TestShutdown_LeavesNothingUnclear(t *testing.T) {
+internal\test\crash_test.go:428:func TestPostgres_HangingConnectionDoesNotHoldItsRequest(t *testing.T) {
+internal\test\e2e\crash_test.go:44:func TestCrash_ChannelsGoOnWithinTwoMinutes(t *testing.T) {
+internal\test\e2e\crash_test.go:75:		for end := time.Now().Add(within); ; time.Sleep(250 * time.Millisecond) {
+internal\test\e2e\crash_test.go:127:	filters := `{"label":["com.docker.compose.project=` + os.Getenv("SCC_E2E_PROJECT") + `","com.docker.compose.service=worker"]}`
+internal\test\e2e\dashboard_test.go:27:	g := grafana{T: t, url: os.Getenv("SCC_E2E_GRAFANA"), panels: map[string]json.RawMessage{}}
+internal\test\e2e\dashboard_test.go:119:func TestDashboard_TellsWhatHappenedToACampaign(t *testing.T) {
+internal\test\e2e\dashboard_test.go:150:		for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+internal\test\e2e\dashboard_test.go:184:		for end := time.Now().Add(4 * time.Minute); !isEqual && time.Now().Before(end); time.Sleep(2 * time.Second) {
+internal\test\e2e\e2e_test.go:21:	url := os.Getenv("SCC_E2E_URL")
+internal\test\e2e\e2e_test.go:42:func TestWeb_ReachesAPIAndServesPages(t *testing.T) {
+internal\test\e2e\e2e_test.go:58:func TestWeb_LiveStreamPassesThroughNginx(t *testing.T) {
+internal\test\e2e\e2e_test.go:101:func TestWeb_InventedAddressDoesNotPassTheLimit(t *testing.T) {
+internal\test\edit_test.go:55:func TestEdit_ManualTextNeedsNoAI(t *testing.T) {
+internal\test\edit_test.go:98:func TestEdit_SwitchesNeverCallTheAI(t *testing.T) {
+internal\test\edit_test.go:134:func TestEdit_BlockedAddressesCanBeIncluded(t *testing.T) {
+internal\test\edit_test.go:153:func TestRevise_TextChangesOnlyItsChannel(t *testing.T) {
+internal\test\edit_test.go:187:func TestRevise_AudienceKeepsTheTexts(t *testing.T) {
+internal\test\edit_test.go:227:func TestRevise_AudienceThatGainsPeopleGetsItsTexts(t *testing.T) {
+internal\test\edit_test.go:251:func TestRevise_FailureChangesNothing(t *testing.T) {
+internal\test\edit_test.go:279:func TestRevise_LocksEverythingElse(t *testing.T) {
+internal\test\edit_test.go:343:func TestRevise_WorkerOpensAnOrphanedLock(t *testing.T) {
+internal\test\edit_test.go:359:func TestEdit_LostRaceNamesTheReason(t *testing.T) {
+internal\test\edit_test.go:395:func TestRevise_TestModeKnowsItsInstructions(t *testing.T) {
+internal\test\errors_test.go:53:func TestErrors_RetryAfterStopsEveryCampaignOfTheChannel(t *testing.T) {
+internal\test\errors_test.go:89:func TestErrors_OutageCostsNobodyAnAttempt(t *testing.T) {
+internal\test\errors_test.go:127:func TestErrors_UnreachablePhoneIsTriedThreeTimesMore(t *testing.T) {
+internal\test\errors_test.go:161:func TestErrors_FailingPeopleDoNotSlowDownTheOthers(t *testing.T) {
+internal\test\errors_test.go:198:func TestErrors_CampaignWithOnlyRetriesGetsEveryTenthTurn(t *testing.T) {
+internal\test\errors_test.go:228:func TestErrors_FinalResultsAreNotTriedAgain(t *testing.T) {
+internal\test\errors_test.go:267:func TestErrors_StopOutlivesTheConsentToggler(t *testing.T) {
+internal\test\errors_test.go:300:func TestErrors_ThreeRefusedPeopleDoNotStopTheOthers(t *testing.T) {
+internal\test\errors_test.go:326:func TestErrors_UnclearRefusalStopsTheChannelOnly(t *testing.T) {
+internal\test\errors_test.go:364:func TestErrors_RefusedRequestCancelsOneChannelOfOneCampaign(t *testing.T) {
+internal\test\errors_test.go:385:func TestErrors_BatchOfUnknownErrorsStopsTheChannelBeforeTheFirstDelivery(t *testing.T) {
+internal\test\errors_test.go:418:func TestErrors_UnclearAnswerIsNotSentAgain(t *testing.T) {
+internal\test\errors_test.go:435:func TestErrors_PeopleExpireADayAfterTheLaunch(t *testing.T) {
+internal\test\errors_test.go:455:func TestErrors_ScreenShowsWhyAChannelWaits(t *testing.T) {
+internal\test\eval_test.go:28:	evalEnv      = "SCC_EVAL" // set by `make eval`: estimate or run
+internal\test\eval_test.go:37:func TestEval_RealAI(t *testing.T) {
+internal\test\eval_test.go:45:	model := cmp.Or(os.Getenv("SCC_AI_MODEL"), defaultModel)
+internal\test\eval_test.go:427:func TestEval_RightAnswersPassWithEveryModel(t *testing.T) {
+internal\test\eval_test.go:459:func TestEval_FindsWrongAnswers(t *testing.T) {
+internal\test\eval_test.go:502:func TestEval_OutageIsNotSuccess(t *testing.T) {
+internal\test\eval_test.go:514:func TestEval_ExamplesCanFail(t *testing.T) {
+internal\test\launch_test.go:90:func TestLaunch_TwentyRequestsLaunchOnce(t *testing.T) {
+internal\test\launch_test.go:113:func TestLaunch_RefusesAnUnfinishedCampaign(t *testing.T) {
+internal\test\launch_test.go:138:func TestPrepare_WritesTheAudienceOnceAWorkerIsThere(t *testing.T) {
+internal\test\launch_test.go:174:func TestPrepare_CopiesOfTheJobWriteOnce(t *testing.T) {
+internal\test\launch_test.go:220:func TestPrepare_KilledHalfwayLeavesNothingAndStartsAgain(t *testing.T) {
+internal\test\launch_test.go:252:func TestPrepare_ChannelsWithoutPeopleAreComplete(t *testing.T) {
+internal\test\launch_test.go:285:func TestPrepare_GivesUpAfterFiveAttempts(t *testing.T) {
+internal\test\launch_test.go:328:func TestLaunch_AndAGenerationNeverBothStart(t *testing.T) {
+internal\test\launch_test.go:353:func TestLaunch_ClosesEveryChange(t *testing.T) {
+internal\test\launch_test.go:402:func TestPrepare_TenThousandCustomers(t *testing.T) {
+internal\test\live_test.go:216:func TestLive_TextArrivesWhileItIsWritten(t *testing.T) {
+internal\test\live_test.go:261:func TestLive_ReconnectingContinuesTheDraft(t *testing.T) {
+internal\test\live_test.go:309:func TestLive_KilledWorkerStartsTheTextAgain(t *testing.T) {
+internal\test\live_test.go:352:func TestLive_WorksWithoutValkey(t *testing.T) {
+internal\test\live_test.go:375:func TestLive_StreamsPerOwnerAreLimited(t *testing.T) {
+internal\test\live_test.go:401:func TestCrash_FinishedAnswerIsRecoveredFromValkey(t *testing.T) {
+internal\test\live_test.go:436:func TestContent_FailureLeavesTheAudienceAndOneRetryOpen(t *testing.T) {
+internal\test\live_test.go:496:func TestContent_ChannelWithoutPeopleGetsNoText(t *testing.T) {
+internal\test\live_test.go:516:func TestContent_BrokenTextIsKeptWithItsReasons(t *testing.T) {
+internal\test\process_test.go:22:func TestProcess_SIGTERMStopsCleanly(t *testing.T) {
+internal\test\process_test.go:30:		"api":           {"SCC_DATABASE_URL=" + db.URL, "SCC_VALKEY_ADDR=" + cache, "SCC_WEBHOOK_SECRET=x", "SCC_HTTP_ADDR=127.0.0.1:0"},
+internal\test\process_test.go:31:		"worker":        {"SCC_DATABASE_URL=" + db.URL, "SCC_VALKEY_ADDR=" + cache, "SCC_PROVIDER_KEY=x", "SCC_CONSENT_TOGGLER=false"},
+internal\test\process_test.go:32:		"mock-provider": {"SCC_WEBHOOK_SECRET=x", "SCC_PROVIDER_KEY=x", "SCC_HTTP_ADDR=127.0.0.1:0"},
+internal\test\process_test.go:48:			process.Env = append([]string{"SCC_INTERNAL_ADDR=" + addr}, env...)
+internal\test\process_test.go:77:func TestValkey_KeepsDataAfterKill(t *testing.T) {
+internal\test\process_test.go:107:	time.Sleep(1200 * time.Millisecond) // the promise is about data older than one second
+internal\test\results_test.go:125:func TestResults_WebhookIsCheckedBeforeItIsStored(t *testing.T) {
+internal\test\results_test.go:173:func TestResults_TwentyCopiesCountOnce(t *testing.T) {
+internal\test\results_test.go:194:func TestResults_ResultBeforeOurOwnNoteStays(t *testing.T) {
+internal\test\results_test.go:210:func TestResults_KilledWorkerLosesNothing(t *testing.T) {
+internal\test\results_test.go:244:func TestResults_CheckFindsWhatNoWebhookBrought(t *testing.T) {
+internal\test\results_test.go:263:func TestResults_WithoutAnAnswerNobodyIsJudgedEarly(t *testing.T) {
+internal\test\results_test.go:306:func TestResults_SameResultFromBothWaysCountsOnce(t *testing.T) {
+internal\test\results_test.go:333:func TestResults_ChannelsEndWhenNothingCanHappenAnyMore(t *testing.T) {
+internal\test\results_test.go:368:func TestResults_LastTwoResultsCloseTheCampaign(t *testing.T) {
+internal\test\results_test.go:418:func TestResults_EverythingAtOnceNeverDeadlocks(t *testing.T) {
+internal\test\results_test.go:471:func TestResults_TimerFindsEventsWithoutAJob(t *testing.T) {
+internal\test\results_test.go:480:func TestCleanup_RemovesRowsAfterAWeekAndKeepsCounters(t *testing.T) {
+internal\test\send_test.go:64:func TestSend_FiveThousandPeopleAndFiveWorkers(t *testing.T) {
+internal\test\send_test.go:106:func TestSend_LaunchedCampaignReachesEverybodyCounted(t *testing.T) {
+internal\test\send_test.go:131:func TestSend_LastCheckSkipsWhoeverChanged(t *testing.T) {
+internal\test\send_test.go:153:func TestSend_NamesArePlainText(t *testing.T) {
+internal\test\send_test.go:180:func TestSend_UnresolvedVariableNeverLeaves(t *testing.T) {
+internal\test\send_test.go:198:func TestSend_LateWorkerGivesItsTurnUp(t *testing.T) {
+internal\test\send_test.go:222:func TestSend_CancelBeforeTheLastCheckSendsNothing(t *testing.T) {
+internal\test\send_test.go:258:func TestSend_SecondDeliveryForAPersonIsImpossible(t *testing.T) {
+internal\test\send_test.go:268:func TestSend_FrozenRunWritesOnlyItsOwnBatch(t *testing.T) {
+internal\test\send_test.go:300:	for ; time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
+internal\test\send_test.go:331:func TestSend_PersonAddedBeforeTheChainLooks(t *testing.T) {
+internal\test\send_test.go:358:func TestSend_PersonAddedAfterTheChainLooked(t *testing.T) {
+internal\test\send_test.go:393:func TestSend_LaunchAtTheEndOfAChainStartsAtOnce(t *testing.T) {
+internal\test\send_test.go:411:func TestSend_NewCampaignDoesNotWaitForALaterRetry(t *testing.T) {
+internal\test\send_test.go:433:func TestSend_PausedSMSDoesNotStopEmail(t *testing.T) {
+internal\test\send_test.go:453:func TestSend_BigCampaignsTakeTurns(t *testing.T) {
+internal\test\send_test.go:477:func TestSend_LastTwoBatchesCloseTheCampaign(t *testing.T) {
+internal\test\stack_test.go:45:	roleEnv   = "SCC_TEST_ROLE"
+internal\test\stack_test.go:46:	dbEnv     = "SCC_TEST_DB"
+internal\test\stack_test.go:47:	valkeyEnv = "SCC_TEST_VALKEY"
+internal\test\stack_test.go:48:	aiEnv     = "SCC_TEST_AI"
+internal\test\stack_test.go:49:	addrEnv   = "SCC_TEST_ADDR"
+internal\test\stack_test.go:50:	sendEnv   = "SCC_TEST_PROVIDER"
+internal\test\stack_test.go:51:	otlpEnv   = "SCC_TEST_OTLP"    // exports telemetry like the real process
+internal\test\stack_test.go:52:	innerEnv  = "SCC_TEST_METRICS" // address of /metrics
+internal\test\stack_test.go:53:	toggleEnv = "SCC_TEST_TOGGLES"
+internal\test\stack_test.go:59:func TestMain(m *testing.M) {
+internal\test\telemetry_test.go:291:func TestTelemetry_StoryOfACampaign(t *testing.T) {
+internal\test\telemetry_test.go:366:func TestTelemetry_HoldsNoPersonalData(t *testing.T) {
+internal\test\telemetry_test.go:480:func TestTelemetry_BacklogIsCountedOnce(t *testing.T) {
+internal\test\telemetry_test.go:494:func TestTelemetry_IdleSystemMakesNoTraces(t *testing.T) {
+internal\test\telemetry_test.go:497:	time.Sleep(3 * time.Second) // the request of the visitor leaves with the next export
+internal\test\telemetry_test.go:507:	time.Sleep(time.Minute) // the promise itself
+internal\test\telemetry_test.go:513:func TestTelemetry_WorksWithoutACollector(t *testing.T) {
+internal\test\tracking_test.go:53:func TestTracking_ScreenFollowsALargeCampaign(t *testing.T) {
+internal\test\tracking_test.go:107:func TestTracking_FiveTabsShareOneRead(t *testing.T) {
+internal\test\tracking_test.go:150:	time.Sleep(1500 * time.Millisecond) // nothing to wait for: the point is that nothing happens
+internal\test\tracking_test.go:156:func TestTracking_ScreenLearnsThatTheDatabaseIsGone(t *testing.T) {
+internal\test\tracking_test.go:192:func TestTracking_ClientThatDoesNotReadIsDropped(t *testing.T) {

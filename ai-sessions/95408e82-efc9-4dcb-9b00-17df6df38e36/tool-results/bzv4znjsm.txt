@@ -1,0 +1,1065 @@
+package composer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// GeneratorStore is what the queued AI work needs. Its boolean results mean the same as those of Store.
+type GeneratorStore interface {
+	Campaign(ctx context.Context, id domain.CampaignID) (domain.Campaign, error)
+	Generation(ctx context.Context, id domain.GenerationID) (domain.Generation, error)
+
+	// SaveProgress stores a running generation and adds what the call has used.
+	SaveProgress(ctx context.Context, before, after domain.Generation, spent Spent) (bool, error)
+	// ReserveBudget sets money aside for one call, unless the day's total would exceed the limit.
+	ReserveBudget(ctx context.Context, usd, dailyLimit float64) (domain.AIBudget, bool, error)
+	// FinishGeneration stores the result. next, when present, is queued and keeps the campaign locked.
+	FinishGeneration(ctx context.Context, c domain.Campaign, g domain.Generation, next *domain.Generation) (bool, error)
+
+	// OrphanGenerations lists the generations that hold a campaign while no job works for them.
+	OrphanGenerations(ctx context.Context) ([]Held, error)
+	// EndGenerations stores the end of all of them, or of none when one has changed since it was read.
+	EndGenerations(ctx context.Context, held []Held) (bool, error)
+
+	CountAudience(
+		ctx context.Context, rule domain.Rule, selected []domain.Channel, includeBlocked bool,
+	) (domain.RecipientCounts, error)
+}
+
+// Held is a campaign with the generation that locks it.
+type Held struct {
+	Campaign   domain.Campaign
+	Generation domain.Generation
+}
+
+// Drafts holds the live text while the AI writes. It only helps: every failure is survivable.
+type Drafts interface {
+	Append(ctx context.Context, id domain.GenerationID, run int, parts []DraftPart) error
+	// Complete stores the whole answer, so it survives a crash before the database write.
+	Complete(ctx context.Context, id domain.GenerationID, run int, answer string) error
+	// Completed finds the answer of a run newer than after.
+	Completed(ctx context.Context, id domain.GenerationID, after, last int) (answer string, isFound bool, err error)
+}
+
+// Generator does the queued AI work. It runs in the worker, so a closed tab or a crashed api does not
+// stop it.
+type Generator struct {
+	store  GeneratorStore
+	drafts Drafts
+	llm    LLM
+	// dailyBudget is the most all calls of one day may cost in dollars.
+	dailyBudget float64
+	log         *zap.Logger
+}
+
+func NewGenerator(store GeneratorStore, drafts Drafts, llm LLM, dailyBudget float64, log *zap.Logger) *Generator {
+	return &Generator{store: store, drafts: drafts, llm: llm, dailyBudget: dailyBudget, log: log}
+}
+
+// errNotOurs means another run or a retry has taken the generation over. Its result counts, not ours.
+var errNotOurs = errors.New("composer: generation belongs to another run")
+
+// Generate works on one generation until it has a result. It may be called again after a crash: a stored
+// answer is used before the AI is asked once more. Only unfinished work returns an error; a refusal by
+// the AI is a result.
+func (w *Generator) Generate(ctx context.Context, id domain.GenerationID) (err error) {
+	g, err := w.store.Generation(ctx, id)
+	if err != nil {
+		return err
+	}
+	ctx, span := obs.Start(ctx, "composer.generate", obs.Campaign(g.CampaignID()), obs.Generation(id))
+	defer func() { obs.End(span, err) }()
+	c, err := w.store.Campaign(ctx, g.CampaignID())
+	if err != nil {
+		return err
+	}
+	if !g.IsActive() || !c.IsLockedBy(id) {
+		return nil
+	}
+	job := &generation{Generator: w, campaign: c, row: g, deadline: time.Now().Add(callTime)}
+	if err := job.run(ctx); !errors.Is(err, errNotOurs) {
+		return err
+	}
+	w.log.Warn("late ai result dropped", obs.Ctx(ctx))
+	return nil
+}
+
+// generation is the state of one run of Generate.
+type generation struct {
+	*Generator
+	campaign domain.Campaign
+	row      domain.Generation
+	deadline time.Time
+	attempts int
+}
+
+// callTime is shared by the call and its correction. The job may take 2 minutes, which leaves time to
+// store the outcome.
+const callTime = 105 * time.Second
+
+func (j *generation) run(ctx context.Context) error {
+	failure, err := j.ensureAnswer(ctx)
+	if err != nil {
+		return err
+	}
+	if failure == "" {
+		failure, err = j.apply(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	if failure != "" {
+		return j.fail(ctx, failure)
+	}
+	return j.succeed(ctx)
+}
+
+// ensureAnswer leaves the raw answer in the row, asking the AI only when no earlier run left one.
+func (j *generation) ensureAnswer(ctx context.Context) (domain.GenerationError, error) {
+	if j.row.RawResponse() != nil {
+		obs.Count(ctx, obs.Recovered, 1, "by", "stored_answer")
+		return "", nil
+	}
+	isAgain := j.row.Runs() > j.row.RetryBase()
+	if isAgain {
+		answer, isFound, err := j.drafts.Completed(ctx, j.row.ID(), j.row.RetryBase(), j.row.Runs())
+		if err != nil {
+			j.log.Warn("finished draft not readable", obs.Ctx(ctx), zap.Error(err))
+		}
+		if isFound {
+			j.log.Info("ai answer recovered from draft", obs.Ctx(ctx))
+			obs.Count(ctx, obs.Recovered, 1, "by", "stored_answer")
+			return "", j.save(ctx, Spent{}, func(g *domain.Generation) { g.SetAnswer(answer) })
+		}
+	}
+	started := j.row
+	if err := started.StartRun(); err != nil {
+		return domain.AIInterrupted, nil //nolint:nilerr // the failure code is the result
+	}
+	if err := j.save(ctx, Spent{}, func(g *domain.Generation) { *g = started }); err != nil {
+		return "", err
+	}
+	if isAgain {
+		obs.Count(ctx, obs.Recovered, 1, "by", "another_call")
+	}
+	return j.ask(ctx, j.call())
+}
+
+func (j *generation) save(ctx context.Context, spent Spent, change func(*domain.Generation)) error {
+	after := j.row
+	change(&after)
+	isOurs, err := j.store.SaveProgress(ctx, j.row, after, spent)
+	if err != nil {
+		return err
+	}
+	if !isOurs {
+		return errNotOurs
+	}
+	j.row = after
+	return nil
+}
+
+func (j *generation) call() Call {
+	state := j.campaign.State()
+	call := Call{Kind: j.row.Kind(), Instruction: j.row.Instruction(), Brief: state.Brief}
+	switch call.Kind {
+	case domain.RuleGeneration:
+		call.Prompt = state.Prompt
+	case domain.AudienceRevision:
+		call.Prompt, call.Rule = state.Prompt, state.Rule
+	case domain.ContentGeneration:
+		call.Channels = j.campaign.MissingTexts()
+	case domain.SMSRevision:
+		call.Channels, call.SMS = []domain.Channel{domain.SMS}, state.SMS
+	case domain.EmailRevision:
+		call.Channels, call.Email = []domain.Channel{domain.Email}, state.Email
+	}
+	return call
+}
+
+// ask calls the AI and stores the paid answer before anybody looks into it.
+func (j *generation) ask(ctx context.Context, call Call) (domain.GenerationError, error) {
+	reserved, isAffordable, err := j.reserve(ctx, call)
+	if err != nil {
+		return "", err
+	}
+	if !isAffordable {
+		return domain.AIBudgetExhausted, nil
+	}
+	draft := newDraftWriter(j.drafts, j.log, j.row.ID(), j.row.Runs())
+	onText := func(piece string) { draft.add(ctx, piece) }
+	if call.Kind.WritesRule() {
+		onText = func(string) {} // the screen shows only texts being written
+	}
+	answer, err := j.write(ctx, call, onText)
+	var failure domain.GenerationError
+	var refused *LLMError
+	switch {
+	case errors.As(err, &refused):
+		failure = refused.Code
+	case err != nil:
+		return "", err
+	case answer.Text == "":
+		failure = domain.AIInvalidOutput
+	default:
+		draft.complete(ctx, answer.Text)
+	}
+	saveErr := j.save(ctx, Spent{Usage: answer.Usage, Budget: reserved.Settled(answer.CostUSD)}, func(g *domain.Generation) {
+		if answer.Text != "" {
+			g.SetAnswer(answer.Text)
+		}
+	})
+	if saveErr != nil {
+		return "", saveErr
+	}
+	return failure, nil
+}
+
+// reserve sets the highest price aside. If this process dies during the call, the money stays set aside
+// and counts as spent, because the call may have been paid. The next day starts from zero.
+func (j *generation) reserve(ctx context.Context, call Call) (domain.AIBudget, bool, error) {
+	most := j.llm.MostUSD(call)
+	if most == 0 {
+		return domain.AIBudget{}, true, nil
+	}
+	return j.store.ReserveBudget(ctx, most, j.dailyBudget)
+}
+
+// write asks once more when the AI refused to start. A call that started may be paid already, so a
+// timeout or a broken answer is never repeated.
+func (j *generation) write(ctx context.Context, call Call, onText func(string)) (Answer, error) {
+	answer, err := j.attempt(ctx, call, onText)
+	var refused *LLMError
+	if !errors.As(err, &refused) || !refused.IsTemporary {
+		return answer, err
+	}
+	const shortestWait = time.Second
+	wait := max(refused.RetryAfter, shortestWait)
+	if time.Until(j.deadline) <= wait {
+		return answer, err
+	}
+	j.log.Info("ai call repeated", obs.Ctx(ctx), zap.Duration("wait", wait))
+	select {
+	case <-ctx.Done():
+		return answer, ctx.Err()
+	case <-time.After(wait):
+	}
+	return j.attempt(ctx, call, onText)
+}
+
+// attempt is one call with its own span.
+func (j *generation) attempt(ctx context.Context, call Call, onText func(string)) (answer Answer, err error) {
+	ctx, span := obs.Start(ctx, "ai.call")
+	callCtx, cancel := context.WithDeadline(ctx, j.deadline)
+	defer cancel()
+	began, firstText := time.Now(), time.Duration(0)
+	answer, err = j.llm.Write(callCtx, call, func(piece string) {
+		if firstText == 0 {
+			firstText = time.Since(began)
+		}
+		onText(piece)
+	})
+	if err != nil && callCtx.Err() != nil && ctx.Err() == nil {
+		// Too slow is a result. Only a stopped worker leaves the work unfinished.
+		err = &LLMError{Code: domain.AIUnavailable}
+	}
+	j.attempts++
+	span.SetAttributes(attribute.String("kind", string(call.Kind)), attribute.Int("attempt", j.attempts),
+		attribute.String("model", answer.Model), attribute.String("finish_reason", answer.Finish),
+		attribute.Int64("input_tokens", answer.InputTokens), attribute.Int64("output_tokens", answer.OutputTokens),
+		attribute.Float64("cost_usd", answer.CostUSD), attribute.Int64("first_text_ms", firstText.Milliseconds()))
+	outcome := "answered"
+	var refused *LLMError
+	switch {
+	case errors.As(err, &refused):
+		outcome = string(refused.Code)
+		obs.Fail(span, outcome)
+		span.End()
+	case err != nil:
+		outcome = "interrupted"
+		fallthrough
+	default:
+		obs.End(span, err)
+	}
+	labels := []string{"kind", string(call.Kind), "model", answer.Model}
+	obs.Count(ctx, obs.AICalls, 1, append(labels, "outcome", outcome)...)
+	obs.Count(ctx, obs.AITokens, int(answer.InputTokens), append(labels, "direction", "input")...)
+	obs.Count(ctx, obs.AITokens, int(answer.OutputTokens), append(labels, "direction", "output")...)
+	obs.AICost.Add(ctx, answer.CostUSD, obs.Labels(labels...))
+	return answer, err
+}
+
+// checkRule reads the raw answer. A broken one is a visible step of its own.
+func (j *generation) checkRule(ctx context.Context) (ruleResult, error) {
+	_, span := obs.Start(ctx, "rule.validate")
+	defer span.End()
+	result, problem := readRule(*j.row.RawResponse())
+	if problem != nil {
+		obs.Fail(span, string(domain.AIInvalidOutput))
+	}
+	return result, problem
+}
+
+// apply checks the answer and changes the campaign with it. A broken rule gets one more call, because
+// the marketer cannot repair a rule; a broken text is stored and shown.
+func (j *generation) apply(ctx context.Context) (domain.GenerationError, error) {
+	if !j.row.Kind().WritesRule() {
+		return j.applyTexts(), nil
+	}
+	result, problem := j.checkRule(ctx)
+	if problem != nil {
+		j.log.Warn("ai rule rejected", obs.Ctx(ctx), zap.String("problem", problem.Error()))
+		claimed := j.row
+		if !claimed.StartCorrection() {
+			return domain.AIInvalidOutput, nil
+		}
+		if err := j.save(ctx, Spent{}, func(g *domain.Generation) { *g = claimed }); err != nil {
+			return "", err
+		}
+		call := j.call()
+		call.Correction = &Correction{Answer: *j.row.RawResponse(), Problem: problem.Error()}
+		if failure, err := j.ask(ctx, call); failure != "" || err != nil {
+			return failure, err
+		}
+		if result, problem = j.checkRule(ctx); problem != nil {
+			return domain.AIInvalidOutput, nil //nolint:nilerr // the failure code is the result
+		}
+	}
+	return j.applyRule(ctx, result)
+}
+
+func (j *generation) applyRule(ctx context.Context, result ruleResult) (domain.GenerationError, error) {
+	isRevision := j.row.Kind() == domain.AudienceRevision
+	if result.rejection != "" {
+		if isRevision {
+			return domain.AIRefused, nil // the previous audience stays
+		}
+		j.campaign.Reject(result.rejection)
+		return "", nil
+	}
+	if !isRevision {
+		if err := j.campaign.SetChannels(result.channels); err != nil {
+			return "", err // readRule lets only valid channels through
+		}
+	}
+	state := j.campaign.State()
+	countCtx, span := obs.Start(ctx, "audience.count")
+	counts, err := j.store.CountAudience(countCtx, result.audience.Rule, state.Channels, state.IncludeBlocked)
+	obs.End(span, err)
+	if err != nil {
+		return "", fmt.Errorf("counting the new audience: %w", err)
+	}
+	j.campaign.SetAudience(result.audience, counts)
+	return "", nil
+}
+
+func (j *generation) applyTexts() domain.GenerationError {
+	call := j.call()
+	answer, problem := readTexts(*j.row.RawResponse(), call.Channels)
+	if problem != nil {
+		return domain.AIInvalidOutput
+	}
+	for _, channel := range call.Channels {
+		if channel == domain.SMS {
+			j.campaign.SetSMS(domain.SMSContent{Text: *answer.SMSText})
+		} else {
+			j.campaign.SetEmail(*answer.Email)
+		}
+	}
+	return ""
+}
+
+func (j *generation) fail(ctx context.Context, failure domain.GenerationError) error {
+	j.row.Fail(failure)
+	j.campaign.Unlock(failure)
+	if err := j.finish(ctx, nil); err != nil {
+		return err
+	}
+	j.event(ctx, "generation_failed", zap.String("code", string(failure)))
+	return nil
+}
+
+func (j *generation) succeed(ctx context.Context) error {
+	j.row.Succeed()
+	event := "content_ready"
+	var next *domain.Generation
+	switch {
+	case j.campaign.Status() == domain.CampaignRejected:
+		event = "rejected"
+	case j.row.Kind().WritesRule():
+		event = "rule_ready"
+		if len(j.campaign.MissingTexts()) > 0 {
+			g := domain.NewGeneration(domain.NewGenerationID(), j.campaign.ID(), domain.ContentGeneration, "")
+			next = &g
+			j.campaign.Lock(g.ID())
+			break
+		}
+		j.campaign.Unlock("")
+	default:
+		j.campaign.Unlock("")
+	}
+	if err := j.finish(ctx, next); err != nil {
+		return err
+	}
+	j.event(ctx, event)
+	return nil
+}
+
+func (j *generation) finish(ctx context.Context, next *domain.Generation) error {
+	isOurs, err := j.store.FinishGeneration(ctx, j.campaign, j.row, next)
+	if err == nil && !isOurs {
+		return errNotOurs
+	}
+	return err
+}
+
+func (j *generation) event(ctx context.Context, name string, fields ...zap.Field) {
+	obs.Event(ctx, j.log, name, append(fields, zap.String("kind", string(j.row.Kind())))...)
+}
+package composer
+
+import (
+	"context"
+	"slices"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// ReleaseOrphans fails the generations whose job is gone, for example after its last attempt crashed.
+// Otherwise the campaign would stay locked for ever. If one of them ends on its own meanwhile, all wait
+// for the next run.
+func (w *Generator) ReleaseOrphans(ctx context.Context) (err error) {
+	held, err := w.store.OrphanGenerations(ctx)
+	if err != nil {
+		return err
+	}
+	held = slices.DeleteFunc(held, func(h Held) bool { return !h.Generation.IsActive() })
+	if len(held) == 0 {
+		return nil
+	}
+	ctx, span := obs.Start(ctx, "composer.release")
+	defer func() { obs.End(span, err) }()
+	for i := range held {
+		held[i].Generation.Fail(domain.AIInterrupted)
+		held[i].Campaign.Unlock(domain.AIInterrupted)
+	}
+	isSaved, err := w.store.EndGenerations(ctx, held)
+	if err != nil || !isSaved {
+		return err
+	}
+	for _, h := range held {
+		job := &generation{Generator: w, campaign: h.Campaign, row: h.Generation}
+		ctx := obs.Tag(ctx, obs.Campaign(h.Campaign.ID()), obs.Generation(h.Generation.ID()))
+		job.event(ctx, "generation_failed", zap.String("code", string(domain.AIInterrupted)))
+	}
+	return nil
+}
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/river"
+)
+
+const generationColumns = `id, campaign_id, kind, coalesce(instruction, ''), status, runs, retry_base, raw_response,
+	corrected, coalesce(error, '')`
+
+func scanGeneration(row pgx.Row) (domain.Generation, error) {
+	var s domain.GenerationState
+	err := row.Scan(&s.ID, &s.CampaignID, &s.Kind, &s.Instruction, &s.Status, &s.Runs, &s.RetryBase, &s.RawResponse,
+		&s.IsCorrected, &s.Failure)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Generation{}, domain.ErrNotFound
+	}
+	if err != nil {
+		return domain.Generation{}, fmt.Errorf("reading generation: %w", err)
+	}
+	return domain.RestoreGeneration(s)
+}
+
+func (db *DB) Generation(ctx context.Context, id domain.GenerationID) (domain.Generation, error) {
+	return scanGeneration(db.pool.QueryRow(ctx, "SELECT "+generationColumns+" FROM ai_calls WHERE id = $1", id))
+}
+
+// LatestGeneration is the one the screen shows: the running one, or else the last one.
+func (db *DB) LatestGeneration(ctx context.Context, id domain.CampaignID) (domain.Generation, error) {
+	return latestGeneration(ctx, db.pool, id)
+}
+
+func latestGeneration(ctx context.Context, q rowQuerier, id domain.CampaignID) (domain.Generation, error) {
+	return scanGeneration(q.QueryRow(ctx, "SELECT "+generationColumns+` FROM ai_calls WHERE campaign_id = $1
+		ORDER BY created_at DESC, id DESC LIMIT 1`, id))
+}
+
+// StartGeneration locks the campaign with a new generation and queues it.
+func (db *DB) StartGeneration(ctx context.Context, c domain.Campaign, g domain.Generation) (bool, error) {
+	return db.changed(ctx,
+		func(tx *transaction) (bool, error) { return saveCampaign(ctx, tx, c) },
+		db.queueGeneration(ctx, g))
+}
+
+func (db *DB) queueGeneration(ctx context.Context, g domain.Generation) func(*transaction) (bool, error) {
+	return func(tx *transaction) (bool, error) {
+		s := g.State()
+		// clock_timestamp keeps the order of a generation that follows another one in the same second.
+		tag, err := tx.Exec(ctx, `INSERT INTO ai_calls (id, campaign_id, kind, instruction, status, created_at)
+			VALUES ($1, $2, $3, nullif($4, ''), $5, clock_timestamp()) ON CONFLICT (id) DO NOTHING`,
+			s.ID, s.CampaignID, s.Kind, s.Instruction, s.Status)
+		if err != nil {
+			return false, fmt.Errorf("creating generation: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return false, nil
+		}
+		return true, db.jobs.Insert(ctx, tx, river.GenerateArgs{GenerationID: s.ID})
+	}
+}
+
+// RestartGeneration queues a failed generation again.
+func (db *DB) RestartGeneration(
+	ctx context.Context, c domain.Campaign, before, after domain.Generation,
+) (bool, error) {
+	return db.changed(ctx,
+		func(tx *transaction) (bool, error) { return saveCampaign(ctx, tx, c) },
+		func(tx *transaction) (bool, error) { return saveGeneration(ctx, tx, before, after, composer.Usage{}) },
+		func(tx *transaction) (bool, error) {
+			return true, db.jobs.Insert(ctx, tx, river.GenerateArgs{GenerationID: after.ID()})
+		})
+}
+
+// SaveProgress stores a running generation.
+func (db *DB) SaveProgress(
+	ctx context.Context, before, after domain.Generation, spent composer.Spent,
+) (bool, error) {
+	return db.changed(ctx,
+		func(tx *transaction) (bool, error) { return saveGeneration(ctx, tx, before, after, spent.Usage) },
+		func(tx *transaction) (bool, error) {
+			return true, settleBudget(ctx, tx, spent.Budget)
+		})
+}
+
+// saveGeneration requires the run number and the state that were read. A run that froze and woke up
+// late therefore changes nothing.
+func saveGeneration(ctx context.Context, tx *transaction, before, after domain.Generation, used composer.Usage) (bool, error) {
+	was, s := before.State(), after.State()
+	tag, err := tx.Exec(ctx, `UPDATE ai_calls SET status = $5, runs = $6, retry_base = $7, raw_response = $8,
+		corrected = $9, error = nullif($10, ''), model = coalesce(nullif($11, ''), model),
+		input_tokens = input_tokens + $12, output_tokens = output_tokens + $13, cost_usd = cost_usd + $14::float8::numeric
+		WHERE id = $1 AND runs = $2 AND status = $3 AND corrected = $4`,
+		s.ID, was.Runs, was.Status, was.IsCorrected, s.Status, s.Runs, s.RetryBase, s.RawResponse,
+		s.IsCorrected, s.Failure, used.Model, used.InputTokens, used.OutputTokens, used.CostUSD)
+	if err != nil {
+		return false, fmt.Errorf("saving generation: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// FinishGeneration writes the campaign, the generation and the next job, or nothing at all.
+func (db *DB) FinishGeneration(
+	ctx context.Context, c domain.Campaign, g domain.Generation, next *domain.Generation,
+) (bool, error) {
+	steps := []func(*transaction) (bool, error){
+		func(tx *transaction) (bool, error) { return saveCampaign(ctx, tx, c) },
+		func(tx *transaction) (bool, error) {
+			sql, args := generationEnd(g)
+			tag, err := tx.Exec(ctx, sql, args...)
+			if err != nil {
+				return false, fmt.Errorf("finishing generation: %w", err)
+			}
+			return tag.RowsAffected() == 1, nil
+		},
+	}
+	if next != nil {
+		steps = append(steps, db.queueGeneration(ctx, *next))
+	}
+	return db.changed(ctx, steps...)
+}
+
+func generationEnd(g domain.Generation) (sql string, args []any) {
+	s := g.State()
+	return `UPDATE ai_calls SET status = $3, error = nullif($4, '')
+		WHERE id = $1 AND runs = $2 AND status IN ('queued', 'running')`, []any{s.ID, s.Runs, s.Status, s.Failure}
+}
+
+// EndGenerations writes the campaigns and their generations in one round trip, or nothing at all.
+func (db *DB) EndGenerations(ctx context.Context, held []composer.Held) (bool, error) {
+	return db.changed(ctx, func(tx *transaction) (bool, error) {
+		isDone := true
+		note := func(tag pgconn.CommandTag) error {
+			isDone = isDone && tag.RowsAffected() == 1
+			return nil
+		}
+		var batch pgx.Batch
+		for _, h := range held {
+			sql, args := campaignUpdate(h.Campaign)
+			batch.Queue(sql, args...).Exec(note)
+			sql, args = generationEnd(h.Generation)
+			batch.Queue(sql, args...).Exec(note)
+		}
+		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+			return false, fmt.Errorf("ending generations: %w", err)
+		}
+		return isDone, nil
+	})
+}
+
+// OrphanGenerations finds locked campaigns without an unfinished job. Generation and job are written
+// together, so one statement never sees only one of them.
+func (db *DB) OrphanGenerations(ctx context.Context) ([]composer.Held, error) {
+	campaigns, err := collectCampaigns(db.pool.Query(ctx, "SELECT "+campaignColumns+` FROM campaigns c
+		WHERE c.generation_id IS NOT NULL
+			AND NOT EXISTS (SELECT 1 FROM river.river_job j WHERE j.kind = $1 AND j.finalized_at IS NULL
+				AND j.args ->> 'generation_id' = c.generation_id::text) ORDER BY id`, river.GenerateArgs{}.Kind()))
+	if err != nil || len(campaigns) == 0 {
+		return nil, err
+	}
+	rows, err := db.pool.Query(ctx, "SELECT "+generationColumns+" FROM ai_calls WHERE id = ANY($1)",
+		column(campaigns, func(c domain.Campaign) *domain.GenerationID { return c.State().GenerationID }))
+	if err != nil {
+		return nil, fmt.Errorf("reading orphan generations: %w", err)
+	}
+	generations, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.Generation, error) { return scanGeneration(row) })
+	if err != nil {
+		return nil, fmt.Errorf("reading orphan generations: %w", err)
+	}
+	held := make([]composer.Held, 0, len(campaigns))
+	for _, c := range campaigns {
+		for _, g := range generations {
+			if c.IsLockedBy(g.ID()) {
+				held = append(held, composer.Held{Campaign: c, Generation: g})
+			}
+		}
+	}
+	return held, nil
+}
+package postgres
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/river"
+)
+
+// StoreEvents implements delivery.InboxStore.
+func (db *DB) StoreEvents(ctx context.Context, events []domain.WebhookEvent) (int, error) {
+	n := len(events)
+	ids, deliveries, batches := make([]string, n), make([]domain.DeliveryID, n), make([]domain.BatchID, n)
+	statuses, codes, times := make([]string, n), make([]string, n), make([]time.Time, n)
+	for i, e := range events {
+		ids[i], deliveries[i], batches[i] = e.ID, e.Result.Delivery, e.Result.Batch
+		statuses[i], codes[i], times[i] = string(e.Result.Status), e.Result.Code, e.OccurredAt
+	}
+	fresh := 0
+	err := db.inTx(ctx, func(tx *transaction) error {
+		// In the order of the key, so two requests with the same events cannot block each other.
+		tag, err := tx.Exec(ctx, `INSERT INTO webhook_events (event_id, delivery_id, batch_id, status, error_code, occurred_at)
+			SELECT id, delivery, batch, status, nullif(code, ''), at
+			FROM unnest($1::text[], $2::uuid[], $3::uuid[], $4::text[], $5::text[], $6::timestamptz[]) AS e(id, delivery, batch, status, code, at)
+			ORDER BY id ON CONFLICT DO NOTHING`, ids, deliveries, batches, statuses, codes, times)
+		if err != nil {
+			return fmt.Errorf("storing webhook events: %w", err)
+		}
+		if fresh = int(tag.RowsAffected()); fresh == 0 {
+			return nil
+		}
+		return db.jobs.Insert(ctx, tx, river.ProcessWebhooksArgs{})
+	})
+	return fresh, err
+}
+
+// WakeResults implements delivery.ResultStore. An event stored while the job was ending has no job.
+func (db *DB) WakeResults(ctx context.Context) error {
+	return db.inTx(ctx, func(tx *transaction) error {
+		var isWaiting bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM webhook_events WHERE processed_at IS NULL)").Scan(&isWaiting); err != nil {
+			return fmt.Errorf("looking for webhook events: %w", err)
+		}
+		if !isWaiting {
+			return nil
+		}
+		return db.jobs.Insert(ctx, tx, river.ProcessWebhooksArgs{})
+	})
+}
+
+// TakeEvents implements delivery.Tx. Another worker's events are passed over, not waited for.
+func (tx *transaction) TakeEvents(ctx context.Context, limit int) ([]domain.WebhookEvent, error) {
+	if err := tx.enter(atEvents); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `SELECT event_id, occurred_at, delivery_id, batch_id, status, coalesce(error_code, '')
+		FROM webhook_events WHERE processed_at IS NULL ORDER BY received_at LIMIT $1 FOR UPDATE SKIP LOCKED`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("taking webhook events: %w", err)
+	}
+	var ids []string
+	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (e domain.WebhookEvent, err error) {
+		err = row.Scan(&e.ID, &e.OccurredAt, &e.Result.Delivery, &e.Result.Batch, &e.Result.Status, &e.Result.Code)
+		ids = append(ids, e.ID)
+		return e, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("taking webhook events: %w", err)
+	}
+	if len(events) == 0 {
+		return nil, nil
+	}
+	if _, err := tx.Exec(ctx, "UPDATE webhook_events SET processed_at = now() WHERE event_id = ANY($1)", ids); err != nil {
+		return nil, fmt.Errorf("closing webhook events: %w", err)
+	}
+	return events, nil
+}
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"smart-campaign-composer/internal/application/delivery"
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/river"
+)
+
+// stage is a table in the order in which transactions lock them (D55).
+type stage int
+
+const (
+	atEvents stage = iota + 1
+	atChannels
+	atDeliveries
+	atCounters
+	atAddresses
+	atConsents
+	atCampaigns
+	atSendChain
+	atJobs
+)
+
+type channelKey struct {
+	campaign domain.CampaignID
+	channel  domain.Channel
+}
+
+// transaction implements delivery.Tx. It remembers what the steps still owe.
+type transaction struct {
+	pgx.Tx
+
+	jobs *river.Jobs
+
+	reached   stage
+	broken    error
+	unsettled map[channelKey]int         // people saved, their channel not yet
+	closed    map[domain.CampaignID]bool // a channel was closed, the campaign not looked at yet
+}
+
+var errLockOrder = errors.New("postgres: step breaks the lock order")
+
+// enter refuses a lock that another transaction may take in the opposite order. The transaction is lost
+// then, even if the caller ignores the error.
+func (tx *transaction) enter(next stage) error {
+	if next < tx.reached {
+		tx.broken = fmt.Errorf("%w: stage %d after %d", errLockOrder, next, tx.reached)
+		return tx.broken
+	}
+	tx.reached = next
+	return nil
+}
+
+// check runs before the commit.
+func (tx *transaction) check() error {
+	switch {
+	case tx.broken != nil:
+		return tx.broken
+	case len(tx.unsettled) > 0:
+		return errors.New("postgres: deliveries were saved without their channel")
+	case len(tx.closed) > 0:
+		return errors.New("postgres: a channel was closed without a look at its campaign")
+	}
+	return nil
+}
+
+// Transact implements delivery.Transactor.
+func (db *DB) Transact(ctx context.Context, steps func(delivery.Tx) error) error {
+	return db.inTx(ctx, func(tx *transaction) error {
+		if err := steps(tx); err != nil {
+			return err
+		}
+		return tx.check()
+	})
+}
+
+// inTx commits only when run succeeds.
+func (db *DB) inTx(ctx context.Context, run func(*transaction) error) error {
+	tx := transaction{jobs: db.jobs, unsettled: map[channelKey]int{}, closed: map[domain.CampaignID]bool{}}
+	return pgx.BeginFunc(ctx, db.pool, func(raw pgx.Tx) error {
+		tx.Tx = raw
+		return run(&tx)
+	})
+}
+// Package postgres holds all SQL, the migrations and the transactions.
+package postgres
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/exaring/otelpgx"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"smart-campaign-composer/internal/infrastructure/river"
+)
+
+// DB runs the use cases' writes, each in one transaction.
+type DB struct {
+	pool *pgxpool.Pool
+	jobs *river.Jobs
+}
+
+func New(pool *pgxpool.Pool, jobs *river.Jobs) *DB {
+	return &DB{pool: pool, jobs: jobs}
+}
+
+// Open connects lazily: the first query dials.
+func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, errors.New("invalid database url") // pgx's message may hold the password
+	}
+	const maxConns = 20
+	cfg.MaxConns = maxConns
+	// pgx has no limit of its own: one connection that hangs while it opens would hold its request for ever.
+	const connectTimeout = 5 * time.Second
+	cfg.ConnConfig.ConnectTimeout = connectTimeout
+	cfg.ConnConfig.Tracer = otelpgx.NewTracer(
+		otelpgx.WithDisableConnectionDetailsInAttributes(),
+	)
+	cfg.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
+		conn.TypeMap().RegisterType(&pgtype.Type{Name: "jsonb", OID: pgtype.JSONBOID, Codec: &pgtype.JSONBCodec{
+			Marshal:   func(v any) ([]byte, error) { return json.Marshal(v) },
+			Unmarshal: func(b []byte, v any) error { return json.Unmarshal(b, v) },
+		}})
+		return nil
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("creating pool: %w", err)
+	}
+	return pool, nil
+}
+package postgres
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"smart-campaign-composer/internal/application/delivery"
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/river"
+)
+
+// TakeSlot implements delivery.SendStore. All workers share the row, so their number changes nothing.
+func (db *DB) TakeSlot(ctx context.Context, channel domain.Channel) (time.Duration, error) {
+	var wait time.Duration
+	err := db.pool.QueryRow(ctx, `UPDATE channel_state
+		SET next_send_at = greatest(next_send_at, clock_timestamp()) + interval '1.05 seconds', turn_no = turn_no + 1
+		WHERE channel = $1 RETURNING next_send_at - interval '1.05 seconds' - clock_timestamp()`, channel).Scan(&wait)
+	if err != nil {
+		return 0, fmt.Errorf("taking a slot: %w", err)
+	}
+	return wait, nil
+}
+
+// LockSendChain implements delivery.Tx. The outer query runs after the lock, and so does its clock.
+func (tx *transaction) LockSendChain(
+	ctx context.Context, channel domain.Channel,
+) (chain domain.SendChain, now time.Time, err error) {
+	if err := tx.enter(atSendChain); err != nil {
+		return chain, now, err
+	}
+	s := domain.SendChainState{Channel: channel}
+	err = tx.QueryRow(ctx, `SELECT pause_reason, paused_until, consecutive_failures, clock_timestamp()
+		FROM (SELECT * FROM channel_state WHERE channel = $1 FOR NO KEY UPDATE) locked`, channel).
+		Scan(&s.PauseReason, &s.PausedUntil, &s.Failures, &now)
+	if err != nil {
+		return chain, now, fmt.Errorf("locking send chain: %w", err)
+	}
+	return domain.RestoreSendChain(s), now, nil
+}
+
+// SaveSendChain implements delivery.Tx.
+func (tx *transaction) SaveSendChain(ctx context.Context, chain domain.SendChain) error {
+	if err := tx.enter(atSendChain); err != nil {
+		return err
+	}
+	s := chain.State()
+	if _, err := tx.Exec(ctx, `UPDATE channel_state SET pause_reason = $2, paused_until = $3, consecutive_failures = $4
+		WHERE channel = $1`, s.Channel, s.PauseReason, s.PausedUntil, s.Failures); err != nil {
+		return fmt.Errorf("saving send chain: %w", err)
+	}
+	return nil
+}
+
+// ResetFailures implements delivery.Tx.
+func (tx *transaction) ResetFailures(ctx context.Context, channel domain.Channel) error {
+	if err := tx.enter(atSendChain); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE channel_state SET consecutive_failures = 0
+		WHERE channel = $1 AND consecutive_failures > 0`, channel); err != nil {
+		return fmt.Errorf("resetting failures: %w", err)
+	}
+	return nil
+}
+
+// SkipWaitingLater implements delivery.Tx.
+func (tx *transaction) SkipWaitingLater(ctx context.Context, channels ...delivery.ChannelRef) error {
+	if err := tx.enter(atJobs); err != nil {
+		return err
+	}
+	return tx.jobs.InsertMany(ctx, tx, column(channels, func(c delivery.ChannelRef) river.CancelArgs {
+		return river.CancelArgs{CampaignID: c.Campaign, Channel: c.Channel}
+	}))
+}
+
+// ContinueChain implements delivery.Tx. The job must be complete before the look at who waits: somebody
+// added in between either is seen here or finds the way free for a job of their own.
+func (tx *transaction) ContinueChain(ctx context.Context, job delivery.Job, channel domain.Channel) error {
+	if err := tx.enter(atJobs); err != nil {
+		return err
+	}
+	isOurs, err := river.Current{ID: job.ID, Attempt: job.Attempt}.Complete(ctx, tx)
+	if err != nil || !isOurs {
+		return err
+	}
+	at, isAny, err := nextWork(ctx, tx, channel)
+	if err != nil || !isAny {
+		return err
+	}
+	return tx.jobs.Follow(ctx, tx, river.SendArgs{Channel: channel}, at)
+}
+
+// nextWork reads who waits and lets the chain decide. The time is zero for work that is due: a database
+// clock slightly ahead of ours would send the job through River's slow scheduler.
+// OFFSET 0 keeps Postgres from running the check for first messages twice.
+func nextWork(ctx context.Context, tx *transaction, channel domain.Channel) (at time.Time, isAny bool, err error) {
+	s := domain.SendChainState{Channel: channel}
+	var w domain.ChainWork
+	err = tx.QueryRow(ctx, `SELECT s.paused_until, statement_timestamp(), work.has_first, work.next_retry,
+			(SELECT d.next_check_at FROM deliveries d WHERE d.channel = s.channel AND d.status = 'unknown'
+				ORDER BY d.next_check_at LIMIT 1),
+			EXISTS (SELECT 1 FROM deliveries d WHERE d.channel = s.channel AND d.status = 'sending')
+		FROM channel_state s CROSS JOIN LATERAL (
+			SELECT coalesce(bool_or(f.has_first), false) AS has_first,
+				min(CASE WHEN NOT f.has_first THEN (SELECT d.next_attempt_at FROM deliveries d WHERE d.channel = c.channel
+					AND d.campaign_id = c.campaign_id AND d.status = 'pending' AND d.next_attempt_at IS NOT NULL
+					ORDER BY d.next_attempt_at LIMIT 1) END) AS next_retry
+			FROM campaign_channels c CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM deliveries d
+				WHERE d.channel = c.channel AND d.campaign_id = c.campaign_id
+					AND d.status = 'pending' AND d.next_attempt_at IS NULL) AS has_first OFFSET 0) f
+			WHERE c.channel = s.channel AND c.status = 'sending') work
+		WHERE s.channel = $1`, channel).
+		Scan(&s.PausedUntil, &w.Now, &w.HasFirst, &w.NextRetry, &w.NextCheck, &w.HasStranded)
+	if err != nil {
+		return at, false, fmt.Errorf("looking for waiting people: %w", err)
+	}
+	at, isAny = domain.RestoreSendChain(s).Next(w)
+	if !at.After(w.Now) {
+		at = time.Time{}
+	}
+	return at, isAny, nil
+}
+
+// WakeChannel implements delivery.SendStore.
+func (db *DB) WakeChannel(ctx context.Context, channel domain.Channel) (isWoken bool, err error) {
+	err = db.inTx(ctx, func(tx *transaction) error {
+		isWoken, err = tx.WakeChain(ctx, channel)
+		return err
+	})
+	return isWoken, err
+}
+
+// StartChain implements delivery.Tx.
+func (tx *transaction) StartChain(ctx context.Context, channel domain.Channel) error {
+	if err := tx.enter(atJobs); err != nil {
+		return err
+	}
+	_, err := tx.jobs.Wake(ctx, tx, river.SendArgs{Channel: channel})
+	return err
+}
+
+// WakeChain implements delivery.Tx.
+func (tx *transaction) WakeChain(ctx context.Context, channel domain.Channel) (isWoken bool, err error) {
+	if err := tx.enter(atJobs); err != nil {
+		return false, err
+	}
+	at, isAny, err := nextWork(ctx, tx, channel)
+	if err != nil || !isAny {
+		return false, err
+	}
+	args := river.SendArgs{Channel: channel}
+	if !at.IsZero() {
+		return false, tx.jobs.InsertAt(ctx, tx, args, at)
+	}
+	return tx.jobs.Wake(ctx, tx, args)
+}
+infrastructure/postgres/campaigns.go:120:// AbandonedPreparations implements delivery.PrepareStore. Launch and job are written together, and a job
+infrastructure/postgres/campaigns.go-121-// ends after its campaign has moved on, so a queued campaign without an open job is really stuck.
+infrastructure/postgres/campaigns.go:122:func (db *DB) AbandonedPreparations(ctx context.Context) ([]domain.Campaign, error) {
+infrastructure/postgres/campaigns.go-123-	return collectCampaigns(db.pool.Query(ctx, "SELECT "+campaignColumns+` FROM campaigns c WHERE c.status = 'queued'
+infrastructure/postgres/campaigns.go-124-		AND NOT EXISTS (SELECT 1 FROM river.river_job j WHERE j.kind = $1 AND j.finalized_at IS NULL
+infrastructure/postgres/campaigns.go-125-			AND j.args ->> 'campaign_id' = c.id::text) ORDER BY id`, river.PrepareArgs{}.Kind()))
+infrastructure/postgres/campaigns.go-126-}
+infrastructure/postgres/campaigns.go-127-
+infrastructure/postgres/campaigns.go-128-func collectCampaigns(rows pgx.Rows, err error) ([]domain.Campaign, error) {
+infrastructure/postgres/campaigns.go-129-	if err != nil {
+infrastructure/postgres/campaigns.go-130-		return nil, fmt.Errorf("reading campaigns: %w", err)
+infrastructure/postgres/campaigns.go-131-	}
+infrastructure/postgres/campaigns.go-132-	campaigns, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.Campaign, error) { return scanCampaign(row) })
+infrastructure/postgres/campaigns.go-133-	if err != nil {
+infrastructure/postgres/campaigns.go-134-		return nil, fmt.Errorf("reading campaigns: %w", err)
+infrastructure/postgres/campaigns.go-135-	}
+infrastructure/postgres/campaigns.go-136-	return campaigns, nil
+infrastructure/postgres/campaigns.go-137-}
+infrastructure/postgres/campaigns.go-138-
+infrastructure/postgres/campaigns.go-139-// SaveCampaign writes a change that needs no job.
+infrastructure/postgres/campaigns.go-140-func (db *DB) SaveCampaign(ctx context.Context, c domain.Campaign) (bool, error) {
+infrastructure/postgres/campaigns.go-141-	return db.changed(ctx, func(tx *transaction) (bool, error) { return saveCampaign(ctx, tx, c) })
+infrastructure/postgres/campaigns.go-142-}
+infrastructure/postgres/campaigns.go-143-
+infrastructure/postgres/campaigns.go-144-// LockQueuedCampaign implements delivery.Tx. It is the one lock outside the usual order (D55): nobody can
+infrastructure/postgres/campaigns.go-145-// hold the channels yet, because they do not exist.
+infrastructure/postgres/campaigns.go-146-func (tx *transaction) LockQueuedCampaign(
+infrastructure/postgres/campaigns.go-147-	ctx context.Context, id domain.CampaignID,

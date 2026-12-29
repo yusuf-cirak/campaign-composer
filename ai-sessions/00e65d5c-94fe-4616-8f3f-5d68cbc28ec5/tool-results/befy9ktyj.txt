@@ -1,0 +1,441 @@
+/c/Users/user/orca/projects/smart-campaign-composer-case
+- **Webhook sorunları:** geç, çift, sırasız ve hiç gelmeyen.
+- Kalıcı adres hataları adrese göre sabittir: sabit hat her zaman sabit hattır. Rastgele olsaydı her kampanya sağlam adresleri kapatır ve hazır kitleler erirdi.
+- `/admin` yalnızca iç ağdan erişilir.
+
+## 10. Seed
+
+- 10.000 müşteri, sabit rastgelelik anahtarı, kurulum anına göre tarihler.
+- D25'teki kitleler tam sayıyla üretilir; örnek istekler arayüzde tıklanabilir ve yalnızca kutuyu doldurur.
+- Pencereli kurallar için olaylar pencere sınırından en az 7 gün uzağa yerleştirilir; kitleler kurulumdan sonraki hafta boyunca değişmez.
+- İzin değiştirici varsayılan olarak 5 saniyede 10 rastgele müşterinin iznini tersine çevirir ve 2 dakika sonra eski haline döndürür. Aynı anda en fazla yaklaşık 240 müşteri değişiktir. Geri alma, 2 dakika sonrasına kurulmuş bir River işidir ve değişiklikle aynı transaction'da yazılır; izni yalnızca `updated_at` hâlâ kendi yazdığı değerse geri alır. Böylece araya giren STOP korunur. Ayarla kapanır. River'ın periyodik işi olduğu için birden çok worker'da tek kopya çalışır.
+
+## 11. Gözlemlenebilirlik
+
+### Kampanyanın hikâyesi
+
+`campaign_id` kampanyayla ilgili her span ve logda bulunur; ekranın adresindeki kimliktir. Grafana'daki **Kampanya** sayfası bu kimliği alır ve şunları gösterir:
+
+1. **Zaman çizelgesi:** Kampanyanın olayları sırasıyla (loglardan): `created`, `rule_ready`, `content_ready`, `generation_failed`, `launched`, `recipients_prepared`, `channel_paused`, `channel_cancelled`, `channel_completed`, `completed`, `failed`.
+2. **AI denemeleri:** Tür, deneme numarası, sonuç, hata kodu, süre, token ve maliyet.
+3. **Batch'ler:** Her biri bir satır: kanal, saat, seçilen, atlanan, kabul edilen, başarısız ve sıraya dönen kişi sayısı, provider'ın yanıtı ve süresi.
+4. **Sonuçlar:** Webhook ve kontrol işinin batch başına yazdığı teslim ve hata sayıları.
+5. **Hatalar:** Kampanyanın hatalı span'leri ve `warn` ile `error` logları.
+
+Satırdan ilgili ize gidilir. Tempo araması varsayılan olarak 20 iz döner; sayfa sınırı 500 yapar. Tempo iz başına en çok 100 span döner; batch ve sonuç kayıtları ayrı izlerde olduğu için bu sınıra takılmaz.
+
+`channel_paused`, duran kanalda gönderimi süren her kampanyanın çizelgesine yazılır; kampanyadan bağımsız `channel paused` logu bir kez yazılır. İkisi de nedeni (`reason`), provider'ın yaptığını (`cause`: `rate_limited`, `unavailable`, devre kesicide `unknown`), kaçıncı hata olduğunu, beklemeyi ve içindeki sapmayı taşır. `delivery.results`, telefonu kapalı kişiler için sıradaki denemeyi ve beklemesini taşır. **Sistem** sayfası metrikleri gösterir. İki sayfa da `deploy/grafana` klasöründedir; `docker compose up` onları kendiliğinden yükler, ekrandan değiştirilemezler.
+
+### İzler
+
+| İz | Kapsadığı |
+|---|---|
+| İstek | HTTP isteği → use case → River işi → AI denemeleri veya alıcı hazırlama |
+| Batch | Kimliği `batch_id`'dir. Son kontrol, sıra bekleme, provider çağrısı, kayıt. Onu açan işe link verir |
+| Webhook ve kontrol işi | Kendi izi. Her batch için `campaign_id` taşıyan ayrı bir span, batch izine link |
+
+- **Span açılan adımlar:** her use case ve içindeki anlamlı adımlar: `ai.call` (deneme başına), `rule.validate`, `audience.count`, `recipients.prepare`, `delivery.batch`, `delivery.check`, `provider.send`, `provider.lookup`, `delivery.results`, `channel.cancel`. Başarısız deneme hata durumuyla ve hata koduyla görünür; tekrar edilen AI çağrısı ayrı span'dir.
+- SQL, Valkey ve HTTP span'lerini kütüphaneler açar.
+- **İzi yalnızca** HTTP isteği, gerçek iş ve batch başlatır. Sahipsiz SQL, Valkey ve iş ekleme ile periyodik işler iz açmaz. Periyodik iş yapacak bir şey bulursa kendi izini açar. Örnekleme yapılmaz.
+- AI metninin parçaları 50 ms'de bir birleştirilip Valkey'e yazılır, bu yazmalar span açmaz. `ai.call` modeli, token'ı, maliyeti, ilk metnin gelme süresini ve bitiş nedenini taşır; istek ve yanıt metnini taşımaz.
+
+### Loglar
+
+- HTTP isteği, gönderim turu ve kampanya olayı başına bir `info` satırı. Kişi başına log yoktur. `/livez`, `/readyz`, `/metrics` ve `ping` loglanmaz.
+- Loglar stdout'a ve OTLP'ye gider. `otel-lgtm` kapalıysa kayıt atılır, uygulama beklemez.
+- `campaign_id`, `generation_id`, `channel`, `batch_id` ve `job_id` context'e bir kez eklenir, alt span'lere ve loglara kendiliğinden geçer.
+
+### Metrikler
+
+- Metrikler: kanal ve nedene göre gönderim, retry, 429, belirsiz sonuç, sonuç bekleyen gönderim, doğrulanamayan gönderim, webhook gecikmesi, çift ve reddedilen webhook, kontrol işinin bulduğu sonuç, nedenine göre iptal edilen kanal, kapatılan adres, olası çift gönderim, kurtarılan iş, yeniden başlatılan zincir, bekleyen satır, en eski bekleyen River işinin yaşı, provider süresi, AI çağrısı, token ve maliyet, çökme sonrası yeniden çağrılan veya kayıtlı yanıttan kurtarılan üretim, Valkey hatası, kabul kaydından kurtarılan gönderim.
+- Adlar `scc_` ile başlar. Etiketler yalnızca sayısı belli değerlerdir: kanal, durum, neden, hata sınıfı, AI işlem türü, model. Kimlikler ve ham provider kodu etiket olmaz; tanınmayan kod `unrecognized` olur, kendisi loga yazılır.
+- Tek ölçüm OTLP'ye ve `/metrics`'e gider. Grafana `/metrics`'i ayrıca toplamaz. Her süreç `service.instance.id` taşır; yoksa iki worker'ın sayıları birbirinin üzerine yazılır.
+- Sayaçlar açılışta 0 ile yazılır, böylece `/metrics` henüz olmamış olayları da listeler.
+- Veritabanından okunan sayıları (bekleyen satır, en eski iş, kanalın duraklama bitişi `scc_channel_paused_until_seconds` ve üst üste hatası `scc_channel_failures`) yalnızca `api` verir ve 5 saniyede bir okur. Metrikler de 5 saniyede bir gönderilir: 10 saniyelik duraklama daha seyrek ölçümde görünmezdi.
+- Sayaçlar commit'ten sonra artar; kesin sayı `campaign_stats` tablosundadır.
+
+### Kişisel veri
+
+- Loglara, span'lere ve metriklere prompt, talimat, AI metni, isim, telefon, email ve istemci IP'si yazılmaz.
+- SQL parametreleri ve Valkey komut içeriği kapalı tutulur. Loga struct verilmez, alanlar tek tek yazılır.
+
+## 12. Testler
+
+- `make test`: bütün backend ve arayüz testleri. Yalnızca Docker gerekir, API key gerekmez. Go testleri `golang` container'ında `-race` ile, arayüz testleri `node` container'ında jsdom ile, aynı anda koşar. Açılan container, ağ ve volume'lar silinir; derleme önbelleği repodaki `.cache/` klasöründedir ve git'e girmez.
+- `make test-e2e`: ayrı bir `docker compose` projesi açar, uçtan uca Go testini koşar ve açtıklarını siler. Yalnızca Docker gerekir, tarayıcı kullanılmaz.
+- `make eval`: gerçek LLM, 40 örnek (`backend/internal/test/eval_cases_test.go`). API key ister, tahmini maliyeti yazar ve onay bekler; `ONAY=e` onayı baştan verir, `MODEL` modeli seçer. Örnekler uygulamanın kendi use case'lerinden geçer: düzeltme çağrısı, kontroller ve 5 $ harcama sınırı ölçüme dahildir. AI yanıt vermezse örnek başarısız sayılır. Aynı kod `make test` içinde sahte Claude sunucusuyla sınanır.
+
+| Tür | Neyi kanıtlar | Dış servis |
+|---|---|---|
+| Domain | Geçişler, kural ve metin kontrolü, hata sınıfları | Yok |
+| Use case | AI tekrarı, hata yolları, AI çağrı sayısı | AI ve saat taklidi; veritabanı gerekiyorsa gerçeği |
+| Entegrasyon | SQL, kilit, tekillik, River zinciri, SSE, webhook | Gerçek Postgres ve Valkey, mock provider |
+| Süreç | Öldürme, SIGTERM, 5 worker ile limit | Ayrı süreç olarak gerçek worker |
+| Uçtan uca (`make test-e2e`) | Oluşturma, başlatma, canlı yayın, dashboard, saat atlaması ve gerçek ayarla üç senaryo koşusu (§14) | `docker compose`, HTTP ve SSE konuşan Go testi |
+
+- **Veritabanı:** Paket başına bir Postgres container'ı; migration'lı ve seed'li iki şablon. Her test birinin kopyasını alır. Valkey'i kapatan test kendi container'ını açar.
+- **Yarış:** Test satırı kilitler, işleri başlatır, `pg_blocking_pids` ile hepsinin beklediğini görür ve kilidi bırakır. `time.Sleep` ile bekleme yoktur; koşul yoklanır.
+- **Çökme:** Worker, test programının ikinci süreç olarak açılmasıdır. Kilit veya bekletilen provider yanıtı onu istenen anda durdurur, sonra süreç öldürülür.
+- **Süreler** değer olarak verilir. Dakikalar süren tekrarlarda satırın zamanı geçmişe alınır.
+- **Gönderim testlerinin ortak sonu:** sayaçların toplamı satır sayısına eşittir; açık kanalın işi vardır; kimse izin verilenden fazla mesaj almamıştır; izni kapalı kişiye istek gitmemiştir.
+- **Elle denenenler:** Yerleşim (taşma, telefona sığma, kaydırma) ve tarayıcı bağlantı sınırı otomatik sınanmaz. Kriterin yanına test adı yerine denenen genişlik ve tarih yazılır.
+- **Bilerek bozma:** Kanal kilidi, tekil anahtar, son izin kontrolü, `batch_id` koşulu ve saniyede 100 limiti birer kez kaldırılır; düşen testin adı ticket'a yazılır.
+
+DECISIONS.md D28'deki durumlara ek olarak kanıtlanacaklar:
+- Eşzamanlı iki başlatma isteğinden yalnızca biri başarılı olur.
+- Eşzamanlı AI istekleri günlük tavanı aşamaz.
+- Kural değerindeki SQL parçası parametre olarak kalır.
+- Hazırlama yarıda kesilip tekrarlanınca kimse eksik kalmaz.
+- Sayaçların toplamı her zaman `deliveries` satır sayısına eşittir.
+- Açık (`sending` veya `cancelling`) kanalda her zaman yapılacak iş vardır. Tek sorgu, her eşzamanlılık testinin sonunda çalışır.
+- Son iki sonuç aynı anda işlenince kanal ve kampanya kapanır.
+
+## 13. Bilinçli olarak yapılmayanlar
+
+İleri tarihli gönderim, başlatılmış kampanyanın metnini değiştirme, müşteri ekranı, kampanyalar arası tekrar kontrolü, birden çok `api` kopyası, gelen SMS'i işleme (STOP bilgisi provider'dan gelir), kullanıcı grubu başına template, HTTPS sonlandırma.
+
+## 14. Senaryo modu
+
+Kararlar D63-D67'dedir. Bu bölüm ne yapılacağını, [ADR 0036](adr/0036-senaryo-modu.md) neyin elendiğini anlatır.
+
+### Arızalar ve sözleri
+
+Süre sözleri son arıza bitince başlar. "Hiç durmaz" sözleri yalnızca arıza tek başınayken aranır.
+
+| Arıza | Söz |
+|---|---|
+| 429 | Kimse bu yüzden `failed` olmaz, kanal provider'ın istediği süre kadar bekler |
+| 503, 500, ulaşılamama | Kimse bu yüzden `failed` olmaz. Kesinti bitince gönderim en geç 100 saniyede sürer |
+| 401, anlaşılmayan ret | Kimse `failed` olmaz, kanal iptal edilmez. Ekran nedenini yazar, düzelince en geç 100 saniyede sürer |
+| Alıp yanıt vermeme | Mesaj provider'a sorularak bulunur, yeniden gönderilmez |
+| Çok geç işleme | Bilinen sınır: kişi en fazla 3 mesaj alır |
+| Bazı kişileri reddetme | Yalnızca o kişiler `failed` olur |
+| Kampanyayı reddetme, metnin herkeste reddi | Yalnızca o kanal iptal olur, ekran nedenini yazar, diğer kanal sürer |
+| Telefon kapalı | En fazla 3 tekrar, aralıklarına uyulur, diğerleri beklemez |
+| Sabit hat | Tekrar yok, adres kapatılır |
+| STOP, spam şikâyeti | O kanalın izni kapanır, kişiye yeni mesaj gitmez |
+| Tanınmayan hata | Bütün batch'te görülürse kanal bir dakika bekler |
+| Webhook geç, çift, sırasız | Her sonuç bir kez sayılır |
+| Webhook hiç gelmiyor | Sonuç provider'a sorularak bulunur, yeniden gönderilmez |
+| `worker` ölümü (1-3) | İki kanal da son ölümden veya dönüşten sonra en geç 2,5 dakikada sürer; yarım batch kaybolmaz, yinelenmez |
+| `api` ölümü | Gönderim hiç durmaz, kaçan webhook'ların sonucu bulunur, ekran kendisi bağlanır |
+| Valkey ölümü | Gönderim hiç durmaz |
+| Postgres ölümü | Dönünce en geç 2,5 dakikada gönderim sürer |
+| İptal | Yoldaki istek dışında yeni mesaj gitmez, bekleyenler `skipped` olur |
+| İzin kapanması | Son kontrolden önce kapanan izin mesajı durdurur |
+| AI hatası | Bir kez kendiliğinden denenir, sonra hata görünür, **Tekrar dene** ile tamamlanır |
+| AI yanıt vermiyor | 105 saniyede hata görünür, çağrı kendiliğinden tekrarlanmaz, **Tekrar dene** ile tamamlanır |
+| AI bozuk yanıt | Tek düzeltme çağrısıyla kendiliğinden düzelir |
+| AI yazarken `worker` ölümü | Üretim en geç 3 dakikada yeniden başlar, AI en fazla bir kez daha çağrılır |
+
+**Ortak sözler** D63'tedir. AI koşusu mesaj göndermez, kampanya hazır olunca biter; ortak sözler yerine "Kampanya hazır hale gelir" ve "Gereksiz ücretli çağrı yapılmaz" denetlenir.
+
+**Süreler:** Süreç ölümü ve provider arızası 30 saniye, 1 veya 5 dakika sürer. Kişi arızası süreye değil sayıya bağlıdır: sabit hat, STOP ve spam 10, telefon kapalı 100 kişi (50'si ilk tekrarda açılır). Kişi başına tek arıza verilir.
+
+**Birlikte seçilemeyenler:**
+- Aynı kanalda ve anda "ulaşılamama" ile bir provider yanıtı.
+- Aynı kanalda, kanalı kapatan iki arıza.
+- Aynı kanalda "webhook hiç gelmiyor" ile diğer webhook arızaları. "Sırasız" yalnızca email'dedir.
+- AI arızası ile gönderim arızası. AI arızası süreç ölümleriyle birleşebilir.
+- Aynı kanalda, kabulü engelleyen arıza sürerken 3. veya 4. ölüm anı.
+- Postgres kapalıyken, işi yapanı hedefleyen `worker` ölümü. Üçünü birden öldürmek serbesttir.
+
+### Koşular
+
+AI koşuları dışında her koşu 3.000 SMS ve 5.000 email gönderir. "Hepsini çalıştır" aşağıdaki 18 koşudur; kısa olanlar önce gelir, ✗ veya "denenmedi" çıkınca sıradakine geçilir. Durdurmak kalanları da iptal eder. Ölen `runner` kaldığı koşudan sürdürür. Başka kampanya sürüyorsa sıra bekler.
+
+| Koşu | Arızalar |
+|---|---|
+| AI hatası; AI yanıt vermiyor; AI bozuk yanıt; AI yazarken `worker` ölümü | Dört ayrı koşu |
+| Yarım iş, kayıt da yok | Önce Valkey, sonra 4. anda `worker` |
+| Kesintide ölen worker | SMS'te 503 sürerken, email gönderen `worker` (3. an) ve bir `worker` daha |
+| Sonuçları kaçıran `api` | `api` 5 dakika yok |
+| Her şey kapandı | Postgres ve 3 `worker` |
+| Kararsız provider | 429, 503 ve 500 sırayla |
+| Yarıda kalan iptal | İptal sürerken `worker` |
+| Kötü gün | 429, çift ve sırasız webhook, 2 `worker`, Valkey |
+| Zor alıcılar | Telefon kapalı, sabit hat, STOP, spam, bazı kişileri reddetme, tanınmayan hata, izin kapanması |
+| Kapalı kapı | Sırayla ulaşılamama, 401, anlaşılmayan ret |
+| Sessiz provider | Alıp yanıt vermeme; SMS'te webhook hiç gelmez, email'de geç gelir |
+| Reddedilen kampanya | Yalnızca SMS'te kampanyayı reddetme |
+| Reddedilen metin | Yalnızca email'de metnin herkeste reddi |
+| Geç kalan istek | Çok geç işleme |
+| Valkey ölümü | Tek başına |
+
+Hiçbir koşuda yer almayan arıza `make test`'i düşürür. 30 saniyelik `api` ölümü yalnızca `make test-e2e` içindir, ekranda görünmez.
+
+### Koşunun akışı
+
+1. **Kontrol:** Hazırlanan, gönderilen veya AI'ı çalışan başka kampanya varsa koşu başlamaz. Tamamlanmış ama sonuç bekleyen kampanya engel değildir.
+2. **Kampanya** normal API ile, koşuyu başlatan tarayıcının kimliğiyle açılır ve başlatılır. `runner` kimliği kaydetmez ve loglamaz; yeniden açılınca `campaigns.owner_id`'den okur.
+3. **Arızalar** planlanan anda verilir. Her adımdan önce "yapılacak", sonra "yapıldı" yazılır. Yarım kalan adım gerçek duruma bakılarak tamamlanır: süreç ölümünde Docker'daki son ölüm saati, provider arızasında planın kimliği. Anlaşılamayan durum "denenmedi" olur.
+4. **Bitiş:** Bütün gönderimler son durumdadır, provider'da bekleyen istek ve webhook, `webhook_events` içinde işlenmemiş olay yoktur. Bu, son arızadan (yakalanamadıysa vazgeçilen andan) 8 dakika sonra hâlâ sağlanmadıysa kanıt okunur, eksik sözler ✗ olur, plan silinir, servisler açılır, kampanya iptal edilir.
+5. **Durdurma:** Plan silinir, kapalı servisler açılır, kampanya iptal edilir. Söz denetlenmez.
+
+Provider koşu sürerken yeniden başlarsa (açılış kimliği değişir) koşu durur, kanıtı kaybolan sözler "denenmedi" olur.
+
+### `worker`'ın ölüm anı
+
+| An | Nasıl tutulur | Ölümden sonraki izi |
+|---|---|---|
+| 1. Kişiler seçildi, istek çıkmadı | `runner` kendi `campaign_channels` satırını kilitler | Bu turdan `sending` satırı ve provider'a gelen istek yok |
+| 2. İstek yolda, kabul edilmedi | Provider kabul etmeden bekletir | Satırlar `sending`, provider isteği aldı, kabul etmedi |
+| 3. Kabul edildi, yanıt gelmedi (varsayılan) | Provider kabul edip bekletir | Satırlar `sending`, mesaj provider'da |
+| 4. Yanıt geldi, yazılmadı | Önce provider bekletir, sonra satır kilitlenir, sonra yanıt bırakılır | Satırlar `sending`, mesaj provider'da, kabul kaydı Valkey'de (açıksa) |
+
+- İptal sürerken ölüm 1. andaki kilidi kullanır. Kilidi Postgres en geç 5 saniyede keser; provider bekletmesi istemcinin 10 saniyesinden kısadır.
+- **İsabet:** River işi `running` kalmıştır, `attempted_by`'ın son elemanı ölen `worker`'dır ve tablodaki iz vardır.
+- Önce işi yapan ölür. İki `worker` seçildiyse ikincisi River lideridir; lider zaten işi yapansa kalan herhangi biri.
+
+### Provider planı
+
+`PUT /admin/plan` bütün arızaları tek seferde alır: plan kimliği, son saat ve her arıza için kimlik, kanal, tür, başlangıç ve bitiş. Aynı kimlikli plan hiçbir şeyi değiştirmez.
+
+- Plan varken iki kanalda da rastgele hatalar kapalıdır, saniyede 100 sınırı açıktır. Son saat gelince veya plan silinince rastgele akışa dönülür.
+- Aynı anda süren yanıt arızaları istek istek sırayla döner.
+- **Ulaşılamama:** Süreç ve `/admin` portu açık kalır, `/v1` bağlantıları reddedilir, webhook gitmez.
+- **Bekletme:** Kabul edilmeden bekletilen istek yalnızca "bırak" ile kabul edilir. Bağlantı koparsa veya süre dolarsa kaydedilmez.
+- **Çok geç işleme:** İstek yanıtsız kalır, aynı `delivery_id` yeniden gelince eskisi de kabul edilir; gelmezse arıza biterken kabul edilir.
+- `GET /admin/plan` şunları verir: açılış kimliği, her arızanın başladığı ve bittiği an, ilk 429, 503 ve 500, sorulan sorular, bekleyen istek ve `batch_id`'si, yollanacak webhook sayısı.
+
+### Denetim
+
+- **Kişi kişi:** Provider'ın son durumu `deliveries` satırıyla `delivery_id` üzerinden eşleşir; `failed` nedeni hata koduna uyar.
+- **Sayılar:** `campaign_stats` = `deliveries` sayımı = `api`'nin döndürdüğü.
+- **Çift mesaj:** Aynı adres ve kanalda ikinci kabul, yalnızca önceki "telefona ulaşılamadı" ile bittiyse geçerlidir.
+- **İzin:** İzin değiştirici açık kalır. `runner` değişen izinleri saniyede bir okuyup saklar; okuma 2 dakikadan uzun kesilirse söz "denenmedi" olur. Sınır `batch_id` içindeki saattir (D66).
+- **Süre:** "Sürdü" anı, provider'ın o kanalda sonradan kabul ettiği ilk mesajdır; başka kampanyanın mesajı da sayılır. Kanalda gönderilecek kimse kalmadıysa "denenmedi" olur.
+- **İlk soru:** `runner`, sistemin yazdığı saati kanıt olarak saklar, sonra kendi `provider_sent` satırlarında `next_check_at`'i 20 saniyeye çeker. Kurala uymayan gerçek süre ✗ olur.
+- **AI çağrıları:** Tanık sahte AI'dır. Yazmaya başlanan veya askıda kalan çağrı "ücretli" sayılır, 529 sayılmaz.
+- Söz başına en fazla 20 örnek `delivery` kimliği ve toplam sayı saklanır.
+
+### Sahte AI
+
+`runner` içinde, Claude'un akış biçimini konuşur. `worker` yalnızca koşunun sabit metninden açılan kampanyayı ona yollar: ayrı `llm.Live` istemcisi, uydurma anahtar, sıfır fiyat. Adresini Compose verir. Diğer kampanyalar etkilenmez.
+
+### `gate`
+
+Yalnızca `runner` ile ortak özel ağdadır, dışarı port açmaz. Üç işi vardır: öldür (servis, sayı veya `worker`'ın container'ı, süre), hepsini aç, durum ver (ayakta mı, sağlıklı mı, son ölüm ve açılış saati). Servis adı ve süre sabit listedendir. Hedef `worker`, River'daki adıyla verilir ve `gate` onu kendi Compose projesinin `worker` container'ları arasında arar; bulamazsa reddeder. `docker compose down` sırasında önce kapanması için `depends_on` ile diğer servislere bağlıdır.
+
+### HTTP API
+
+nginx `/api/scenario/` yolunu `runner`'a verir (`events` için buffering kapalıdır). `Host` ve `Origin` kontrolü D64'tedir; hata biçimi §8'dedir.
+
+| Yöntem | Yol | İş |
+|---|---|---|
+| GET | `/api/scenario/meta` | Arızalar, sözler, hazır senaryolar, Docker'ın kullanılabilirliği, başlamayı engelleyen neden, Grafana portu |
+| GET | `/api/scenario/runs` | Son 100 koşu |
+| POST | `/api/scenario/runs` | Hazır senaryonun kimliği, kendi arızaları veya "hepsi" ile koşu başlatır. Koşunun kimliğini ekran üretir (UUIDv7); aynı kimlik ikinci koşu açmaz |
+| GET | `/api/scenario/runs/:id` | Tam durum: arızalar, servisler, sayılar, olaylar, sözler ve kanıt |
+| GET | `/api/scenario/runs/:id/events` | SSE: her bağlantıda ve her değişiklikte `state`, 15 saniyede bir `ping` |
+| POST | `/api/scenario/runs/:id/stop` | Durdurur |
+
+- Başka koşu veya kampanya sürüyorsa 409, izin verilmeyen arıza, süre veya birleşim 422 döner.
+- Bütün koşuları her tarayıcı görür; kampanya bağlantısı yalnızca koşuyu başlatan kimliğe döner.
+
+### Olaylar
+
+| Kaynak | Olaylar |
+|---|---|
+| `runner` | Koşu başladı, arıza verildi, tekrar denendi, söz denetlendi, koşu bitti |
+| `gate` | Servis öldü, container açıldı, servis hazır |
+| Provider | Arıza başladı ve bitti, ilk 429, 503 ve 500, provider'a soruldu |
+| Postgres (saniyede bir) | İş yarım kaldı, lider değişti, iş kurtarıldı, kanal bekliyor, gönderim yeniden başladı, kanal bitti |
+
+### Ekran
+
+`/scenario` adresindedir. Ayrıntısı ve elenen taslaklar: [Senaryo ekranı](wayfinder/senaryo/issues/10-senaryo-ekrani.md).
+
+### Gözlem
+
+- `runner` her arızayı Grafana'nın `/api/annotations` adresine aralık, "gönderim yeniden başladı"yı nokta olarak yazar; `run_id` ve arıza kimliğiyle etiketler. API tekrarı önlemediği için yazmadan önce koşunun işaretlerini arar.
+- `scc_service_up{service}` ayakta olan container sayısıdır; soket yoksa verilmez. Sistem sayfasında "Servisler" panelindedir.
+- Koşunun olayları `campaign_id` ve `run_id` ile loglanır; kampanya sayfasının zaman çizelgesi onları da gösterir. İkisi de metrik etiketi olmaz.
+- Veritabanından okunan panellerin açıklamasında "`api` veya Postgres kapalıyken yenilenmez" yazar.
+
+**Bilinen sınır:** Üreticisi bu imajı geliştirme, demo ve test için önerir. Üretimde uygulama değişmeden başka bir OTLP hedefine yönlendirilir.
+
+**Elenen seçenekler:** [ADR 0013](docs/adr/0013-ek-container-eklenmez.md)
+
+### D34. Health check'ler
+**Karar:** `/livez` yalnızca sürecin ayakta olduğunu söyler. `/readyz` Postgres'i şart koşar. Valkey ve Claude kontrol edilmez.
+
+**Neden:** `/livez` veritabanına baksaydı bir DB kesintisi bütün servisleri yeniden başlatırdı. Claude veya Valkey kesintisi, süren kampanyaların gönderimini ve izlenmesini engellememelidir.
+
+## Senaryo modu
+
+### D63. Senaryo modu gerçek sistemi bozar ve sözlerini kanıtla denetler
+**Karar:** Test eden kişi ekranda arıza seçer. Koşu kendi kampanyasını gerçek sistemde gönderir, arızaları gerçekten üretir ve sonunda her sözün yanına sonucunu ve kanıtını yazar. Mod `docker compose up` ile açık gelir. Aynı anda tek koşu olur.
+
+- **Dört sonuç:** ✗ (bozuldu), "denenmedi", "bilinen sınır", ✓ (tutuldu). Koşunun sonucu bu sırada en kötüsüdür. Arıza etki etmediyse veya kanıt eksikse ✓ yazılmaz; kanıtlanmış ihlal her zaman ✗ olur.
+- **Ortak sözler:** Kimse kaybolmaz. Kimseye aynı kanaldan iki mesaj gitmez. Ekrandaki sayı provider'ın kaydıyla aynıdır. İzni son kontrolde kapalı olana mesaj gitmez. Kampanya kendiliğinden tamamlanır.
+- **Her arızanın kendi sözü** vardır; süreli olanlar: `worker` ölümünden sonra en geç 2,5 dakika, Postgres dönünce en geç 2,5 dakika, provider kesintisi bitince en geç 100 saniye. Valkey veya `api` tek başına ölünce gönderim hiç durmaz. Tam liste [spec §14](docs/spec.md)'tedir.
+- **"Hepsini çalıştır"** her arızayı en az bir kez deneyen 18 koşudur (tahminen 50-55 dakika).
+
+**Neden:** Dayanıklılık yalnızca testte veya belgede kalırsa onu deneyen kişi göremez. Yeşil işaret ancak arızanın etki ettiği de kanıtlanırsa anlam taşır.
+
+**Bilinen sınır:** Provider isteği çok geç işlerse kişi en fazla 3 mesaj alır (D22). Arızalar o sırada gönderilen diğer kampanyaları da etkiler; ekran bunu yazar.
+
+**Elenen seçenekler:** [ADR 0036](docs/adr/0036-senaryo-modu.md)
+
+### D64. Koşuyu `runner` yönetir, container'ları yalnızca `gate` öldürür
+**Karar:** İki ayrı servistir. `runner` tarayıcıdan isteği alır, koşuyu yürütür ve denetler; Docker'a erişemez. `gate` Docker soketini gören tek parçadır, yalnızca `runner`'dan ve aralarındaki özel ağdan istek alır.
+
+- **`gate`'in bildiği işler sabittir:** `worker`, `api`, Valkey veya Postgres'i listedeki bir süre kadar öldürmek, geri açmak, durumunu söylemek. Container'ı Compose etiketinden bulur, dışarıdan kimlik veya serbest metin almaz.
+- **Geri açma `gate`'in işidir:** Süreyi o sayar ve her açılışında kapalı bulduğu servisi açar. `runner` ölse de süre işler.
+- **`runner` ölürse** Docker onu yeniden açar, o da koşunun kaydından devam eder.
+- **Erişim:** nginx `/api/scenario/` yolunu doğrudan `runner`'a verir. `Origin` sayfanın adresi, `Host` ise `localhost`, `127.0.0.1` veya testin kullandığı `web` olmalıdır.
+- **Başlama şartı:** Hazırlanan, gönderilen veya AI'ı çalışan başka kampanya yoktur.
+- **Uygulama tablolarına** `runner` yalnızca iki şey yazar: izin kapatma arızası ve kendi kampanyasının ilk soru saati (`next_check_at`). Kendi `campaign_channels` satırını en fazla 5 saniye kilitleyebilir.
+- **Soket yoksa** uygulama ve provider arızaları çalışır, süreç ölümleri seçilemez. Soketin yolu `SCC_DOCKER_SOCKET` ayarıdır.
+
+**Neden:** Docker soketi bilgisayarda tam yetkidir. Tarayıcıdan istek alan kod ona erişmemelidir.
+
+**Bilinen sınır:** Elle durdurulmuş `worker` da `gate` yeniden açılınca açılır.
+
+**Elenen seçenekler:** [ADR 0036](docs/adr/0036-senaryo-modu.md)
+
+### D65. Arıza gerçekten üretilir, uygulama koduna "ölmüş gibi yap" dalı girmez
+**Karar:**
+- **Süreç ölümü:** O işi yapan `worker` seçilen anda dışarıdan bekletilir (provider yanıtı veya satır kilidiyle) ve öldürülür. İşin sahibi ve satırların izi birlikte tutmazsa arıza "denenmedi" olur, kendiliğinden tekrarlanmaz.
+- **Provider arızaları:** `runner` hepsini kimlikli ve süreli tek planda yollar. Süreyi provider sayar, plan bitince rastgele akışa kendisi döner. Aynı plan ikinci kez etki etmez.
+- **AI arızaları:** Sahte AI `runner`'ın içindedir ve gerçek istemciyle çağrılır. `worker` yalnızca koşunun sabit istek metnini ona yönlendirir. **Hiçbir koşu canlı modda da para harcamaz**, gerçek anahtar sahte AI'a gitmez.
+- **Kısalan tek bekleme** provider'a ilk sorudur (SMS'te 5, email'de 15 dakika yerine 20 saniye), yalnızca koşunun kampanyasında. Ekran gerçek süreyi de yazar.
+
+**Neden:** Taklit edilen arıza, gerçek arızada ne olacağını kanıtlamaz.
+
+**Elenen seçenekler:** [ADR 0036](docs/adr/0036-senaryo-modu.md)
+
+### D66. Tanık provider'ın kaydıdır, denetim de denetlenir
+**Karar:** Koşu, her şey susunca veya son arızadan 8 dakika sonra biter. Provider'ın kaydı `deliveries` ile kişi kişi, sayaçlar satırlarla, ekranın sayıları sayaçlarla karşılaştırılır. Gereksiz her ikinci kabul, teslim edilmese de ✗ olur.
+
+- **Hüküm** kanıtı alıp sonuç dönen saf bir fonksiyondur. Her sözün, sağlam kanıtı tek yerinden bozan bir testi vardır; bozma örneği olmayan söz `make test`'i düşürür.
+- **İzin:** Mesajın `batch_id` değerindeki saatten önce kapanmış izne mesaj gittiyse ✗ olur. Sonra kapandıysa hüküm verilmez, sayısı yazılır.
+
+**Neden:** Yalnızca toplamlara bakmak, birine iki mesaj gidip öbürüne hiç gitmemesini göstermez. Hiç ✗ vermeyen denetim de yeşil görünür.
+
+**Bilinen sınır:** 8 dakika hesaptır, ilk koşularda ölçülür.
+
+**Elenen seçenekler:** [ADR 0036](docs/adr/0036-senaryo-modu.md)
+
+### D67. Koşu kendi dosyasında durur, ekranı zaman çizgisidir
+**Karar:** Her koşu, `runner`'ın volume'unda satır satır eklenen tek dosyadır; son 100 koşu saklanır. Her adım yapılmadan önce "yapılacak", sonra "yapıldı" yazılır. Dosyada telefon, email ve isim yoktur.
+
+- **Ekran:** Servisler satır, arızalar bloktur; sözler ve olaylar altındadır. Kurulum, koşu ve sonuç aynı çizimdir. Bütün verisini `runner`'dan, D52'nin akış biçimiyle alır; `api` ölüyken de canlı kalır. Üst menüdeki "Senaryo modu" bağlantısından açılır.
+- **Grafana:** Arızalar iki mevcut sayfaya aralık olarak işaretlenir, `scc_service_up` servislerin durumunu verir. Yeni dashboard yoktur. Grafana kapalıysa işaret atlanır.
+
+**Neden:** Postgres ve Valkey koşuda ölebilir. Arızaların çakıştığı an yalnızca zaman çizgisinde doğrudan görünür.
+
+**Bilinen sınır:** Öldürülen sürecin yaklaşık son 1 saniyelik izi ve logu, son 5 saniyelik metriği kaybolur. Sözler bunlara dayanmaz.
+
+# Senaryo modu gerçek sistemi bozar, kanıtı provider'dan alır
+
+Uygulamanın arızalara dayandığı, onu deneyen kişiye nasıl gösterilir?
+
+Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D63-D67. Her kararın ayrıntısı: [senaryo haritası](../wayfinder/senaryo/map.md).
+
+## Koşuyu yönetenlerde elenen seçenekler
+
+- **Tek servis:** Docker soketi bilgisayarda tam yetkidir. Tarayıcıdan istek alan koddaki bir açık bütün bilgisayarı verirdi.
+- **Koşuyu `api`'nin yönetmesi:** `api` koşuda ölebilir.
+- **`wollomatic/socket-proxy`:** Compose proje adına bağlıdır (`make test-e2e` başka ad kullanır) ve süre sayamaz.
+- **Yedek yönetici ve lider seçimi:** Yönetici yeniden açılınca kaydı okuyup sürdürür; ikinci kopya kazanç getirmez.
+- **Yalnızca `Origin` ile `Host`'u karşılaştırmak:** DNS rebinding saldırısında ikisi aynıdır. `Host` ayrıca sabit listede olmalıdır.
+
+ADR 0013'teki "ek servis yok" kararıyla çelişmez: orada aynı iş ek servis olmadan yapılabiliyordu.
+
+## Arızalarda elenen seçenekler
+
+- **Uygulama koduna "ölmüş gibi yap" dalı koymak:** Gerçek çökmeyi denemez, üretim koduna test kodu girer (D62).
+- **Rastgele bir `worker`'ı öldürmek:** İşi yapmayan süreç ölünce hiçbir şey denenmez, koşu yine de yeşil görünürdü.
+- **Provider sürecini öldürmek:** Kayıtları bellektedir; kanıt da silinirdi. "Ulaşılamama"da süreç açık kalır, bağlantıyı reddeder.
+- **Bugünkü tek kullanımlık yanıt listesi:** Süre bilmez; "30 saniye 503" anlatılamaz. Testler için kalır.
+- **Provider arızalarına ayrı zaman dilimi vermek:** 503'ten sonra bekleyen kanal, sonraki dilimi hiç istek yollamadan geçirebilir. Üst üste gelenler istek istek sırayla döner.
+- **Üretim koduna kısa süre ayarı koymak:** Diğer kampanyaları da etkilerdi. Yönetici yalnızca kendi kampanyasında ilk soru saatini öne çeker.
+- **AI arızasında `llm.Mock`:** Gerçek istemciyi atlar. **Sahte AI'ı mock provider'a koymak:** o, uygulamanın kodunu paylaşamaz (D59).
+- **Canlı modda koşuyu kapatmak:** Anahtar girmiş kişi modu hiç göremezdi.
+
+## Denetimde elenen seçenekler
+
+- **Yalnızca toplamları karşılaştırmak:** Birine iki mesaj gidip öbürüne hiç gitmemesi görünmezdi.
+- **İzin değiştiriciyi kapatmak:** Yeni bir ayar yolu gerektirir ve sistemi gerçeğinden uzaklaştırır.
+- **Sabit süre bekleyip bitirmek:** Kısa süre eksik kanıt, uzun süre boş bekleme üretir. Her şeyin susması beklenir.
+- **Provider dönüşünde 90 saniye sözü:** Hesaplanan en kötü durum 88 saniyedir; sağlam sistemde ✗ verebilirdi. Bağlanma sınırını indirmek yavaş ama çalışan bağlantıyı kesebilir, en uzun beklemeyi 45 saniyeye indirmek provider'a daha sık yük bindirir. Söz 100 saniye oldu.
+- **Kendiliğinden yeniden denemek:** Tekrar, gerçek bir hatayı gizleyebilir.
+
+## Kayıt, ekran ve gözlemde elenen seçenekler
+
+- **Koşuyu Postgres veya Valkey'e yazmak:** İkisi de koşuda ölebilir.
+- **Liste (A) ve rapor (C) ekranı:** Arızaların çakıştığı an listede görünmez; raporda genel akış zor okunur.
+- **Grafana işaretini Loki'den okumak:** Aralık göstermez, her satır tek nokta olur.
+- **Her izi anında yollamak:** Gönderimi yavaşlatır. Ölen sürecin son saniyelerinin izi kaybolur.
+- **"Hepsini çalıştır"da her arızayı tek tek denemek:** Kabaca 75 dakika. Yalnızca ilk 7 hazır senaryo ise birçok arızayı denemezdi.
+
+## Ölçümler
+
+28 Aralık 2026, Docker Desktop.
+
+| Deneme | Sonuç |
+|---|---|
+| Üç `worker` birlikte ölünce gönderimin sürmesi | En uzun 119,7 saniye; hesaplanan üst sınır yaklaşık 125 |
+| Valkey yokken gönderimdeki en uzun ara, 7 kesinti | 3,2 saniye |
+| `api` yokken, 5 kesinti | 1,1 saniye |
+| Postgres dönünce, 8 kesinti | En uzun 6,3 saniye |
+| Uzun provider kesintisi bitince ilk kabul | En uzun 73,2 saniye |
+| 300 ve 900 saniyelik 500 kesintisi | `failed` yok, 68.000 kişinin hepsi tek mesaj aldı |
+| Grafana'ya parolasız işaret ekleme, bitişini yazma, etiketle arama | Çalıştı; aynı istek iki kez gidince iki işaret oluştu |
+
+**Denenmedi:** Koşu sırasında `docker compose down`, aynı `worker`'da iki AI istemcisi, işaretlerin repodan yüklenen dashboard'da görünmesi, Mac ve Linux. Koşu süreleri tahmindir.
+45:func Setup(ctx context.Context, service, endpoint string, stdout io.Writer) (*Telemetry, error) {
+108:func (t *Telemetry) Close(ctx context.Context) error {
+119:func TraceOptions(res *resource.Resource) []sdktrace.TracerProviderOption {
+135:func (rootSampler) ShouldSample(p sdktrace.SamplingParameters) sdktrace.SamplingResult {
+145:func (rootSampler) Description() string { return "requests, jobs and batches" }
+150:func (g idGenerator) NewIDs(ctx context.Context) (trace.TraceID, trace.SpanID) {
+158:func (idGenerator) NewSpanID(context.Context, trace.TraceID) trace.SpanID {
+167:func (spanFields) OnStart(ctx context.Context, s sdktrace.ReadWriteSpan) {
+170:func (spanFields) OnEnd(sdktrace.ReadOnlySpan)      {}
+171:func (spanFields) Shutdown(context.Context) error   { return nil }
+172:func (spanFields) ForceFlush(context.Context) error { return nil }
+177:func (logFields) OnEmit(ctx context.Context, r *sdklog.Record) error {
+181:func (logFields) Enabled(context.Context, sdklog.EnabledParameters) bool { return true }
+182:func (logFields) Shutdown(context.Context) error                         { return nil }
+183:func (logFields) ForceFlush(context.Context) error                       { return nil }
+185:func consoleCore(w io.Writer) zapcore.Core {
+198:func (c stdoutCore) With(fields []zap.Field) zapcore.Core {
+202:func (c stdoutCore) Write(e zapcore.Entry, fields []zap.Field) error {
+206:func (c stdoutCore) Check(e zapcore.Entry, checked *zapcore.CheckedEntry) *zapcore.CheckedEntry {
+213:func expand(fields []zap.Field) []zap.Field {
+238:func (c *levelCore) Enabled(level zapcore.Level) bool {
+242:func (c *levelCore) With(fields []zap.Field) zapcore.Core {
+246:func (c *levelCore) Check(e zapcore.Entry, checked *zapcore.CheckedEntry) *zapcore.CheckedEntry {
+275:func recordSpans(t *testing.T) *tracetest.InMemoryExporter {
+285:func count(attrs []attribute.KeyValue, key attribute.Key) int {
+295:func TestStart_FieldsReachChildSpansAndLogsOnce(t *testing.T) {
+336:func TestSampler_OnlyRealWorkStartsATrace(t *testing.T) {
+359:func TestStartRoot_UsesBatchAsTraceAndLinksBack(t *testing.T) {
+382:func TestSetup_ExportsMetricsWithoutCollector(t *testing.T) {
+# 24: API ve veritabanı JSON biçimleri ayrılır
+
+Status: done
+
+**Kaynak:** D38; [Veritabanı ve API'nin ortak JSON biçimi](../wayfinder/mimari/issues/09-ortak-json.md)
+
+## Ne yapılacak
+
+API yanıtı `domain` tiplerini gömmez, kendi tiplerini kullanır. JSONB kolonlarının biçimini bir test sabitler.
+
+## Önce bitmesi gerekenler
+
+Yok.
+
+## Dikkat
+
+- HTTP API, tablolar ve gönderim davranışı değişmez.
+
+## Kabul kriterleri
+
+- [x] `view.go` içinde `BlockedCount`, `Pause`, `Issue`, `SMSContent` ve `EmailContent` API yanıtının parçası değildir (`view.go` bu tipleri yalnızca kendi tiplerine çevirmek için okur)
+- [x] API sözleşme örnekleri değişmeden geçer (`TestContract_ResponseExamples`)
+- [x] `Brief`, `Rule`, `RecipientCounts` veya `EmailContent` içinde bir alanın JSON adı değişince test düşer (`TestStoredJSON_KeepsItsShape`)
+- [x] `make test-go` ve `make lint` geçer

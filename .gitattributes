@@ -1,2 +1,4 @@
 # The signed example files and the shell scripts depend on exact bytes.
 * text=auto eol=lf
+# Session logs stay byte for byte as exported.
+ai-sessions/** -text -diff

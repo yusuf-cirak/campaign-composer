@@ -372,6 +372,10 @@ Geliştirme oturumlarında kullanılan 40 skill [.claude/skills/](.claude/skills
 
 `CLAUDE.md` içindeki `yusufcirak-skills:backend-engineering`, burada `backend-engineering` adıyla durur. Claude Code ile gelen `dataviz` ve `plugin-authoring` de kullanıldı; Anthropic'in açık deposunda (`anthropics/skills`) bulunmadıkları için kopyalanmadı.
 
+## Claude oturumları
+
+Projenin 20 oturumunun ham kayıtları [ai-sessions/](ai-sessions/README.md) altındadır.
+
 ## Bilinen sınırlar
 
 - **Eval gerçek modelle henüz çalıştırılmadı.** Prompt'ların gerçek doğruluğu ölçülmedi; testler sahte Claude sunucusu kullanır.

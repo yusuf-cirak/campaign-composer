@@ -1,0 +1,480 @@
+# Smart Campaign Composer
+
+Pazarlamacının doğal dildeki isteğini kitleye, mesaja ve gönderime dönüştüren uygulamanın dili. Parantez içi, koddaki karşılığıdır.
+
+## Kitle
+
+**Müşteri** (`customer`):
+Mesaj alabilecek sahte kişi.
+_Kullanma_: kullanıcı, abone
+
+**Davranış** (`behavior`):
+Müşterinin tarihli bir eylemi. Örneğin sepete ekleme veya satın alma.
+_Kullanma_: event, aktivite
+
+**Katalog** (`catalog`):
+Kuralda kullanılabilen alanların, davranışların ve operatörlerin tam listesi.
+
+**Segment kuralı** (`rule`):
+Hangi müşterilerin seçileceğini katalog terimleriyle anlatan koşullar.
+_Kullanma_: filtre, sorgu
+
+**Kitle** (`audience`):
+Bir segment kuralına uyan, kanala izin vermiş ve o kanalda adresi açık müşteriler.
+_Kullanma_: liste, segment
+
+**Farklı kişi** (`unique recipient`):
+Seçili kanalların en az birinden mesaj alacak müşteri. İki kanaldan da mesaj alacak kişi bir kez sayılır.
+_Kullanma_: toplam kişi
+
+**İzin** (`consent`):
+Müşterinin bir kanaldan mesaj almayı kabul etmesi. Her kanal için ayrıdır.
+
+**Kapalı adres** (`blocked address`):
+Kalıcı hata verdiği için bir kanalda artık mesaj yollanmayan telefon veya email. İzinden farklıdır: kişi reddetmemiştir, adres çalışmıyordur.
+
+**Desteklenmeyen koşul** (`unsupported condition`):
+İstekte geçen ama katalogla ifade edilemeyen koşul.
+
+## Kampanya
+
+**Pazarlamacı** (`marketer`):
+Kampanyayı hazırlayan ve başlatan kişi.
+_Kullanma_: kullanıcı, müşteri
+
+**İstek** (`prompt`):
+Pazarlamacının kampanyayı anlattığı serbest metin.
+
+**Örnek** (`example`):
+Sistemle gelen hazır istek veya talimat. Test modunda yalnızca örnekler çalışır.
+
+**Talimat** (`instruction`):
+Pazarlamacının var olan kitleyi veya metni değiştirmek için yazdığı metin.
+
+**Brief** (`brief`):
+İstekten çıkarılan teklif, indirim yüzdesi, ton ve amaç.
+
+**Kanal** (`channel`):
+Mesajın gittiği yol: SMS veya email.
+
+**Kampanya kanalı** (`campaign channel`):
+Başlatılmış bir kampanyanın tek kanaldaki gönderimi. İptal edilen budur.
+_Kullanma_: iş
+
+**Template** (`template`):
+Bir kampanyanın bir kanal için onaylanan metni.
+
+**Ret metni** (`opt-out text`):
+Her mesaja sistemin eklediği, mesaj almayı bırakma bilgisi.
+
+**Başlatma** (`launch`):
+Pazarlamacının kampanyayı onaylayıp gönderime vermesi. Geri alınamaz, ama süren gönderimin kalanı iptal edilebilir.
+
+**Üretim** (`generation`):
+Bir niyet için AI'ın kural veya metin yazması. Bir kampanyada aynı anda tek üretim çalışır.
+
+**Taslak akışı** (`draft stream`):
+AI yazarken ekrana gelen, henüz doğrulanmamış metin parçaları. Kaybolması sonucu etkilemez.
+
+**Niyet** (`intent`):
+Pazarlamacının tek bir isteği. Bağlantı kopunca yapılan tekrar aynı niyettir; aynı talimatı bilerek yeniden istemek yeni niyettir.
+
+## Gönderim
+
+**Gönderim** (`delivery`):
+Bir kampanyanın bir müşteriye bir kanaldan giden tek mesajı.
+_Kullanma_: iş, kayıt
+
+**Hazırlama** (`expansion`):
+Kitledeki her müşteri için gönderim oluşturulması.
+
+**Batch** (`batch`):
+Provider'a tek istekte giden, aynı kampanyanın aynı kanalına ait en fazla 100 gönderim.
+
+**Gönderim zinciri** (`send chain`):
+Bir kanalda art arda çalışan ve her biri bir batch gönderen işler. Her kanalda tek zincir vardır.
+
+**Tur** (`turn`):
+Gönderim zincirinin bir kampanya seçip bir batch göndermesi.
+
+**Sıra** (`slot`):
+Bir kanalda bir batch'in gönderilebileceği an.
+
+**Belirsiz sonuç** (`unknown outcome`):
+Provider'ın mesajı alıp almadığının bilinmediği durum.
+
+**Kabul** (`provider sent`):
+Provider'ın mesajı göndermek üzere alması. Mesajın alıcıya ulaştığı anlamına gelmez.
+_Kullanma_: gönderildi
+
+**Sonuç bekleyen** (`awaiting result`):
+Yola çıkmış olabilecek ama sonucu henüz bilinmeyen gönderim: yoldaki, belirsiz veya kabul edilmiş. İptal bunları geri alamaz.
+
+**Teslim** (`delivered`):
+Provider'ın, mesajın alıcıya ulaştığını bildirmesi.
+
+**Doğrulanamayan** (`unconfirmed`):
+Kabul edilen ama sonucu süresi içinde öğrenilemeyen gönderim.
+
+**Webhook olayı** (`webhook event`):
+Provider'ın bir gönderimin sonucunu sonradan bildirmesi.
+
+**Kontrol işi** (`reconciliation`):
+Sonucu gelmeyen gönderimleri provider'a soran düzenli iş.
+
+**Tekrar** (`retry`):
+Kişiye ait geçici hatadan sonra aynı gönderimin yeniden denenmesi.
+
+**İptal** (`cancel`):
+Bir kampanyanın bir kanaldaki gönderiminin, kalan kişilere yollanmadan kesin olarak kapatılması. Pazarlamacı veya sistem yapar, geri alınamaz.
+_Kullanma_: durdurma, duraklatma, bitirme
+
+**Atlanan** (`skipped`):
+İzin, kural veya iptal nedeniyle gönderilmeyen gönderim. Hata değildir.
+# 12: Provider hataları ve tekrar deneme
+
+Status: ready-for-agent
+
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §6 (Gönderim zinciri, Hata sınıfları); D19, D21
+
+## Ne yapılacak
+
+Provider hata verdiğinde yalnızca işe yarayacak tekrarlar yapılır. Hatalı kişiler diğerlerinin gönderimini yavaşlatmaz. 429'da kanal, istenen süre kadar durur ve neden ekranda görünür.
+
+## Önce bitmesi gerekenler
+
+- [19: Teslim sonuçları webhook ve kontrol işiyle gelir](19-teslim-sonucu.md)
+
+## Dikkat
+
+- Retry yalnızca bizim kodumuzdadır; HTTP istemcisi kendi başına tekrar etmez.
+- D21 tablosunun her satırı ayrı bir test olur. İptal 20'de, adres kapatma 21'dedir.
+- 400 kişiyi göstermiyorsa bu ticket kanalı `cancelling` yapar; kalanların kapatılması 20'dedir.
+
+## Kabul kriterleri
+
+- [ ] `Retry-After` iki formatta da uygulanır; süre dolmadan o kanala hiçbir kampanyadan istek gitmez
+- [ ] Eksik, bozuk veya geçmiş tarihli `Retry-After` varsayılan beklemeye düşer
+- [ ] 429, 503 ve bağlantı hatası kimsenin deneme hakkını azaltmaz
+- [ ] 503 sürerken kanalın bekleme süresi 60 saniyeye kadar uzar; düzelince gönderim sürer
+- [ ] Telefona ulaşılamayan kişi 1, 5 ve 15 dakika sonra denenir, sonra `failed` olur
+- [ ] Geciken email için ikinci istek gitmez
+- [ ] 50 kişi sürekli hata alırken, ilk gönderim bekleyen her turda en az 90 ilk gönderim gider
+- [ ] Kanal hep doluyken de zamanı gelen tekrarlar yapılır
+- [ ] Yalnızca tekrarı kalan kampanyalar, ilk gönderim bekleyen varken 10 turdan en fazla birini alır
+- [ ] Kalıcı adres hatası tekrar denenmez ve `failed` olur
+- [ ] STOP `skipped` olur, spam şikâyetinde gönderim `delivered` kalır; ikisi de yalnızca o kanalın iznini kapatır
+- [ ] Kişiyi gösteren 400'de yalnızca o kişi `failed` olur, diğer 99 kişiye mesaj gider
+- [ ] Kişiyi göstermeyen 400'de yalnızca o kampanyanın o kanalı iptal edilir
+- [ ] Başlatmadan 24 saat sonra bekleyen kişi `failed` olur
+- [ ] 401 kanalı bekletir, kimseyi `failed` yapmaz; düzelince gönderim sürer
+# 02: Proje iskeleti tek komutla açılır
+
+Status: ready-for-agent
+
+**Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §2, §8, §12; D15, D31, D32, D34, D37, D38, D41, D56, D57
+
+## Ne yapılacak
+
+`docker compose up` bütün servisleri açar. Tarayıcıda çalışma modunu gösteren boş bir sayfa görünür. `make test` çalışır ve arkasında container bırakmaz.
+
+## Önce bitmesi gerekenler
+
+Ticket yok.
+
+## Dikkat
+
+- Katmanlar [design/backend.md](../design/backend.md) düzenine göre, yalnızca iskelet olarak kurulur; iş kuralı içermez.
+- Ekranın backend'den beklediği bütün işler, ticket numaralarıyla: [backend-notes.md](../design/backend-notes.md).
+- `web/` hazırdır. `make test`, `web/Dockerfile` içindeki `test` hedefini de çalıştırır.
+
+## Kabul kriterleri
+
+- [ ] Temiz kopyada tek komutla bütün servisler sağlıklı duruma gelir
+- [ ] `api` ve iki `worker` aynı anda açılınca migration bir kez çalışır
+- [ ] `/livez` DB kapalıyken 200, `/readyz` DB kapalıyken 503 döner
+- [ ] Postgres 18 kullanılır; River `river`, uygulama tabloları `public` şemasındadır; örnek bir iş, transaction geri alınınca çalışmaz, kaydedilince çalışır
+- [ ] Valkey `kill -9` sonrası açılınca 1 saniyeden eski veriyi korur
+- [ ] Valkey kapalıyken `/readyz` 200 döner ve servisler çalışmaya devam eder
+- [ ] Servisler Valkey kapalıyken de açılır, Valkey gelince yeniden başlatılmadan bağlanır
+- [ ] Hatalı değer veya bilinmeyen `SCC_*` adı açılışı durdurur, bütün hatalar birlikte yazılır; boş değer varsayılanı kullanır
+- [ ] `AI_API_KEY` yalnızca `worker` container'ında bulunur; `Secret` tipi zap, `fmt` ve JSON çıktısında görünmez
+- [ ] SIGTERM alan servis süresi içinde kapanır, süren River işi biter
+- [ ] `make lint` sabit sürümlü `golangci-lint` imajıyla Go 1.27 kodunda çalışır
+- [ ] `AI_API_KEY` yokken sayfada test modu, varken canlı mod rozeti görünür; key hiçbir yanıtta yer almaz
+- [ ] `make test` sonrasında, testler yarıda kesilse bile, testin açtığı container, ağ ve volume kalmaz
+- [ ] `make test`, izin verilmeyen bir katman import'u eklenince başarısız olur (D38)
+- [ ] `.env` git'e girmez, `.env.example` bütün ayarları açıklar
+# İz, log ve metrik
+
+Type: grilling
+Status: open
+Blocked by: 01, 02, 06
+
+## Question
+
+Her katman izlenir. Bu, kod tekrarı ve gürültü olmadan nasıl yapılır?
+
+- Span'ler: HTTP, use case, SQL, Valkey, River, AI, provider. Use case span'i tek yerden mi açılır, her metotta mı?
+- D33 izleri kişi başına değil batch başına tutar. "Her şeyin trace'i" bu sınırla nasıl bağdaşır?
+- Kopan akış: istek → River işi → provider → webhook. Hangisi aynı iz, hangisi span bağlantısı?
+- Loglar kampanya, üretim, kanal ve batch bilgisini `context`'ten kendiliğinden alır; trace ve span kimliği eklenir. Aynı alan elle tekrar yazılmaz, aynı hata birden çok katmanda loglanmaz.
+- Saniyelik SSE okuması ve boş periyodik işler izleri doldurmamalıdır.
+- Metrikler: OTLP ve `/metrics` aynı ölçümü iki kez saymadan nasıl sunulur?
+- Prompt, telefon ve email'in log ve span'e girmemesi nasıl garanti edilir ve test edilir?
+
+"River, Fiber ve loglama araçlarının doğrulanması" araştırmasından gelenler:
+
+- **Tek iz mi, link mi?** Spec §11 tek iz gibi okunuyor, `otelriver` ayrı iz açıp link veriyor. Öneri: `ai.generate` ve hazırlama aynı izde, gönderim turları link ile. Turlar birbirinin altına girerse iz hiç bitmez.
+- **Ortak alanlar:** Context'te tek anahtar; span, OTLP logu ve stdout onu okur. Resmi bir örnek değildir, testle korunur.
+- River'ın kendi hata kaydında iz yoktur; iş hatasını bizim middleware'imiz loglar.
+- `otelpgx` parametreleri ve `valkeyotel` komut içeriğini yazmaz; bu ayarlar kapalı kalır, yoksa telefon, email ve metin sızar.
+- AI metninin her parçası bir `XADD` span'i açar. Parçalar birleştirilsin mi, span kapatılsın mı?
+- SSE akışının süresi span'de görünmez, gerekirse metrik olur.
+
+"Clean architecture'ın klasör ve katman yapısı" kararından gelenler:
+
+- `application` yalnızca OpenTelemetry ve zap API'sini kullanır, kurulum `infrastructure/telemetry` içindedir. Ortak alanları context'e ekleyen küçük yardımcı nerede durur?
+== 04
+## Dikkat
+
+- AI üretimi ilk kez burada River işi olarak kurulur: üretim satırı, kilit ve ham yanıtın saklanması. Canlı akış 05'tedir.
+- LLM interface'i ve mock hali bu ticket'ta kurulur; gerçek LLM 07'dedir.
+- Kuralın Türkçe açıklamasını AI değil backend üretir.
+
+## Kabul kriterleri
+
+- [ ] İstanbul örneği beklenen müşterileri seçer; ekrandaki sayı SQL ile hesaplanan sayıya eşittir
+- [ ] VE, VEYA, tersleme, `within_days`, `where`, `count` ve `sum` her biri testlidir
+- [ ] Aynı olaya ait olmayan iki özellik tek olay gibi eşleşmez
+- [ ] Hiç olayı olmayan müşteri, `count = 0` koşuluna ve terslenmiş koşula uyar
+- [ ] 10×10'luk en büyük kuralın sayım süresi 10.000 müşteride ölçülür ve [ADR 0001](../adr/0001-davranis-verisi-jsonb.md) ile karşılaştırılır
+- [ ] Katalog dışı alan, yanlış tip, sınır dışı değer ve boş kural reddedilir
+- [ ] Değerin içine yazılan SQL parçası parametre olarak kalır ve hiçbir şey çalıştırmaz
+- [ ] Geçersiz kuralda tam bir düzeltme çağrısı yapılır, ikincisi yapılmaz
+- [ ] Kampanya olmayan istek nedeniyle birlikte reddedilir
+- [ ] Desteklenmeyen koşul ekranda uyarı olarak görünür ve onay ister
+- [ ] Sayı 0 ise bu açıkça yazılır ve başlatma kapalıdır; yalnızca bir kanal 0 ise ekran o kanalı kapatmayı önerir
+- [ ] Test modunda örnek dışı istek 422 alır, hiçbir satır veya iş oluşmaz; ekran yazılanı korur ve yalnızca örneklerin çalıştığını açıklar
+- [ ] Ekrandaki her örnek istek `GET /api/meta` yanıtından gelir ve test modunda çalışır; tıklamak yalnızca kutuyu doldurur
+- [ ] Farklı kişi sayısı, iki kanaldan da mesaj alacak kişiyi bir kez sayar ve SQL ile hesaplanan sayıya eşittir
+- [ ] Geçmiş listesinde isteğin başı, tarih ve saat, kanallar ve durum görünür; liste kitle sorgusu çalıştırmaz
+- [ ] Aynı `Idempotency-Key` ile gelen 20 eşzamanlı istek tek kampanya ve tek AI üretimi oluşturur
+- [ ] Kampanyanın ID'si gelen key'dir; UUIDv7 olmayan key reddedilir
+- [ ] Başka kimliğin key'i kullanılınca kampanya hakkında bilgi dönmez
+- [ ] Cevabı kaybolan istek aynı key ile tekrarlanınca aynı kampanya açılır
+- [ ] Üretim satırı veya River işi yazılamazsa ikisi de oluşmaz
+- [ ] `api` üretim sırasında öldürülünce üretim tamamlanır ve ikinci AI çağrısı yapılmaz
+- [ ] `worker` ham yanıt kaydedildikten sonra öldürülünce sonuç yeni AI çağrısı olmadan yazılır
+- [ ] `worker` AI yazarken öldürülünce AI yalnızca bir kez daha çağrılır; o da yarıda kalırsa üretim `failed` olur
+- [ ] Başka kimliğin kampanyası 404 döner
+== 05
+## Dikkat
+
+- İçerik çağrısına ham istek değil `brief` gider.
+- Structured output büyük parçalarla gelir; akış harf harf olmayabilir. Ekran gelen parçayı küçük adımlarla döker (D50).
+
+## Kabul kriterleri
+
+- [ ] Metin üretim bitmeden ekranda görünmeye başlar ve doğrulanana kadar taslak olarak işaretlidir
+- [ ] İlk üretimde kitle, SMS ve email aynı ekranda sırayla dolar; yazılan son karakter masaüstünde ve telefonda görünür kalır
+- [ ] Sekme üretim sırasında kapatılıp açılınca metin tamamlanmış görünür ve ikinci AI çağrısı yapılmaz
+- [ ] Bağlantı koparsa ekran son aldığı parçadan devam eder; metin eksik veya çift olmaz
+- [ ] Sayfa üretim sırasında yenilenince metnin başı da görünür
+- [ ] `worker` AI yazarken ölünce yarım metin silinir, "Yazım yarıda kaldı, baştan yazılıyor" yazar ve yeni metin akar; ekran o sırada kopuksa dönünce süren yazımı veya son hali gösterir
+- [ ] Yeniden bağlanırken 502 gelirse ekran denemeyi sürdürür; hiçbir deneme AI'ı çağırmaz
+- [ ] Yanıt Valkey'de tamamlanmış ama Postgres'e yazılmadan `worker` ölmüşse sonuç Valkey'den kurtarılır, AI çağrılmaz
+- [ ] Valkey üretim sırasında kapatılınca üretim tamamlanır ve sonuç ekranda görünür
+- [ ] SMS ret metniyle birlikte 160, konu 80 karakterde geçer; bir fazlasında başlatma kapanır
+- [ ] Sınır testleri Türkçe karakter ve emoji içerir
+- [ ] SMS veya konuda değişken, gövdede bilinmeyen değişken, yanlış indirim yüzdesi ve izinsiz link yakalanır
+- [ ] Kurala uymayan metin saklanır ve kartta nedeniyle görünür; istenenden farklı indirim yalnızca uyarıdır, başlatmayı kapatmaz
+- [ ] Ret metni AI çıktısından bağımsız olarak her iki kanala eklenir ve önizlemede görünür
+- [ ] Metne veya isme yazılan HTML çalışmaz, metin olarak görünür
+- [ ] Desteklenmeyen koşul onaylanmadan veya sayı 0 iken içerik çağrısı yapılmaz
+- [ ] Üretim sırasında çıkıp geri gelen pazarlamacı hazır sonucu görür
+- [ ] İçerik üretimi başarısız olunca kampanya `ready` kalır, kitle kartı çalışır ve hata yalnızca metin kartlarında görünür
+- [ ] 0 kişilik kanal için metin üretilmez
+- [ ] Başarısız üretimde Tekrar dene butonuna 20 eşzamanlı basış tek iş açar
+== 06
+## Dikkat
+
+- Talimat, istekle aynı güvenlik kontrollerinden geçer.
+
+## Kabul kriterleri
+
+- [ ] Talimat kutusu **Düzenleme iste** ile açılır; kapatılıp açılınca yazılan metin durur (D50)
+- [ ] Elle düzenleme hiçbir AI çağrısı yapmaz ve aynı kurallarla doğrulanır
+- [ ] Metin talimatı yalnızca ilgili kanalı değiştirir
+- [ ] Kitle talimatı sayıyı yeniler, metinleri korur ve desteklenmeyen koşul onayını sıfırlar
+- [ ] Kitle talimatı istenen indirimi değiştirince metinlerin indirim uyarısı da güncellenir
+- [ ] Kitle talimatı sayıyı 0'dan büyük yapınca eksik içerik üretilir
+- [ ] Kanal anahtarı AI çağrısı yapmaz; eksik metin **Metni üret** ile tek çağrıda üretilir ve var olan metin değişmez
+- [ ] Kapatılıp açılan kanalın metni aynen geri gelir
+- [ ] Üretim sürerken kaydetme, talimat, anahtar ve başlatma düğmeleri kapalıdır, nedeni yazar ve yazılan metin korunur
+- [ ] Kaydedilmemiş değişiklik varken başlatma ve o kartın talimatı kapalıdır
+- [ ] Başarısız talimat önceki kural ve metni değiştirmez
+- [ ] Üretim sürerken gelen istek, key aynı da olsa farklı da olsa 409 alır ve AI çağrısı yapmaz
+- [ ] Üretim bittikten sonra aynı key kayıtlı sonucu döner, yeni key aynı talimatla bile yeniden üretir
+- [ ] Üretim sürerken elle düzenleme ve kanal değişikliği 409 alır
+- [ ] River işi kalmamış üretimin kilidi en geç 2 dakikada açılır; geç gelen sonuç yazılmaz
+- [ ] Eski `version` ile gelen değişiklik 409 alır; ekran güncel hali gösterir ve yazılan metni silmez. Aynı metin değişmişse iki hal de görünür ve pazarlamacı seçer
+- [ ] Test modunda her karttaki 2 örnek talimat çalışır; örnek dışı talimat 422 alır ve üretim satırı oluşmaz
+- [ ] Test modunda örnekten oluşmamış kampanyada AI çağrısı gerektiren istek 422 alır
+== 09
+## Dikkat
+
+- Bu ticket'ta mesaj gönderilmez; gönderimler `pending` kalır.
+- Hazırlamanın bütün yazmaları tek transaction'dadır.
+
+## Kabul kriterleri
+
+- [ ] 20 eşzamanlı başlatma isteğinden tam biri başarılı olur, diğerleri 409 alır
+- [ ] Geçersiz metin, onaysız desteklenmeyen koşul veya seçili bir kanalda 0 kişi varken API de başlatmayı reddeder
+- [ ] Hazırlama bitince `unique_recipient_count`, `deliveries` satırlarındaki farklı müşteri sayısına eşittir
+- [ ] Kontrol adımı kanal başına kişi sayısını, farklı kişi sayısını, ret metni dahil son metinleri ve uyarıları gösterir (D50)
+- [ ] Onay penceresi kanal başına kişi sayısını ve mesajın geri alınamayacağını gösterir; **Kontrole geç** düğmesine çift tıklamak gönderimi başlatmaz
+- [ ] Başlatma yanıtı kaybolunca ekran kampanyanın gerçek durumunu gösterir; başlatma otomatik tekrarlanmaz
+- [ ] Hiç worker yokken başlatılan kampanya, worker açılınca kendiliğinden ilerler
+- [ ] Hazırlama işi iki kez çalışınca gönderim sayısı değişmez
+- [ ] Hazırlama yarıda öldürülünce en geç 6 dakikada yeniden başlar; kimse eksik veya çift olmaz
+- [ ] Hazırlama yarıda öldürülünce geriye hiçbir gönderim, kanal veya sayaç satırı kalmaz
+- [ ] Hazırlamanın iki kopyası aynı anda çalışınca ikincisi hiçbir şey yazmadan çıkar
+- [ ] Başlatmadan sonra herkes bir kanalın iznini kapatırsa o kanal hedef 0 ile `completed` olur; bütün kanallar öyleyse kampanya da `completed` olur
+- [ ] Hazırlama süresi 10.000 müşteri ve gerçek segment kuralıyla ölçülür
+- [ ] Yalnızca o kanala izni olan müşteriler için gönderim oluşur
+- [ ] Hazırlama 5 kez başarısız olursa kampanya nedeniyle birlikte `failed` olur; son denemede worker ölse bile
+- [ ] Üretim ve başlatma aynı anda istenince yalnızca biri başarılı olur
+- [ ] Başlatılmış kampanya düzenlenemez ve hangi key gelirse gelsin yeniden gönderilemez
+- [ ] `queued`, `sending`, `completed` ve `failed` kampanyada bütün düzenleme istekleri 409 alır; kural ve metin değişmez
+- [ ] Hazırlama bitince kampanya, `expanded_at` ile aynı anda `sending` olur
+- [ ] Hazırlaması başarısız olmuş kampanyada, eski bir başarısız üretim için gelen **Tekrar dene** 409 alır ve AI çağrılmaz
+== 10
+## Dikkat
+
+- Sıra alma ölçümü D20'dedir: geç kalan worker sırasını bırakmazsa limit iki katına çıkar.
+- River'ın zincir, çökme ve kilit davranışı denendi: [ADR 0028](../adr/0028-kilit-sirasi.md) ve `research/backend-libraries` branch'i. Denemeler burada kalıcı teste dönüşür.
+- Bu ticket hatasız provider'ı kapsar ve gönderimleri `provider_sent` durumuna getirir. Teslim sonucu ve kampanyanın tamamlanması 19'da, hatalar 12 ve 13'tedir.
+
+## Kabul kriterleri
+
+- [ ] Bağlantı istek ortasında koparsa veya provider 307 dönerse HTTP istemcisi isteği kendiliğinden tekrar yollamaz
+- [ ] 5.000 email'lik kampanyada provider tam 5.000 farklı mesaj alır ve bütün gönderimler `provider_sent` olur
+- [ ] Bir istekte yalnızca tek kampanyanın tek kanalının kişileri bulunur
+- [ ] 5 worker ile herhangi bir 1 saniyede kanal başına en fazla 100 mesaj gönderilir
+- [ ] Sırasına geç kalan worker'ın göndermediği testle gösterilir
+- [ ] 3 worker açıkken bir kanalda aynı anda tek gönderim işi çalışır
+- [ ] Yerine başka iş başlamış, sonradan uyanan işin sonucu yazılmaz ve sayaç iki kez artmaz
+- [ ] Donup uyanan iş, yerine başlayan işin zincirini bitirmez ve ikinci bir zincir açmaz
+- [ ] Periyodik iş kapalıyken, zincir tam biterken eklenen kişi yine gönderilir; iki yarış sırası da testte zorlanır
+- [ ] Sonraki tur 15 dakika sonraya kuruluyken hazırlanan kampanya hemen gönderilmeye başlar
+- [ ] Zincir tam biterken başlatılan kampanya en geç 10 saniyede gönderilmeye başlar
+- [ ] SMS kanalı beklemedeyken email devam eder
+- [ ] 1 milyon satırda bir batch'in bütün veritabanı süresi ölçülür (kampanya seçimi ve izin sorgusu dahil) ve [ADR 0008](../adr/0008-kanal-basina-tek-zincir.md) dosyasına yazılır
+- [ ] 5.000 kişilik kampanya sürerken başlatılan 50 kişilik kampanyanın mesajları 10 saniyede provider'a gider
+- [ ] İki büyük kampanya turları sırayla alır
+- [ ] Sayaçların toplamı her an gönderim satırı sayısına eşittir
+- [ ] Son kontrol, sayımla aynı kural SQL'ini kullanır; veri değişmediyse sayılan herkes son kontrolden geçer
+- [ ] İsmi boş müşteriye "Değerli Müşterimiz" yazılır; işlenmemiş değişken içeren mesaj gitmez
+- [ ] İşlenmemiş değişken içeren mesajın nedeni `unresolved_variable` olur
+== 19
+## Dikkat
+
+- Webhook güvenilmeyen girdidir: imza, boyut ve biçim kontrol edilmeden kaydedilmez.
+- Bu ticket `delivered`, `failed` ve `unconfirmed` sonuçlarını kapsar; tekrar denemeler 12'dedir.
+
+## Kabul kriterleri
+
+- [ ] Bilinmeyen alan taşıyan webhook işlenir, tekrar eden alan taşıyan reddedilir
+- [ ] İmzası yanlış veya 5 dakikadan eski webhook 403 alır ve hiçbir şey yazmaz
+- [ ] Aynı olay 20 kez eşzamanlı gelince tek kez işlenir, sayaç bir kez değişir
+- [ ] Sonuç, kabul kaydımızdan önce gelirse kaybolmaz ve sonradan ezilmez
+- [ ] Kesin sonuç, geç gelen eski olayla geri alınmaz
+- [ ] Eski denemeye ait hata yeni denemeyi etkilemez, eski denemeye ait `delivered` geçerli sayılır
+- [ ] Olay yazılıp worker işlerken öldürülünce sonuç kaybolmaz ve sayaç iki kez artmaz
+- [ ] Hiç webhook gelmeyince kontrol işi sonuçları bulur
+- [ ] Süresi dolan gönderim `unconfirmed` olur ve yeniden gönderilmez; sonuç sonradan gelirse güncellenir
+- [ ] Webhook, gönderim ve kontrol işleri aynı kampanyayı birlikte yazarken deadlock oluşmaz ve sayaçların toplamı satır sayısına eşit kalır
+- [ ] SMS kanalı bütün sonuçlar gelince, email kanalı bekleyen gönderim kalmayınca `completed` olur
+- [ ] Tanınmayan hata kodu gönderimi `unrecognized_error` nedeniyle `failed` yapar; kod logda ve metrikte görünür
+- [ ] Aynı sonuç webhook'tan ve kontrol işinden gelince tek kez uygulanır
+- [ ] Tamamlandıktan sonra gelen email sonucu sayıları günceller
+- [ ] Saniyede 200 olayda webhook yanıt süresi ölçülür ve ticket'a yazılır
+- [ ] `webhook_events` telefon, email veya mesaj metni içermez; işlenmiş olaylar 7 gün sonra silinir
+- [ ] Son iki sonuç aynı anda işlenince kanal ve kampanya kapanır; aynı kanalda ve iki ayrı kanalda en az 100 tekrar denenir
+- [ ] Tur, webhook ve kontrol işi aynı kampanyada aynı anda çalışırken kilitlenme (deadlock) olmaz ve açık kanalda yapılacak iş kalır (spec §12)
+- [ ] İzin değiştiricinin geçici kapattığı izne STOP veya spam şikâyeti gelirse izin 2 dakika sonra geri açılmaz
+== 20
+## Dikkat
+
+- İptal, provider'a verilmiş mesajı geri almaz; ekran bunu söyler.
+- `web/` hâlâ Durdur, Devam et ve Bitir düğmelerini taşır; değişecek yerler [backend-notes.md](../design/backend-notes.md) dosyasındadır.
+
+## Kabul kriterleri
+
+- [ ] İptal edilince kalanlar `skipped` (`cancelled`), kanal `cancelled` olur; diğer kanal ve diğer kampanyalar sürer
+- [ ] İki kanal da kapanınca kampanya `completed` olur
+- [ ] İptal yanıtı döndükten sonra o kanal için yeni batch ayrılmaz
+- [ ] Yoldaki istek sırasında iptal edilince sonuçlar yine doğru yazılır
+- [ ] Yoldaki istek 429, 503 veya timeout alırken iptal edilince kimse `pending` kalmaz ve kanal kapanır
+- [ ] Kanalda hiç teslim yokken bir batch'in tamamı içerik nedeniyle reddedilince yalnızca o kampanyanın o kanalı iptal edilir
+- [ ] Kanalda tek bir teslim varsa veya herkes adres hatası aldıysa sistem iptal etmez
+- [ ] Reddedilen batch son batch ise kanal iptal edilmez, `completed` olur
+- [ ] 100.000 bekleyeni olan kanal iptal edilirken diğer kampanyaların gönderimi durmaz; iptal işi yarıda öldürülünce kaldığı yerden sürer
+- [ ] İki sekmeden aynı anda gelen iptal isteklerinin ikisi de güncel durumu döner, kanal bir kez iptal edilir
+- [ ] Tamamlanmış kanala gelen iptal 409 alır
+- [ ] **İptal et** onay ister; pencere kaç kişiye gönderilmeyeceğini ve geri alınamayacağını yazar, odak **Vazgeç** düğmesinde başlar
+- [ ] İptal edilen kanalın nedeni ekranda görünür
+- [ ] Başka kimliğin kampanyası iptal edilemez, 404 döner
+### Webhook
+
+`POST /webhooks/{channel}` yalnızca iç ağdan açılır, nginx dışarı vermez.
+
+1. `api` ham gövdenin HMAC-SHA256 imzasını ve zaman damgasını kontrol eder. İmza yanlışsa veya damga 5 dakikadan eskiyse 403 döner. Gövde en fazla 1 MB'tır. Bilinmeyen alan yok sayılır, tekrar eden alan reddedilir.
+2. Tek transaction'da olaylar `ON CONFLICT DO NOTHING` ile `webhook_events` tablosuna ve tek bir unique `webhook.process` işi yazılır. Ardından 200 döner.
+3. `worker` işlenmemiş olayları en fazla 1.000'erlik gruplarla alır. Sonuçlar, sayaçlar ve `processed_at` aynı transaction'da yazılır.
+4. 5 saniyede bir çalışan periyodik iş, işlenmemiş olay varken işi olmayan durumu düzeltir.
+5. İşlenmiş olaylar 7 gün sonra silinir.
+
+**Eşleme:** Olay `delivery_id` etiketiyle bulunur. `delivered` her denemeden kabul edilir ve kesinleşmemiş satırı, `unconfirmed` dahil, `delivered` yapar; tekrar bekleyen kişi de yeniden gönderilmez. Diğer sonuçlar yalnızca `batch_id` satırdakiyle aynıysa uygulanır. Bilinmeyen `delivery_id` loglanır ve işlenmiş sayılır.
+
+| Olay | Sonuç |
+|---|---|
+| `delivered` | `delivered`; adres kapalıysa açılır |
+| `undelivered`, telefona ulaşılamadı (SMS) | Tekrar hakkı varsa `pending` ve `retry`, yoksa `failed` |
+| `deferred` (email) | Durum değişmez, beklenir |
+| Kalıcı adres hatası | `failed`; adres D45'e göre kapatılır |
+| STOP | `skipped`, kanal izni kapanır; izin zaten kapalıysa da `updated_at` yenilenir |
+| `spamreport` | Durum değişmez, kanal izni STOP'taki gibi kapanır |
+| İçerik reddi | `failed`, neden `content_rejected`; iptal kontrolü yapılır |
+| Tanınmayan hata kodu | `failed`, neden `unrecognized_error`; kod loglanır ve metrikte sayılır |
+
+Kanal `sending` değilse ya da gönderim `unconfirmed` olmuşsa yeni tekrar açılmaz, satır `failed` olur.
+
+66:| `channel_state` | `channel`, `next_send_at`, `turn_no`, `paused_until`, `pause_reason`, `consecutive_failures` |
+257:1. **Durum:** Kanal beklemedeyse sonraki işi `paused_until` anına açar ve biter.
+326:- 401 ve 403'te kanal `auth` nedeniyle durur, dakikada bir denenir ve ekranda gösterilir.
+410:        "counts": {"delivered": 612, "awaiting": 88, "pending": 2063, "retry": 9, "skipped": 14, "failed": 214, "unconfirmed": 0},
+412:        "wait": null,
+421:- `failure`: `{"stage": "rule" | "expansion", "code": "…"}`. `wait`: `{"reason": "rate_limited" | "unavailable" | "auth", "until": "…"}`.
+422:- `delivery` başlatmadan önce, `content` metin yokken `null`'dır. `failure`, `wait` ve `cancel_reason` yalnızca geçerliyken doludur. `delivery.status`: `sending`, `cancelling`, `cancelled`, `completed`.
+docs/design/backend-notes.md:12:- [ ] **`unrecognized_error` ve `unresolved_variable`**: Yeni başarısızlık nedenleri. Ekran bilmediği için "Diğer nedenler" altında gösterir; Türkçe metin istenirse `web/src/lib
+docs/issues/19-teslim-sonucu.md:33:- [ ] Tanınmayan hata kodu gönderimi `unrecognized_error` nedeniyle `failed` yapar; kod logda ve metrikte görünür
+docs/spec.md:62:| `campaign_channels` | `campaign_id`, `channel`, `status`, `target_count`, `last_served_at`, `cancel_reason` (`user`, `content_rejected`, `request_rejected`), `finished_at` |
+docs/spec.md:307:| Tanınmayan hata kodu | `failed`, neden `unrecognized_error`; kod loglanır ve metrikte sayılır |
+docs/spec.md:327:- 400 yanıtındaki `context` (örneğin `$.to[17].address`) hatalı kişiyi gösterir. O kişi `failed` olur, diğerleri `pending` durumuna döner ve hakları yanmaz. `context` bir kişiyi göstermiyors
+docs/spec.md:427:  - `failed`: `landline`, `invalid_format`, `unknown_number`, `mailbox_not_found`, `mailbox_full`, `unreachable`, `content_rejected`, `recipient_rejected`, `unrecognized_error`, `unresolved_variable`, `u
+docs/spec.md:429:- `cancel_reason`: pazarlamacı iptal ettiyse `user`, sistem iptal ettiyse `content_rejected` veya `request_rejected`.
+docs/wayfinder/backend/issues/03-domain-modeli.md:29:- **Bulunan boşluklar:** `failure_stage` kolonu, `unrecognized_error` ve `unresolved_variable` nedenleri eklendi.
+
+- [ ] **nginx, `/events` yolunda tamponlama yapmaz** (`proxy_buffering off`) ve okuma zaman aşımı 15 saniyelik `ping`'den uzundur. Yoksa canlı ekran susar ve her 35 saniyede yeniden bağlanır. Ticket [02](../issues/02-proje-iskeleti.md).
+- [ ] **nginx, bilinmeyen yolda `index.html` döner.** `/campaigns/:id` adresi yenilenince 404 olmamalıdır. Ticket [02](../issues/02-proje-iskeleti.md).
+- [ ] **Go testi örnek yanıtlar üretir**, bunlar `web/src/api/schema.ts` ile denetlenir (D53). Ticket [04](../issues/04-istekten-kitleye.md).
+
+## Ekranda değişecekler
+
+Prototip onaylandıktan sonra değişen kararlar. Backend yazılırken `web/` buna uydurulur.
+
+- [ ] **Durdur, Devam et ve Bitir yerine tek İptal et** (D44). Karar kutusu, geri sayım, "Karar bekliyor" yazısı ve bu kampanyaları listenin başına alma kalkar. `schema.ts`, `actions.ts`, `use-channel-control.tsx`, `delivery-card.tsx`, sahte API senaryoları ve testleri değişir. Ticket [20](../issues/20-iptal.md).
+- [ ] **İptal edilen kanal nedenini gösterir:** pazarlamacı, metin herkeste reddedildi veya provider isteği reddetti. Ticket [20](../issues/20-iptal.md).
+- [ ] **Hedefi 0 olan kanal** takipte tamamlanmış ve boş görünür; izinler hazırlama sırasında kapanırsa olur (D18). Ticket [14](../issues/14-canli-takip.md).

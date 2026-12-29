@@ -1,0 +1,2450 @@
+affect-text-area | [] | None | lines 437 reduced True live [] hex 33 | The multi-line twin of the Text Field – grows with the text, a character count, a button for more room and ⌘ Enter to se
+affect-thinking-loader | [] | None | lines 403 reduced True live ['aria-live="polite"'] hex 11 | A small working pill for AI replies – an eight-ray spinner and a shimmering label that rolls through phases and settles 
+beui-action-swap-blur | ['clsx', 'motion', 'tailwind-merge'] | [] | lines 519 reduced True live [] hex 0 | Copy-button style swap with blur, opacity and scale.
+beui-adaptive-stepper | ['clsx', 'lucide-react', 'motion', 'tailwind-merge'] | [] | lines 1005 reduced True live ['aria-live="polite"'] hex 0 | Composable numeric stepper whose fixed footprint adapts at its minimum and maximum while the value rolls between steps.
+beui-agent-progress | ['clsx', 'motion', 'tailwind-merge'] | [] | lines 322 reduced True live [] hex 0 | A compact activity glyph, action verb, and live tabular timer for longer-running agent work.
+beui-animated-number | ['clsx', 'motion', 'tailwind-merge'] | [] | lines 139 reduced True live [] hex 0 | Spring-driven count-up triggered when in view.
+beui-approval-card | ['@floating-ui/dom', 'clsx', 'lucide-react', 'motion', 'tailwind-merge'] | ['https://beui.dev/r/theme.json'] | lines 5423 reduced True live ['aria-live="polite"'] hex 0 | A human-in-the-loop decision surface for approvals, single or multiple-choice questions, custom responses, and multi-ste
+beui-button-stateful | ['clsx', 'lucide-react', 'motion', 'tailwind-merge'] | [] | lines 1262 reduced True live ['aria-live="polite"'] hex 0 | Idle → loading → success / error with blur-swap slots and morphing width.
+beui-prompt-input | ['@floating-ui/dom', 'clsx', 'lucide-react', 'motion', 'tailwind-merge'] | ['https://beui.dev/r/theme.json'] | lines 5778 reduced True live ['aria-live="polite"'] hex 0 | An auto-growing agent composer with prompt actions, model selection, keyboard submission, and animated send and stop sta
+beui-status-bar | ['@floating-ui/dom', 'clsx', 'motion', 'tailwind-merge'] | ['https://beui.dev/r/theme.json'] | lines 2747 reduced True live [] hex 4 | Animated status history with rounded bars and period tooltips.
+beui-streaming-response | ['@floating-ui/dom', 'clsx', 'lucide-react', 'motion', 'tailwind-merge'] | ['https://beui.dev/r/theme.json'] | lines 3003 reduced True live [] hex 0 | A stable response surface with completion actions, rendered content, and an expandable source summary.
+beui-text-shimmer | ['clsx', 'tailwind-merge'] | [] | lines 75 reduced True live [] hex 0 | Gradient sweep across text for loading or emphasis.
+beui-thinking-shimmer | ['clsx', 'tailwind-merge'] | [] | lines 217 reduced True live [] hex 0 | A quiet shimmer that keeps the agent's current status readable while work continues.
+sh-alert-dialog | ['cn'] | ['button'] | lines 187 reduced False live [] hex 0 | 
+sh-field | ['cn'] | ['label', 'separator'] | lines 238 reduced False live [] hex 0 | 
+sh-input-group | ['cn'] | ['button', 'input', 'textarea'] | lines 158 reduced False live [] hex 0 | 
+sh-marker | ['cn'] | None | lines 70 reduced False live [] hex 0 | 
+sh-message | ['cn'] | None | lines 91 reduced False live [] hex 0 | 
+sh-spinner | ['cn'] | None | lines 22 reduced False live [] hex 0 | 
+sh-textarea | ['cn'] | None | lines 17 reduced False live [] hex 0 | 
+sh-toast | ['cn', '@base-ui/react'] | ['button'] | lines 278 reduced False live [] hex 0 | 
+sh-trace | ['cn'] | ['collapsible'] | lines 167 reduced True live [] hex 0 | 
+===== beui-streaming-response
+-- components/agents/streaming-response.tsx
+"use client";
+// beui.dev/components/agents/streaming-response
+
+import {
+  Check,
+  ChevronDown,
+  Copy,
+  RotateCcw,
+  ThumbsDown,
+  ThumbsUp,
+} from "lucide-react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { type ReactNode, useCallback, useId, useState } from "react";
+import { AgentDisclosure } from "@/components/agents/agent-disclosure";
+import {
+  type CitationItem,
+  CitationList,
+  CitationStack,
+} from "@/components/agents/citations";
+import { IconSwap as ActionIcon } from "@/components/agents/icon-swap";
+import { Tooltip } from "@/components/motion/tooltip";
+import { EASE_OUT, SPRING_PRESS, SPRING_SWAP } from "@/lib/ease";
+import { useCopy } from "@/lib/hooks/use-copy";
+import { useMessages } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
+
+export type StreamingResponseStatus = "streaming" | "complete" | "error";
+export type StreamingResponseFeedback = "up" | "down" | null;
+
+/** English defaults. Override per instance with `labels`, or app-wide with `LocaleProvider`. */
+export const streamingResponseMessages = {
+  copy: "Copy response",
+  copied: "Copied",
+  retry: "Retry response",
+  helpful: "Helpful",
+  notHelpful: "Not helpful",
+  source: "{count} source",
+  sources: "{count} sources",
+};
+
+export type StreamingResponseMessages = typeof streamingResponseMessages;
+
+export interface StreamingResponseProps {
+  /** Rendered response content. Pass plain text or the output of a Markdown renderer. */
+  children: ReactNode;
+  /** Stream state; actions appear once it leaves "streaming". Default: "streaming" */
+  status?: StreamingResponseStatus;
+  /** Plain-text value copied by the built-in copy action. */
+  copyText?: string;
+  /** Overrides the built-in clipboard action. */
+  onCopy?: () => void | Promise<void>;
+  /** Called when the retry action is pressed. The action shows only when set. */
+  onRetry?: () => void;
+  /** Optional sources shown as a compact footer disclosure after streaming. */
+  sources?: CitationItem[];
+  /** Whether the sources list is expanded, for controlled use. */
+  sourcesOpen?: boolean;
+  /** Whether the sources list starts expanded when uncontrolled. Default: false */
+  defaultSourcesOpen?: boolean;
+  /** Called with the next state when the sources list expands or collapses. */
+  onSourcesOpenChange?: (open: boolean) => void;
+  /** Prefix for source row ids that `Citation` markers link to. Generated when omitted. */
+  sourceIdPrefix?: string;
+  /** The thumbs up or down rating, for controlled use. */
+  feedback?: StreamingResponseFeedback;
+  /** The initial rating when uncontrolled. Default: null */
+  defaultFeedback?: StreamingResponseFeedback;
+  /** Called with the new rating, or `null` when it is toggled off. */
+  onFeedbackChange?: (feedback: StreamingResponseFeedback) => void;
+  /** Set false when a surrounding conversation log announces streamed text. */
+  announce?: boolean;
+  /** Hides the built-in completion actions without changing response status. */
+  showActions?: boolean;
+  /** Override any built-in string. `{count}` fills `source` (one) and `sources` (many). */
+  labels?: Partial<StreamingResponseMessages>;
+  /** Classes merged onto the root element. */
+  className?: string;
+  /** Classes merged onto the wrapper around the response content. */
+  contentClassName?: string;
+  /** Classes merged onto the row of completion actions. */
+  actionsClassName?: string;
+}
+
+function ResponseAction({
+  label,
+  active,
+  onClick,
+  children,
+}: {
+  label: string;
+  /** Set for toggle actions; exposed as `aria-pressed`. */
+  active?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  const reduce = useReducedMotion() ?? false;
+
+  return (
+    <Tooltip content={label} side="top">
+      <motion.button
+        type="button"
+        aria-label={label}
+        aria-pressed={active}
+        onClick={onClick}
+        whileTap={reduce ? undefined : { scale: 0.95 }}
+        transition={SPRING_PRESS}
+        className={cn(
+          // A foreground tint, not bg-muted: muted is the bubble colour, so a
+          // muted hover would vanish inside a soft bubble.
+          "grid size-7 place-items-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+          active && "bg-foreground/[0.06] text-foreground",
+        )}
+      >
+        {children}
+      </motion.button>
+    </Tooltip>
+  );
+}
+
+export function StreamingResponse({
+  children,
+  status = "streaming",
+  copyText,
+  onCopy,
+  onRetry,
+  sources = [],
+  sourcesOpen,
+  defaultSourcesOpen = false,
+  onSourcesOpenChange,
+  sourceIdPrefix,
+  feedback,
+  defaultFeedback = null,
+  onFeedbackChange,
+  announce = true,
+  showActions = true,
+  labels,
+  className,
+  contentClassName,
+  actionsClassName,
+}: StreamingResponseProps) {
+  const t = useMessages("streamingResponse", streamingResponseMessages, labels);
+  const reduce = useReducedMotion() ?? false;
+  const baseId = useId();
+  const { copied, copy: handleCopy } = useCopy({ text: copyText, onCopy });
+  const [internalFeedback, setInternalFeedback] =
+    useState<StreamingResponseFeedback>(defaultFeedback);
+  const [internalSourcesOpen, setInternalSourcesOpen] =
+    useState(defaultSourcesOpen);
+  const currentFeedback = feedback ?? internalFeedback;
+  const currentSourcesOpen = sourcesOpen ?? internalSourcesOpen;
+  const streaming = status === "streaming";
+  const complete = status === "complete";
+  const canCopy = Boolean(copyText || onCopy);
+  const hasSources = sources.length > 0;
+  const shouldShowActions =
+    showActions && !streaming && (canCopy || onRetry || complete || hasSources);
+  const sourcesContentId = `${baseId}-sources`;
+  const resolvedSourcePrefix =
+    sourceIdPrefix ?? `response-source-${baseId.replace(/:/g, "")}`;
+
+  const setFeedback = (next: Exclude<StreamingResponseFeedback, null>) => {
+    const value = currentFeedback === next ? null : next;
+    if (feedback === undefined) setInternalFeedback(value);
+    onFeedbackChange?.(value);
+  };
+
+  const setSourcesOpen = useCallback(
+    (next: boolean) => {
+      if (sourcesOpen === undefined) setInternalSourcesOpen(next);
+      onSourcesOpenChange?.(next);
+    },
+    [onSourcesOpenChange, sourcesOpen],
+  );
+
+  return (
+    <div
+      data-state={status}
+      aria-busy={streaming}
+      className={cn("w-full", className)}
+    >
+      <div
+        aria-live={announce ? "polite" : "off"}
+        className={cn(
+         
+-- components/agents/agent-disclosure.tsx
+"use client";
+
+import { motion, type HTMLMotionProps, useReducedMotion } from "motion/react";
+import { type CSSProperties, useState } from "react";
+import { EASE_OUT } from "@/lib/ease";
+import { cn } from "@/lib/utils";
+
+export interface AgentDisclosureProps
+  extends Omit<HTMLMotionProps<"div">, "animate" | "initial"> {
+  open: boolean;
+  openHeight?: CSSProperties["height"];
+}
+
+/**
+ * Shared reveal for collapsible agent content: a clip, fade and short drop,
+ * never an animated height. The box takes its height as soon as it opens and
+ * gives it up only once the closing reveal has played, so the exit is seen
+ * and mirrors the entrance.
+ */
+export function AgentDisclosure({
+  open,
+  openHeight = "auto",
+  className,
+  style,
+  transition,
+  onAnimationComplete,
+  ...props
+}: AgentDisclosureProps) {
+  const reduce = useReducedMotion() ?? false;
+  const [collapsed, setCollapsed] = useState(!open);
+  if (open && collapsed) setCollapsed(false);
+
+  return (
+    <motion.div
+      {...props}
+      aria-hidden={!open}
+      inert={!open}
+      initial={false}
+      animate={
+        reduce
+          ? { opacity: open ? 1 : 0 }
+          : {
+              opacity: open ? 1 : 0,
+              clipPath: open ? "inset(0 0 0% 0)" : "inset(0 0 100% 0)",
+              y: open ? 0 : -4,
+            }
+      }
+      transition={
+        transition ?? {
+          duration: reduce ? 0 : open ? 0.22 : 0.14,
+          ease: EASE_OUT,
+        }
+      }
+      onAnimationComplete={(definition) => {
+        if (!open) setCollapsed(true);
+        onAnimationComplete?.(definition);
+      }}
+      className={cn("overflow-hidden", className)}
+      style={{
+        ...style,
+        height: collapsed ? 0 : openHeight,
+        pointerEvents: open ? undefined : "none",
+        transformOrigin: "top",
+      }}
+    />
+  );
+}
+
+-- components/agents/citations.tsx
+"use client";
+
+import { BookOpenText, ChevronDown, ExternalLink, Globe2 } from "lucide-react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { AgentDisclosure } from "@/components/agents/agent-disclosure";
+import { EASE_OUT, SPRING_LAYOUT, SPRING_SWAP } from "@/lib/ease";
+import { useFavicon } from "@/lib/hooks/use-favicon";
+import { useMessages } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
+
+export const citationsMessages = {
+  title: "Sources",
+  viewCitation: "View citation {index}",
+};
+
+export type CitationsMessages = typeof citationsMessages;
+
+export interface CitationItem {
+  /** Unique key for the source, matched by a `Citation` marker's `citationId`. */
+  id: string;
+  /** Source name shown as the row's main text. */
+  title: ReactNode;
+  /** Muted text after the title, such as the site's host. */
+  domain?: ReactNode;
+  /** Link opened in a new tab and the favicon source. Omit for a plain row. */
+  url?: string;
+  /**
+   * Replaces the URL favicon, e.g. a document icon for non-web sources. An svg
+   * child is sized to match the favicon; falsy values fall back to the favicon.
+   */
+  icon?: ReactNode;
+}
+
+export interface CitationsProps {
+  /** Sources listed in order, numbered from 1. */
+  citations: CitationItem[];
+  /** Text of the toggle button. Default: "Sources" */
+  title?: ReactNode;
+  /** Whether the list is expanded, for controlled use. */
+  open?: boolean;
+  /** Whether the list starts expanded when uncontrolled. Default: false */
+  defaultOpen?: boolean;
+  /** Called with the new state when the list expands or collapses. */
+  onOpenChange?: (open: boolean) => void;
+  /** Prefix for row ids that `Citation` markers link to. Generated when omitted. */
+  idPrefix?: string;
+  /** Classes merged onto the root element. */
+  className?: string;
+  /** Override any built-in string. */
+  labels?: Partial<CitationsMessages>;
+}
+
+export interface CitationProps {
+  /** Id of the `CitationItem` this marker links to. */
+  citationId: string;
+  /** Number shown on the marker. */
+  index: number;
+  /** Must match the related Citations idPrefix. */
+  idPrefix: string;
+  /**
+   * Accessible name for the marker. Defaults to `View citation {index}`. Include
+   * the index so voice control users can say the number they see.
+   */
+  label?: string;
+  /** Classes merged onto the marker link. */
+  className?: string;
+}
+
+export interface CitationListProps {
+  /** Sources listed in order, numbered from 1. */
+  citations: CitationItem[];
+  /** Prefix for row ids that `Citation` markers link to. Generated when omitted. */
+  idPrefix?: string;
+  /** The citation a marker just led to; its row is lit. */
+  highlightedId?: string;
+  /** Classes merged onto the root element. */
+  className?: string;
+}
+
+export interface CitationStackProps {
+  /** Sources whose favicons are stacked. */
+  citations: CitationItem[];
+  /** Most favicons to show. Default: 3 */
+  limit?: number;
+  /** Classes merged onto the root element. */
+  className?: string;
+}
+
+function citationTargetId(prefix: string, citationId: string) {
+  return `${prefix}-${citationId.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+}
+
+export function Citation({
+  citationId,
+  index,
+  idPrefix,
+  label,
+  className,
+}: CitationProps) {
+  const t = useMessages("citations", citationsMessages);
+  return (
+    <a
+      href={`#${citationTargetId(idPrefix, citationId)}`}
+      aria-label={label ?? t("viewCitation", { index })}
+      className={cn(
+        // A foreground tint, not bg-muted: muted is the bubble colour, so a
+        // muted marker would vanish inside a soft bubble.
+        "mx-0.5 inline-flex min-w-4 -translate-y-0.5 items-center justify-center rounded-full bg-foreground/[0.07] px-1 py-0.5 text-[11px] font-medium leading-none text-muted-foreground no-underline outline-none transition-colors hover:bg-foreground/[0.12] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+        className,
+      )}
+    >
+      {index}
+    </a>
+  );
+}
+
+export function CitationFavicon({
+  url,
+  icon,
+  className,
+}: {
+  /** Page whose site favicon is shown. A globe icon shows when absent or broken. */
+  url?: string;
+  /** Drawn instead of the favicon when truthy. */
+  icon?: ReactNode;
+  className?: string;
+}) {
+  const favicon = useFavicon(icon ? undefined : url);
+
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "grid size-5 shrink-0 place-items-center text-muted-foreground [&>svg]:size-3.5",
+        className,
+      )}
+    >
+      {icon ? (
+        icon
+      ) : favicon.src ? (
+        <img
+          ref={favicon.ref}
+          src={favicon.src}
+          alt=""
+          width={16}
+          height={16}
+          referrerPolicy="no-referrer"
+          className="size-4 rounded-sm object-contain"
+        />
+      ) : (
+        <Globe2 className="size-3.5" />
+      )}
+    </span>
+  );
+}
+
+export function CitationStack({
+  citations,
+  limit = 3,
+  className,
+}: CitationStackProps) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn("flex -space-x-1.5", className)}
+    >
+      {citations.slice(0, limit).map((citation) => (
+        <CitationFavicon
+          key={citation.id}
+          url={citation.url}
+          icon={citation.icon}
+          className="size-6 rounded-full bg-background ring-2 ring-background"
+        />
+      ))}
+    </span>
+  );
+}
+
+function CitationRow({
+  citation,
+  index,
+  idPrefix,
+  highlighted,
+}: {
+  citation: CitationItem;
+  index: number;
+  idPrefix: string;
+  highlighted: boolean;
+}) {
+  const content = (
+    <>
+      <CitationFavicon url={citation.url} icon={citation.icon} />
+      <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        <span className="truncate text-sm font-medium text-foreground/80 transition-colors group-hover/citation:text-foreground">
+          {citation.title}
+        </span>
+        {citation.domain ? (
+          <span className="min-w-0 truncate text-xs text-muted-foreground/60">
+            {citation.domain}
+          </span>
+        ) : null}
+      </span>
+      <span className="flex shrink-0 items-center gap-1.5">
+        <span className="grid size-5 place-items-center rounded-full bg-foreground/[0.05] text-[11px] font-medium tabular-nums text-muted-foreground">
+          {index}
+        </span>
+        {citation.url ? (
+          <ExternalLink clas
+-- components/agents/icon-swap.tsx
+"use client";
+
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import type { ReactNode } from "react";
+import { SPRING_SWAP } from "@/lib/ease";
+import { cn } from "@/lib/utils";
+
+export interface IconSwapProps {
+  /** Changes whenever the icon should change (copy → copied, running → done). */
+  id: string;
+  children: ReactNode;
+  className?: string;
+}
+
+/**
+ * Crossfades one status icon into the next with a little scale and a 2px
+ * blur, so the change reads as one icon morphing rather than two crossing.
+ * Reduced motion keeps the fade and drops the scale.
+ */
+export function IconSwap({ id, children, className }: IconSwapProps) {
+  const reduce = useReducedMotion() ?? false;
+  return (
+    <AnimatePresence mode="popLayout" initial={false}>
+      <motion.span
+        key={id}
+        initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.6, filter: "blur(2px)" }}
+        animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
+        exit={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.6, filter: "blur(2px)" }}
+        transition={reduce ? { duration: 0.12 } : SPRING_SWAP}
+        className={cn("grid place-items-center", className)}
+      >
+        {children}
+      </motion.span>
+    </AnimatePresence>
+  );
+}
+
+-- components/motion/tooltip.tsx
+"use client";
+
+import { AnimatePresence } from "motion/react";
+import {
+  type ComponentProps,
+  type PointerEvent as ReactPointerEvent,
+  cloneElement,
+  createContext,
+  isValidElement,
+  type ReactElement,
+  type ReactNode,
+  type Ref,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
+import { TooltipSurface } from "@/components/motion/tooltip-surface";
+import { devWarn } from "@/lib/dev-warn";
+import { type DismissReason, useDismiss } from "@/lib/hooks/use-dismiss";
+import { useHoverGesture } from "@/lib/hooks/use-hover-gesture";
+import { useHydrated } from "@/lib/hooks/use-hydrated";
+import { useTapGesture } from "@/lib/hooks/use-tap-gesture";
+import { assignRef } from "@/lib/merge-refs";
+import { cn } from "@/lib/utils";
+import { focusFromKeyboard, graceArea, inBox, inPolygon, watchModality } from "./tooltip/grace";
+import { TooltipArrow, TooltipPositioner } from "./tooltip/positioner";
+import {
+  type TooltipAlign,
+  type TooltipAnchor,
+  type TooltipPoint,
+  type TooltipSide,
+  useTooltipPointer,
+} from "./tooltip/use-position";
+
+export type { TooltipAlign, TooltipSide };
+
+/* -------------------------------------------------------------------------- */
+/* Provider                                                                   */
+/* -------------------------------------------------------------------------- */
+
+interface TooltipTiming {
+  /** Delay before a hover opens a tooltip (ms). */
+  delay: number;
+  /** Delay before a tooltip closes once the pointer has left it (ms). */
+  closeDelay: number;
+  /** After one tooltip closes, others open instantly for this long (ms). */
+  skipDelay: number;
+}
+
+const TimingContext = createContext<TooltipTiming>({ delay: 120, closeDelay: 0, skipDelay: 300 });
+
+export interface TooltipProviderProps extends Partial<TooltipTiming> {
+  children: ReactNode;
+}
+
+/** Shared timing for every tooltip inside it. Optional: tooltips work without one. */
+export function TooltipProvider({ children, ...timing }: TooltipProviderProps) {
+  const parent = useContext(TimingContext);
+  const { delay = parent.delay, closeDelay = parent.closeDelay, skipDelay = parent.skipDelay } =
+    timing;
+  const value = useMemo(() => ({ delay, closeDelay, skipDelay }), [delay, closeDelay, skipDelay]);
+  return <TimingContext.Provider value={value}>{children}</TimingContext.Provider>;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Root                                                                       */
+/* -------------------------------------------------------------------------- */
+
+// Moving along a toolbar should feel instant after the first label, and only
+// one label may show at a time: a keyboard-focused control and a hovered one
+// would otherwise both claim the screen.
+let lastClosedAt = 0;
+let current: { close: () => void } | null = null;
+
+function isEmpty(content: ReactNode) {
+  return content == null || content === false || content === "";
+}
+
+interface TooltipContextValue {
+  open: boolean;
+  /** Show and hide without animating (keyboard focus, a warm toolbar, a replaced label). */
+  instant: boolean;
+  contentId: string;
+  labelId: string;
+  asLabel: boolean;
+  empty: boolean;
+  followCursor: boolean;
+  anchor: TooltipAnchor | null;
+  /** True when a TooltipTrigger owns the anchor; false for an external `anchorRef`. */
+  triggered: boolean;
+  floatingRef: RefObject<HTMLSpanElement | null>;
+  pointer: ReturnType<typeof useTooltipPointer>;
+  setTrigger: (element: TooltipAnchor | null) => void;
+  setEmpty: (empty: boolean) => void;
+  close: () => void;
+  onContentEnter: () => void;
+  onContentLeave: (event: ReactPointerEvent) => void;
+}
+
+const TooltipContext = createContext<TooltipContextValue | null>(null);
+
+function useTooltipContext(part: string) {
+  const context = useContext(TooltipContext);
+  if (!context) throw new Error(`${part} must be used inside <Tooltip>`);
+  return context;
+}
+
+export interface TooltipRootProps {
+  children?: ReactNode;
+  /** Whether to show the tooltip in controlled use. An inert anchor keeps it hidden. */
+  open?: boolean;
+  /** Whether the tooltip starts shown when uncontrolled. Default: false */
+  defaultOpen?: boolean;
+  /** Called when the tooltip requests to show or hide, including when its anchor becomes inert. */
+  onOpenChange?: (open: boolean) => void;
+  /** Delay before showing on hover (ms). Keyboard focus shows immediately. */
+  delay?: number;
+  /** Delay before hiding once the pointer has left (ms). */
+  closeDelay?: number;
+  /** Never show, e.g. while the label it carries is already visible. */
+  disabled?: boolean;
+  /**
+   * Use the tooltip as the trigger's accessible name rather than its
+   * description. For icon-only controls whose only label is the tooltip.
+   */
+  asLabel?: boolean;
+  /** Follow real pointer coordinates; keyboard focus still uses the anchor. */
+  followCursor?: boolean;
+  /** Existing anchor for controlled integrations such as chart cells. */
+  anchorRef?: RefObject<TooltipAnchor | null>;
+  /** Id of the tooltip surface, for anchors that reference it themselves. */
+  id?: string;
+}
+
+function TooltipRoot({
+  children,
+  open: controlledOpen,
+  defaultOpen = false,
+  onOpenChange,
+  delay: delayProp,
+  closeDelay: closeDelayProp,
+  disabled = false,
+  asLabel = false,
+  followCursor = false,
+  anchorRef,
+  id,
+  initialEmpty = false,
+}: TooltipRootProps & { initialEmpty?: boolean }) {
+  const timing = useContext(TimingContext);
+  const delay = delayProp ?? timing.delay;
+  const closeDelay = closeDelayProp ?? timing.closeDelay;
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
+  const requestedOpen = controlledOpen ?? uncontrolledOpen;
+  const [anchorInert, setAnchorInert] = useState(false);
+  const open = requestedOpen && !anchorInert;
+  // Keyboard focus and a warm toolbar show the label at once; animating
+  // something seen this often only makes it feel slow.
+  const [instant, setInstant] = useState(false);
+  const [empty, setEmpty] = useState(initialEmpty);
+  const [trigger, setTrigger] = useState<TooltipAnchor | null>(null);
+  const [external, setExternal] = useState<TooltipAnchor | null>(null);
+  const anchor = anchorRef ? external : trigger;
+  const generatedId = useId();
+  const contentId = id ?? `${generatedId}-content`;
+  const labelId = `${generatedId}-label`;
+  const floatingRef = useRef
+-- lib/ease.ts
+// Shared motion tokens. Easing curves mirror the CSS custom properties in
+// globals.css; springs are the canonical physics used across components.
+// Strong custom variants - defaults like `ease-in`/`ease-out` feel weak.
+
+export const EASE_OUT = [0.16, 1, 0.3, 1] as const;
+/** Accelerating curve for things that fall (a dropped ball, a toppled block). Not for UI entrances. */
+export const EASE_IN = [0.55, 0, 1, 0.45] as const;
+export const EASE_IN_OUT = [0.77, 0, 0.175, 1] as const;
+export const EASE_DRAWER = [0.32, 0.72, 0, 1] as const;
+
+/** CSS string form of EASE_OUT for inline style transitions. */
+export const EASE_OUT_CSS = "cubic-bezier(0.16, 1, 0.3, 1)";
+
+/** Press feedback on buttons and other tappable surfaces. */
+export const SPRING_PRESS = {
+  type: "spring",
+  stiffness: 500,
+  damping: 30,
+  mass: 0.6,
+} as const;
+
+/** Playful pops - badges, checkmarks and counts that land with a small overshoot. */
+export const SPRING_BOUNCE = {
+  type: "spring",
+  stiffness: 480,
+  damping: 24,
+  mass: 0.7,
+} as const;
+
+/** Content swaps - label/icon slots trading places inside a control. */
+export const SPRING_SWAP = {
+  type: "spring",
+  stiffness: 460,
+  damping: 30,
+  mass: 0.55,
+} as const;
+
+/** Overlay panel entrances - modals and sheets summoned by pointer. */
+export const SPRING_PANEL = {
+  type: "spring",
+  stiffness: 420,
+  damping: 40,
+  mass: 0.5,
+} as const;
+
+/** Shared-layout glides - pills, indicators and panels morphing between positions. */
+export const SPRING_LAYOUT = {
+  type: "spring",
+  stiffness: 360,
+  damping: 32,
+  mass: 0.6,
+} as const;
+
+/** Cursor-follow physics for decorative mouse tracking (magnetic, tilt, dock). */
+export const SPRING_MOUSE = {
+  stiffness: 200,
+  damping: 15,
+  mass: 0.3,
+} as const;
+
+/** Dragged handles and fills (sliders) - critically damped `useSpring` config,
+ * so the value follows the pointer butterily and never rebounds off an end. */
+export const SPRING_GLIDE = {
+  stiffness: 700,
+  damping: 50,
+  mass: 0.5,
+} as const;
+
+/** Shared-surface morphs: a trigger growing into its panel and back on one
+ * weighted spring, so opening and closing travel the same path. */
+export const SPRING_MORPH = {
+  type: "spring",
+  duration: 0.5,
+  bounce: 0.22,
+} as const;
+
+-- lib/hooks/use-copy.ts
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+
+/** How long the copied state holds after a copy, in ms. */
+const COPIED_MS = 1600;
+
+/**
+ * A copy action and a `copied` flag that holds for a moment after it works.
+ *
+ * `copy` runs `onCopy` when given, else writes `text` to the clipboard. The
+ * flag turns on only once that succeeded: no clipboard (an insecure origin),
+ * a refused write or a throwing `onCopy` leave it off rather than claiming a
+ * copy that never happened.
+ */
+export function useCopy({
+  text,
+  onCopy,
+}: {
+  text?: string;
+  onCopy?: () => void | Promise<void>;
+}) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  const copy = useCallback(async () => {
+    try {
+      if (onCopy) await onCopy();
+      else if (text !== undefined && navigator.clipboard) {
+        await navigator.clipboard.writeText(text);
+      } else return;
+    } catch {
+      return;
+    }
+    setCopied(true);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setCopied(false), COPIED_MS);
+  }, [onCopy, text]);
+
+  return { copied, copy };
+}
+
+-- lib/i18n.tsx
+"use client";
+
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useMemo,
+} from "react";
+
+/**
+ * A component's messages. Plain strings with `{name}` placeholders, so a
+ * dictionary stays JSON-serializable and can be passed from a server layout.
+ * There are no plural forms: write messages that read correctly for any count.
+ */
+export type Messages = Record<string, string>;
+
+/** A language file: component namespace → any subset of that component's messages. */
+export type LocaleMessages = Record<string, Partial<Messages>>;
+
+type LocaleContextValue = {
+  locale?: string;
+  messages: LocaleMessages;
+};
+
+const NO_MESSAGES: LocaleMessages = {};
+
+const LocaleContext = createContext<LocaleContextValue>({ messages: NO_MESSAGES });
+
+/** Without a locale, digits stay plain so server and client render the same text. */
+export function formatNumber(value: number, locale?: string) {
+  return locale ? new Intl.NumberFormat(locale).format(value) : String(value);
+}
+
+export interface LocaleProviderProps {
+  /** BCP 47 tag, e.g. `de`, `pt-BR`. Drives `Intl` number formatting. */
+  locale: string;
+  /**
+   * Component namespace → translated strings. Missing keys fall back to English.
+   * Pass a stable object (a module constant, imported JSON or a memoized value):
+   * a new object each render gives every translated component a new `t`.
+   */
+  messages?: LocaleMessages;
+  children: ReactNode;
+}
+
+export function LocaleProvider({ locale, messages = NO_MESSAGES, children }: LocaleProviderProps) {
+  const value = useMemo(() => ({ locale, messages }), [locale, messages]);
+  return <LocaleContext.Provider value={value}>{children}</LocaleContext.Provider>;
+}
+
+export function useLocale(): { locale?: string } {
+  return { locale: useContext(LocaleContext).locale };
+}
+
+/**
+ * Resolves a component's strings: `labels` prop, then the provider's
+ * messages for `namespace`, then the component's English `defaults`.
+ * Numbers passed as values are formatted for the provider's locale.
+ */
+export function useMessages<T extends Messages>(
+  namespace: string,
+  defaults: T,
+  labels?: Partial<T>,
+) {
+  const { locale, messages } = useContext(LocaleContext);
+  const provided = messages[namespace];
+  // Inline `labels={{ … }}` is a new object every render. Keying it by content
+  // keeps `t` one identity until a label changes, so effects and memos that
+  // depend on `t` don't re-run per render, and render-time reads never lag.
+  const labelsKey = labels ? JSON.stringify(labels) : "";
+  const stableLabels = useMemo(
+    () => (labelsKey ? (JSON.parse(labelsKey) as Partial<T>) : undefined),
+    [labelsKey],
+  );
+
+  return useCallback(
+    (key: keyof T & string, values?: Record<string, string | number>) => {
+      const template = stableLabels?.[key] ?? provided?.[key] ?? defaults[key];
+      if (!values) return template;
+      return template.replace(/\{(\w+)\}/g, (match, name: string) => {
+        const value = values[name];
+        if (value === undefined) return match;
+        return typeof value === "number" ? formatNumber(value, locale) : value;
+      });
+    },
+    [defaults, stableLabels, locale, provided],
+  );
+}
+
+-- lib/utils.ts
+import { clsx, type ClassValue } from "clsx"
+import { twMerge } from "tailwind-merge"
+
+export function cn(...inputs: ClassValue[]) {
+  return twMerge(clsx(inputs))
+}
+
+-- lib/hooks/use-favicon.ts
+"use client";
+
+import { useCallback, useState } from "react";
+import { getFaviconUrl } from "@/lib/favicon";
+
+/**
+ * Resolves a site favicon and drops it once it is known to be unusable, so
+ * callers can draw their own glyph instead of a broken image. Plenty of sites
+ * answer `/favicon.ico` with a 403 or 404, and `onError` is not enough to catch
+ * it: an image the browser starts loading from server-rendered HTML usually
+ * fails before React attaches a handler, and that event is never replayed.
+ * `decode()` settles on the image's final state instead of relying on an event
+ * firing at the right moment.
+ */
+export function useFavicon(url?: string) {
+  const resolved = url ? getFaviconUrl(url) : null;
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const src = resolved && resolved !== failedSrc ? resolved : null;
+
+  const ref = useCallback(
+    (img: HTMLImageElement | null) => {
+      if (!img || !src) return;
+
+      let released = false;
+      img.decode().catch(() => {
+        if (!released) setFailedSrc(src);
+      });
+
+      // The node is going away or the source changed; a late rejection then
+      // describes an image we are no longer showing.
+      return () => {
+        released = true;
+      };
+    },
+    [src],
+  );
+
+  return { src, ref };
+}
+
+-- components/motion/tooltip/grace.ts
+type Point = { x: number; y: number };
+type Box = { left: number; top: number; right: number; bottom: number };
+
+/**
+ * The corridor a pointer may cross between the trigger and the open tooltip
+ * without closing it: the convex hull of where it left and the box it is
+ * heading for. A fixed timeout either cuts a slow diagonal move short or keeps
+ * the label alive after the pointer has plainly gone elsewhere; this follows
+ * the path itself.
+ */
+export function graceArea(exit: Point, target: Box): Point[] {
+  // A few pixels either side of the exit point give the corridor some width at
+  // its narrow end, so a hand that drifts sideways while it moves stays inside.
+  const pad = 5;
+  return hull([
+    { x: exit.x - pad, y: exit.y - pad },
+    { x: exit.x + pad, y: exit.y - pad },
+    { x: exit.x - pad, y: exit.y + pad },
+    { x: exit.x + pad, y: exit.y + pad },
+    { x: target.left, y: target.top },
+    { x: target.right, y: target.top },
+    { x: target.right, y: target.bottom },
+    { x: target.left, y: target.bottom },
+  ]);
+}
+
+export function inBox(point: Point, box: Box) {
+  return (
+    point.x >= box.left && point.x <= box.right && point.y >= box.top && point.y <= box.bottom
+  );
+}
+
+export function inPolygon(point: Point, polygon: Point[]) {
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const a = polygon[i];
+    const b = polygon[j];
+    if (
+      a.y > point.y !== b.y > point.y &&
+      point.x < ((b.x - a.x) * (point.y - a.y)) / (b.y - a.y) + a.x
+    ) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+// Monotone chain; the corridor is always convex, so a hull is all it needs.
+function hull(points: Point[]) {
+  const sorted = [...points].sort((a, b) => a.x - b.x || a.y - b.y);
+  const cross = (o: Point, a: Point, b: Point) =>
+    (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lower: Point[] = [];
+  for (const p of sorted) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
+      lower.pop();
+    }
+    lower.push(p);
+  }
+  const upper: Point[] = [];
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const p = sorted[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
+      upper.pop();
+    }
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
+}
+
+/**
+ * How the user last reached for the page. A focus that a mouse press caused is
+ * not a request to read the label: the pointer is already on the control and
+ * hovering showed it. A focus that followed a key - Tab, or a roving arrow key
+ * moving focus in script - is the only way a keyboard user sees it at all.
+ */
+let modality: "keyboard" | "pointer" = "keyboard";
+let listening = false;
+
+export function watchModality() {
+  if (listening || typeof window === "undefined") return;
+  listening = true;
+  window.addEventListener("keydown", () => {
+    modality = "keyboard";
+  }, true);
+  window.addEventListener("pointerdown", () => {
+    modality = "pointer";
+  }, true);
+}
+
+export function focusFromKeyboard() {
+  return modality === "keyboard";
+}
+
+-- components/motion/tooltip/positioner.tsx
+"use client";
+
+import { useIsPresent } from "motion/react";
+import { type CSSProperties, type ReactNode, type Ref, useCallback, useState } from "react";
+import { type TooltipSide, useTooltipPosition } from "./use-position";
+
+type PositionProps = Parameters<typeof useTooltipPosition>[0];
+
+/** Readiness lives with the mounted overlay, not a trigger ref's attach/detach cycle. */
+export function TooltipPositioner({
+  children,
+  ...position
+}: Omit<PositionProps, "open" | "onPosition"> & {
+  children: (ready: boolean, present: boolean, side: TooltipSide) => ReactNode;
+}) {
+  const present = useIsPresent();
+  const [ready, setReady] = useState(false);
+  const [side, setSide] = useState<TooltipSide>(position.side);
+  const onPosition = useCallback((placed: TooltipSide) => {
+    setReady(true);
+    setSide(placed);
+  }, []);
+  useTooltipPosition({ ...position, open: present, onPosition });
+  return (
+    <span
+      ref={position.floatingRef}
+      inert={!present}
+      aria-hidden={!present || undefined}
+      className="pointer-events-none fixed left-0 top-0 z-[9999] w-max"
+      style={{ visibility: "hidden", maxWidth: "calc(100vw - 16px)" }}
+    >
+      {children(ready, present, side)}
+    </span>
+  );
+}
+
+// Each arrow is a 12px box whose base sits on the surface's inner border edge,
+// so its fill covers the border beneath it and only the two outer edges stroke.
+const ARROW: Record<TooltipSide, { path: string; style: CSSProperties }> = {
+  top: { path: "M0 6L6 12L12 6", style: { top: "calc(100% - 6px)" } },
+  bottom: { path: "M0 6L6 0L12 6", style: { bottom: "calc(100% - 6px)" } },
+  left: { path: "M6 0L12 6L6 12", style: { left: "calc(100% - 6px)" } },
+  right: { path: "M6 0L0 6L6 12", style: { right: "calc(100% - 6px)" } },
+};
+
+export function TooltipArrow({ side, ref }: { side: TooltipSide; ref: Ref<SVGSVGElement> }) {
+  const { path, style } = ARROW[side];
+  return (
+    <svg
+      ref={ref}
+      aria-hidden="true"
+      width="12"
+      height="12"
+      viewBox="0 0 12 12"
+      className="pointer-events-none absolute overflow-visible"
+      style={style}
+    >
+      {/* Redrawn to fit the surface's edge once placed (see arrowShape). */}
+      <path data-arrow-fill="" d={`${path}Z`} style={{ fill: "var(--tooltip-arrow-fill, transparent)" }} />
+      <path
+        data-arrow-stroke=""
+        d={path}
+        fill="none"
+        strokeWidth="1"
+        style={{ stroke: "var(--tooltip-arrow-stroke, transparent)" }}
+      />
+    </svg>
+  );
+}
+
+-- components/motion/tooltip/use-position.ts
+"use client";
+
+import {
+  arrow as arrowMiddleware,
+  autoUpdate,
+  computePosition,
+  flip,
+  hide,
+  offset,
+  type Placement,
+  shift,
+  type VirtualElement,
+} from "@floating-ui/dom";
+import { type RefObject, useCallback, useLayoutEffect, useMemo, useRef } from "react";
+
+export type TooltipSide = "top" | "right" | "bottom" | "left";
+export type TooltipAlign = "start" | "center" | "end";
+export type TooltipPoint = {
+  /** Horizontal position; for `anchorPoint`, a 0 to 1 fraction of the anchor's width. */
+  x: number;
+  /** Vertical position; for `anchorPoint`, a 0 to 1 fraction of the anchor's height. */
+  y: number;
+};
+export type TooltipAnchor = HTMLElement | SVGElement;
+
+const ORIGIN: Record<TooltipSide, string> = {
+  top: "center bottom",
+  bottom: "center top",
+  left: "right center",
+  right: "left center",
+};
+
+/** `top` painted over `bottom`, as one opaque colour. Falls back to `top`. */
+function blend(top: string, bottom: string) {
+  const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  if (!context) return top;
+  context.fillStyle = bottom;
+  context.fillRect(0, 0, 1, 1);
+  context.fillStyle = top;
+  context.fillRect(0, 0, 1, 1);
+  const [r, g, b, a] = context.getImageData(0, 0, 1, 1).data;
+  // A see-through background has nothing solid to blend onto.
+  return a === 255 ? `rgb(${r}, ${g}, ${b})` : top;
+}
+
+/** The arrow element's box, which the arrow middleware centres along the edge. */
+const ARROW_SIZE = 12;
+/** How far the tip reaches past the border's inner edge. */
+const ARROW_REACH = 6;
+
+/**
+ * How far a rounded edge has curved in from its straight line at `position`
+ * along an edge of `length`, with corners of `radius`. Zero on the straight
+ * stretch between the corners.
+ */
+function curveDepth(position: number, length: number, radius: number) {
+  const offset =
+    position < radius ? radius - position : position > length - radius ? position - (length - radius) : 0;
+  if (offset <= 0) return 0;
+  return radius - Math.sqrt(Math.max(radius * radius - offset * offset, 0));
+}
+
+/**
+ * The arrow's two paths, in the surface's border-box coordinates. Each 45°
+ * side runs from the tip until it meets the middle of the surface's border,
+ * wherever that is: on a straight stretch, or partway round a pill's curved
+ * end. The stroke covers only those two sides, so the border flows straight
+ * into them. The fill closes a little inside the surface, hiding the stretch
+ * of border the arrow sits on.
+ */
+function arrowShape({
+  side,
+  center,
+  width,
+  height,
+  radius,
+  border,
+}: {
+  side: TooltipSide;
+  center: number;
+  width: number;
+  height: number;
+  radius: number;
+  border: number;
+}) {
+  const vertical = side === "top" || side === "bottom";
+  const length = vertical ? width : height;
+  // Work on one edge: `depth` runs inward from the edge's outer line, `along` runs down it.
+  const tip = { depth: border - ARROW_REACH, along: center };
+  // The border's centre line: the stroke meets it there, so the two line up.
+  const line = border / 2;
+  // Both sides follow the same rule, so an arrow a pixel off-centre stays symmetric.
+  const curved =
+    curveDepth(center - ARROW_SIZE / 2, length, radius) > 0 ||
+    curveDepth(center + ARROW_SIZE / 2, length, radius) > 0;
+  const meet = (direction: -1 | 1) => {
+    // On a straight stretch the 45° side meets the border directly.
+    if (!curved) {
+      for (let t = 0; t <= ARROW_SIZE; t += 0.05) {
+        const along = center + direction * t;
+        const depth = tip.depth + t;
+        if (depth >= line) return { depth, along };
+      }
+    }
+    // On a pill's round end a 45° side passes outside the curve, or meets it
+    // at a kink. Run the side tangent to the curve instead, so the border
+    // flows into it without a corner.
+    const curve = radius - line;
+    const centre = { depth: radius, along: direction < 0 ? radius : length - radius };
+    const dx = tip.depth - centre.depth;
+    const dy = tip.along - centre.along;
+    const distance = Math.hypot(dx, dy);
+    if (distance <= curve) return { depth: line, along: center + direction * ARROW_REACH };
+    const base = Math.atan2(dy, dx);
+    const spread = Math.acos(curve / distance);
+    const candidates = [base + spread, base - spread].map((angle) => ({
+      depth: centre.depth + curve * Math.cos(angle),
+      along: centre.along + curve * Math.sin(angle),
+    }));
+    // The tangent on this side of the tip.
+    return direction < 0
+      ? candidates[0].along < candidates[1].along
+        ? candidates[0]
+        : candidates[1]
+      : candidates[0].along > candidates[1].along
+        ? candidates[0]
+        : candidates[1];
+  };
+  const start = meet(-1);
+  const end = meet(1);
+  const inside = Math.max(start.depth, end.depth) + border + 1;
+  const point = ({ depth, along }: { depth: number; along: number }) => {
+    const [x, y] =
+      side === "right"
+        ? [depth, along]
+        : side === "left"
+          ? [width - depth, along]
+          : side === "bottom"
+            ? [along, depth]
+            : [along, height - depth];
+    return `${x.toFixed(2)} ${y.toFixed(2)}`;
+  };
+  return {
+    fill: `M${point(tip)}L${point(start)}L${point({ depth: inside, along: start.along })}L${point({ depth: inside, along: end.along })}L${point(end)}Z`,
+    stroke: `M${point(start)}L${point(tip)}L${point(end)}`,
+  };
+}
+
+/** Position is geometry, not animation. One write per frame, never a spring chasing a pointer. */
+export function useTooltipPosition({
+  open,
+  anchor,
+  floatingRef,
+  arrowRef,
+  anchorPoint,
+  followCursor,
+  side,
+  align,
+  sideOffset,
+  onDismiss,
+  onPosition,
+  pointer,
+}: {
+  open: boolean;
+  anchor: TooltipAnchor | null;
+  floatingRef: RefObject<HTMLSpanElement | null>;
+  arrowRef?: RefObject<SVGSVGElement | null>;
+  anchorPoint?: TooltipPoint;
+  followCursor: boolean;
+  side: TooltipSide;
+  align: TooltipAlign;
+  sideOffset?: number;
+  onDismiss: () => void;
+  onPosition: (side: TooltipSide) => void;
+  pointer: ReturnType<typeof useTooltipPointer>;
+}) {
+  const { cursor, onMove } = pointer;
+  const preferred: Placement = align === "center" ? side : `${side}-${align}`;
+  const cursorSide = useRef<Placement | null>(null);
+  useLayoutEffect(() => {
+    cursorSide.current = open ? preferred : null;
+  }, [open, preferred]);
+  const frame = useRef<number | null>(null);
+  const version = useRef(0);
+  const update = useRef<() => void>(() => {});
+  const schedule = useCallback(() => {
+    // Invali
+-- components/motion/tooltip-surface.tsx
+"use client";
+
+import { motion, useReducedMotion, type Variants } from "motion/react";
+import type { ComponentProps, ReactNode, Ref } from "react";
+import { EASE_OUT } from "@/lib/ease";
+import { cn } from "@/lib/utils";
+
+const ENTER = { duration: 0.18, ease: EASE_OUT };
+const EXIT = { duration: 0.12, ease: EASE_OUT };
+const INSTANT = { duration: 0 };
+
+/**
+ * `custom` is the `instant` flag. An exiting surface reads it from its
+ * `AnimatePresence`, so a tooltip replaced by a neighbour vanishes at once
+ * even though it has already left the React tree.
+ */
+const variants = (reduce: boolean): Variants => ({
+  closed: (instant = false) => ({
+    opacity: 0,
+    scale: reduce ? 1 : 0.97,
+    transition: instant ? INSTANT : EXIT,
+  }),
+  open: (instant = false) => ({
+    opacity: 1,
+    scale: 1,
+    transition: instant ? INSTANT : ENTER,
+  }),
+});
+
+/** Presentation only: the unanimated parent owns measurement and positioning. */
+export function TooltipSurface({
+  children,
+  className,
+  ref,
+  ready = true,
+  instant = false,
+  style,
+  ...props
+}: Omit<ComponentProps<typeof motion.span>, "children"> & {
+  children?: ReactNode;
+  /** Start the entrance only after the positioning layer has been measured. */
+  ready?: boolean;
+  /**
+   * Appear and disappear without animating: a label opened from the keyboard,
+   * or one of a row of tooltips the pointer is moving along.
+   */
+  instant?: boolean;
+  ref?: Ref<HTMLSpanElement>;
+}) {
+  const reduce = useReducedMotion() ?? false;
+  return (
+    <motion.span
+      ref={ref}
+      role="tooltip"
+      custom={instant}
+      variants={variants(reduce)}
+      initial="closed"
+      animate={ready ? "open" : "closed"}
+      exit="closed"
+      style={{ transformOrigin: "var(--tooltip-origin, center)", ...style }}
+      className={cn(
+        // 13px is half a one-line tooltip's height (16px line, 8px padding,
+        // 2px border): one line reads as a pill, and taller content such as a
+        // chart readout gets rounded corners instead of round ends.
+        "block whitespace-nowrap rounded-[13px] border border-border bg-background px-3 py-1 text-xs font-medium text-foreground shadow-[0_8px_24px_-8px_rgb(0_0_0/0.16)]",
+        className,
+      )}
+      {...props}
+    >
+      {children}
+    </motion.span>
+  );
+}
+
+-- lib/dev-warn.ts
+/**
+ * `console.warn` in development only. Reading `process.env.NODE_ENV` straight
+ * throws where `process` doesn't exist, such as app source in Vite dev, so
+ * check for it first. Bundlers that replace `process.env.NODE_ENV` still
+ * drop the warning from production builds.
+ */
+export function devWarn(...args: unknown[]) {
+  if (typeof process === "undefined" || process.env.NODE_ENV === "production") return;
+  console.warn(...args);
+}
+
+-- lib/hooks/use-dismiss.ts
+"use client";
+
+import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import {
+  inLayerAbove,
+  inOtherLayer,
+  type Layer,
+  openLayer,
+  ownsEscape,
+} from "@/lib/layers";
+
+/**
+ * What the dismissing gesture does to the control it landed on.
+ *
+ * `"pass-through"` is the platform norm (native popover light-dismiss): the
+ * tap closes the overlay *and* activates whatever was under it. Use
+ * `"consume"` where the open overlay sits over or beside controls that would
+ * be costly to trigger by accident - the dismissal then swallows the
+ * activation too, so the gesture only closes.
+ */
+export type DismissBehavior = "pass-through" | "consume";
+
+/** What closed the overlay: Escape, a pointerdown outside it, or focus leaving it. */
+export type DismissReason = "escape" | "pointer" | "focus";
+
+export interface DismissOptions {
+  /** Default `"pass-through"`. */
+  behavior?: DismissBehavior;
+  /** Dismiss on Escape as well. Default true. */
+  escape?: boolean;
+  /** Dismiss when focus moves outside, as a combobox does on Tab. Default false. */
+  focusOutside?: boolean;
+  /**
+   * Dismiss on a pointerdown outside. Default true. Turn it off for an overlay
+   * whose own backdrop handles presses and only needs Escape and layering.
+   */
+  outsidePress?: boolean;
+  /** Return true for an outside target that should *not* dismiss. */
+  ignore?: (target: Element) => boolean;
+  /**
+   * Element other overlays treat as part of this layer for outside presses
+   * and focus traps. When set, the layer uses this element alone.
+   * Default: the elements matched by `ref` and `ignore`.
+   */
+  layerRef?: RefObject<HTMLElement | SVGElement | null>;
+}
+
+// preventDefault on pointerdown does not suppress the click that follows, so
+// consuming a gesture means swallowing that click itself. The swallower
+// deliberately outlives the effect that installed it - the dismissal it
+// belongs to has already unmounted or re-rendered by the time the click lands.
+// It releases on that click, or on the next gesture if the pointer is dragged
+// away and no click ever arrives, so it can never eat a later one. A keydown
+// releases it too: a gesture that ends with neither a click nor a cancel would
+// otherwise leave it armed, and the click Enter synthesizes on some focused
+// control is not the one this dismissal was owed.
+function consumeActivation(source: Event) {
+  const swallow = (event: MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    release();
+  };
+  const restart = (event: Event) => {
+    if (event !== source) release();
+  };
+  const release = () => {
+    window.removeEventListener("click", swallow, true);
+    window.removeEventListener("pointerdown", restart, true);
+    window.removeEventListener("pointercancel", restart, true);
+    window.removeEventListener("keydown", release, true);
+  };
+  window.addEventListener("click", swallow, true);
+  window.addEventListener("pointerdown", restart, true);
+  window.addEventListener("pointercancel", restart, true);
+  window.addEventListener("keydown", release, true);
+}
+
+/**
+ * Close an open overlay on Escape or a pointerdown outside `ref`. Pass `null`
+ * for `ref` when what counts as inside isn't one element, and say so with
+ * `ignore` instead.
+ *
+ * The pointerdown listener is capture-phase: a bubble-phase one is blinded by
+ * any handler in between that stops propagation, and an overlay cannot know
+ * what it is layered over.
+ *
+ * Each open dismissal is a layer in `lib/layers.ts`, so only the innermost
+ * open overlay answers Escape (a menu inside a drawer closes, the drawer
+ * stays), and a drawer's focus trap leaves focus in a menu it portaled out.
+ * Pass `layerRef` when other overlays should recognize a different boundary.
+ * The hook still uses `ref` and `ignore` for its own dismissal checks.
+ */
+export function useDismiss(
+  open: boolean,
+  onDismiss: (reason: DismissReason) => void,
+  ref: RefObject<HTMLElement | SVGElement | null> | null,
+  {
+    behavior = "pass-through",
+    escape: dismissOnEscape = true,
+    focusOutside = false,
+    outsidePress = true,
+    ignore,
+    layerRef,
+  }: DismissOptions = {},
+) {
+  // Read through refs, so a callback rebuilt each render neither re-binds the
+  // listeners nor moves this layer to the top of the stack.
+  const dismissRef = useRef(onDismiss);
+  const ignoreRef = useRef(ignore);
+  useLayoutEffect(() => {
+    dismissRef.current = onDismiss;
+    ignoreRef.current = ignore;
+  });
+
+  useEffect(() => {
+    if (!open) return;
+    const inside = (target: Node) =>
+      Boolean(ref?.current?.contains(target)) ||
+      (target instanceof Element && Boolean(ignoreRef.current?.(target)));
+    const layer: Layer = {
+      contains: layerRef
+        ? (target) => Boolean(layerRef.current?.contains(target))
+        : inside,
+      escape: dismissOnEscape,
+    };
+    const closeLayer = openLayer(layer);
+    const onKey = (event: KeyboardEvent) => {
+      if (!dismissOnEscape || event.key !== "Escape" || !ownsEscape(layer, event)) return;
+      event.preventDefault();
+      dismissRef.current("escape");
+    };
+    const onPointer = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (!target || inside(target)) return;
+      // A press in an overlay opened on top of this one (a tooltip or menu
+      // portaled to the body) belongs to that overlay, not outside this one.
+      if (inLayerAbove(layer, target)) return;
+      // Outside this overlay, but inside another open one: the gesture is
+      // that overlay's to answer, and swallowing its click from behind would
+      // cost the user the control they actually aimed at.
+      if (behavior === "consume" && !inOtherLayer(layer, target, { traps: false })) {
+        consumeActivation(event);
+      }
+      dismissRef.current("pointer");
+    };
+    const onFocus = (event: FocusEvent) => {
+      const target = event.target;
+      if (target instanceof Node && !inside(target)) dismissRef.current("focus");
+    };
+    window.addEventListener("keydown", onKey);
+    if (outsidePress) window.addEventListener("pointerdown", onPointer, true);
+    if (focusOutside) window.addEventListener("focusin", onFocus);
+    return () => {
+      closeLayer();
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onPointer, true);
+      window.removeEventListener("focusin", onFocus);
+    };
+  }, [open, ref, behavior, dismissOnEscape, focusOutside, outsidePress, layerRe
+-- lib/hooks/use-hover-gesture.ts
+"use client";
+
+import { useMemo, useRef } from "react";
+import { isHoveringPointer } from "@/lib/touch";
+
+interface BoundaryEvent {
+  pointerId: number;
+  pointerType: string;
+  buttons: number;
+}
+
+export interface HoverGesture {
+  /** True when this enter starts a hover: the pointer arrived resting, not pressing. */
+  enter: (event: BoundaryEvent) => boolean;
+  /** True when this leave ends a hover that entered as one. */
+  leave: (event: BoundaryEvent) => boolean;
+}
+
+/**
+ * Pairs a surface's enter with its leave, per pointer.
+ *
+ * `isHoveringPointer` answers the question the *enter* asks - is this pointer
+ * resting on the surface or pressing it - and both boundary cases go wrong if
+ * the leave is asked the same question again:
+ *
+ * - A pen with no hover never rests. It arrives in contact, taps, and the spec
+ *   then requires its boundary events after `pointerup`, so the leave carries
+ *   `buttons: 0` and reads as a mouse gliding off. Hover teardown then undid
+ *   the tap - the panel the pen had just opened closed under it.
+ * - A mouse pressed on the surface and dragged off leaves with `buttons: 1`.
+ *   Skipping teardown there strands the surface open: the release happens
+ *   outside, and no second leave ever comes.
+ *
+ * So the state a hover holds is released by the pointer that took it, whatever
+ * the buttons say at the boundary, and a pointer that arrived in contact never
+ * took it in the first place. Contact is the exception tracked here, not
+ * hover: a leave from a pointer this surface never saw enter - mounted under
+ * the cursor, say - still counts, since the alternative is state with no way
+ * out.
+ */
+export function useHoverGesture(): HoverGesture {
+  const contact = useRef(new Set<number>());
+
+  return useMemo(
+    () => ({
+      enter: (event) => {
+        if (isHoveringPointer(event)) {
+          contact.current.delete(event.pointerId);
+          return true;
+        }
+        contact.current.add(event.pointerId);
+        return false;
+      },
+      leave: (event) => {
+        const arrivedInContact = contact.current.delete(event.pointerId);
+        return !arrivedInContact && event.pointerType !== "touch";
+      },
+    }),
+    [],
+  );
+}
+
+-- lib/hooks/use-hydrated.ts
+"use client";
+
+import { useReducedMotion } from "motion/react";
+import { useSyncExternalStore } from "react";
+
+const subscribe = () => () => {};
+
+/**
+ * False on the server and in the render that hydrates its HTML, true right
+ * after. A component mounted later on the client gets true straight away.
+ */
+export function useHydrated() {
+  return useSyncExternalStore(
+    subscribe,
+    () => true,
+    () => false,
+  );
+}
+
+/**
+ * `useReducedMotion` for choosing which elements, classes, attributes or plain
+ * styles to render. The server can't know the visitor's setting: a different
+ * element breaks hydration, and a different class or style keeps the server's
+ * value. This reads false until hydration is done, then updates.
+ *
+ * Motion props (`initial`, `animate`, a motion `style`) are applied by motion
+ * itself: use `useReducedMotion` there, so nothing moves in the first frame.
+ * Motion only replaces the values it is given, so the reduced branch states
+ * the resting value of everything the full branch moves (`y: 0`, `scale: 1`,
+ * `filter: "blur(0px)"`), or the server's starting value stays.
+ */
+export function useHydratedReducedMotion() {
+  const reduce = useReducedMotion() ?? false;
+  return useHydrated() && reduce;
+}
+
+-- lib/hooks/use-tap-gesture.ts
+"use client";
+
+import { useMemo, useRef } from "react";
+
+/** What a pointerdown recorded, read back by the click that ends its gesture. */
+export interface TapRecord<S> {
+  /** Which input started the gesture. */
+  pointerType: string;
+  /** What the surface was showing when it started. */
+  state: S;
+}
+
+export interface TapGesture<S> {
+  /** Record the gesture a pointerdown starts, with the state it starts in. */
+  start: (event: { pointerType: string }, state: S) => void;
+  /** Read the record and clear it. `null` when no pointer is behind this click. */
+  take: () => TapRecord<S> | null;
+  /** Drop the record: this gesture will never spend it on a click. */
+  drop: () => void;
+}
+
+/**
+ * The pointer gesture behind a click, recorded where the click cannot report
+ * it. A `click` carries no `pointerType` in the engines that matter, so the
+ * `pointerdown` before it is the only thing that says which input activated
+ * the control - and whether one did at all, since keyboard activation
+ * synthesizes a click with no pointer behind it.
+ *
+ * State goes in with the record because a click reports that no better: a
+ * browser that focuses a control on contact can open the very panel the tap
+ * was meant to open, and reading "is it open" at click time then undoes it.
+ * What the gesture started against is what it acts on.
+ *
+ * The record is spent by one click and dropped by everything else, because a
+ * record that outlives its gesture is worse than none:
+ *
+ * - A scroll or an OS gesture takes the touch away - `pointercancel`, no click
+ *   ever - and the finger would sit in the record until some later click.
+ * - That later click is often `Enter` on a keyboard, which arrives with no
+ *   pointerdown of its own and would inherit the abandoned finger. A keydown
+ *   is the start of a keyboard activation and never part of a tap, so it drops
+ *   the record too.
+ *
+ * Both ends have to be wired by the surface: `drop` on `onPointerCancel` and
+ * on `onKeyDown`.
+ */
+export function useTapGesture<S>(): TapGesture<S> {
+  const record = useRef<TapRecord<S> | null>(null);
+
+  return useMemo(
+    () => ({
+      start: (event, state) => {
+        record.current = { pointerType: event.pointerType, state };
+      },
+      take: () => {
+        const spent = record.current;
+        record.current = null;
+        return spent;
+      },
+      drop: () => {
+        record.current = null;
+      },
+    }),
+    [],
+  );
+}
+
+-- lib/merge-refs.ts
+import type { Ref } from "react";
+
+/** Points a callback or object ref at `value`. */
+export function assignRef<T>(ref: Ref<T> | undefined, value: T | null) {
+  if (typeof ref === "function") ref(value);
+  else if (ref) ref.current = value;
+}
+
+/** One callback ref that sets every ref it is given. */
+export function mergeRefs<T>(...refs: Array<Ref<T> | undefined>) {
+  return (node: T | null) => {
+    for (const ref of refs) assignRef(ref, node);
+  };
+}
+
+-- lib/favicon.ts
+/** Resolve a website URL to its conventional root favicon location. */
+export function getFaviconUrl(value: string) {
+  try {
+    return new URL("/favicon.ico", value).toString();
+  } catch {
+    return null;
+  }
+}
+
+-- lib/layers.ts
+/**
+ * Every open overlay on the page, innermost last: focus traps, modal scopes
+ * and dismissable menus all register here. Overlays have no shared z-order to
+ * consult, and a menu inside a drawer portals out of it, so this stack is how
+ * they agree on who answers Escape and where focus may go.
+ */
+
+export interface Layer {
+  /** Whether `target` belongs to this layer for outside presses and focus. */
+  contains: (target: Node) => boolean;
+  /** True for focus traps and modal scopes, which pull stray focus back. */
+  traps?: boolean;
+  /** False for a layer that ignores Escape, so the key reaches the one below. */
+  escape?: boolean;
+}
+
+const stack: Layer[] = [];
+// The innermost layer when each Escape began, read before any handler runs,
+// so a layer that closes itself mid-event can't hand the key to the one below.
+const escapeOwners = new WeakMap<Event, Layer | undefined>();
+let listening = false;
+
+function innermostEscapeLayer() {
+  for (let index = stack.length - 1; index >= 0; index--) {
+    if (stack[index].escape !== false) return stack[index];
+  }
+  return undefined;
+}
+
+function recordEscapeOwner(event: KeyboardEvent) {
+  if (event.key === "Escape") escapeOwners.set(event, innermostEscapeLayer());
+}
+
+/** Registers an open layer. Call the returned function when it closes. */
+export function openLayer(layer: Layer) {
+  if (!listening) {
+    document.addEventListener("keydown", recordEscapeOwner, true);
+    listening = true;
+  }
+  stack.push(layer);
+  return () => {
+    const index = stack.indexOf(layer);
+    if (index !== -1) stack.splice(index, 1);
+  };
+}
+
+/** Whether this Escape is `layer`'s to answer: it was innermost when the key went down. */
+export function ownsEscape(layer: Layer, event: KeyboardEvent) {
+  if (event.defaultPrevented) return false;
+  const owner = escapeOwners.has(event)
+    ? escapeOwners.get(event)
+    : innermostEscapeLayer();
+  return owner === layer;
+}
+
+/** Whether `target` sits in a layer opened on top of `layer`. */
+export function inLayerAbove(layer: Layer, target: Node) {
+  const index = stack.indexOf(layer);
+  return stack.slice(index + 1).some((above) => above.contains(target));
+}
+
+/** Whether a focus trap is open on top of `layer`; stray focus is that one's to pull back. */
+export function trapAbove(layer: Layer) {
+  const index = stack.indexOf(layer);
+  return stack.slice(index + 1).some((above) => above.traps);
+}
+
+/**
+ * Whether `target` belongs to any open layer other than `layer`. Pass
+ * `traps: false` to count only dismissable overlays, not the traps under them.
+ */
+export function inOtherLayer(layer: Layer, target: Node, { traps = true } = {}) {
+  return stack.some(
+    (other) => other !== layer && (traps || !other.traps) && other.contains(target),
+  );
+}
+
+-- lib/touch.ts
+// Shared touch primitives. iOS and iPadOS run their own gestures on top of the
+// page - the long-press selection callout and the selection it drags in with
+// it - and they win: once the platform claims a touch it cancels ours
+// mid-gesture, so a press-and-hold or a drag simply dies. Surfaces that own
+// their gesture have to opt out.
+//
+// What the two classes below cover, precisely:
+// - `-webkit-touch-callout: none` stops iOS's long-press callout. WebKit-only:
+//   it is not a property other engines have, so it is inert everywhere else.
+// - `user-select: none` stops the long-press selection on every engine,
+//   Android included, and stops a drag from painting a selection under the
+//   cursor. It is inherited, so it reaches every descendant - which is why the
+//   two classes differ only in whether they apply it unconditionally.
+// What neither covers:
+// - Chrome for Android's long-press menu on a link or an image. No CSS
+//   suppresses it; a gesture surface that wraps one needs its own
+//   `onContextMenu` with `preventDefault()`.
+// - The native drag of an `<img>` or `<a>` descendant. `-webkit-user-drag` is
+//   not inherited and plain divs and buttons are not drag sources, so setting
+//   it on the surface does nothing - the child itself needs `draggable={false}`.
+
+/**
+ * Classes for a surface that *is* the control: a thumb, a drum, a stage, a
+ * handle, a hold button. Selection is suppressed on every input, because a
+ * drag that highlights the control's own label is wrong on a mouse too.
+ * Compose with `touch-none` when the surface also owns the scroll axis - leave
+ * it off when the page must still scroll from there.
+ */
+export const TOUCH_GESTURE_CLASS = "select-none [-webkit-touch-callout:none]";
+
+/**
+ * The same opt-out for a gesture surface that wraps content the consumer owns:
+ * a scroller, a context-menu trigger, a sheet header, a list row. Selection is
+ * suppressed only where the platform runs its own press gestures - a coarse
+ * pointer - so a mouse user can still select and copy that content. If the
+ * gesture itself would paint a selection under the cursor, add `select-none`
+ * for the duration of the gesture rather than reaching for
+ * `TOUCH_GESTURE_CLASS`.
+ *
+ * `pointer: coarse` describes the *primary* pointer and nothing else, so a
+ * hybrid machine reads it wrong in both directions: a tablet with a mouse
+ * plugged in keeps touch as primary and loses mouse selection, and a laptop
+ * with a touchscreen keeps the mouse as primary and leaves selection live
+ * under a finger. No media query can answer per interaction - the query is
+ * about the device, and the question is about the gesture in progress. The
+ * default stays here because it is right on the machines that are one thing or
+ * the other, and losing a selection is a nuisance; where the miss costs a
+ * *gesture* instead, the surface pairs it with `holdSelection` on the press.
+ */
+export const TOUCH_GESTURE_CONTENT_CLASS =
+  "[-webkit-touch-callout:none] pointer-coarse:select-none";
+
+/**
+ * Suppress selection on `element` for as long as a gesture is running on it,
+ * whatever the primary pointer of the machine happens to be. Returns the
+ * release. Inline, so it wins over the class above and is gone again the
+ * moment the gesture ends.
+ *
+ * For the press gestures a native selection would otherwise steal - a
+ * long-press that opens a menu. Elsewhere prefer the classes: a surface that
+ * takes selection away for the whole session is a surface whose text nobody
+ * can copy.
+ */
+export function holdSelection(element: HTMLElement) {
+  element.style.setProperty("user-select", "none");
+  element.style.setProperty("-webkit-user-select", "none");
+  return () => {
+    element.style.removeProperty("user-select");
+    element.style.removeProperty("-webkit-user-select");
+  };
+}
+
+/**
+ * Pointer capture, best effort. WebKit throws `NotFoundError` when the pointer
+ * is already gone by the time the handler runs - routine on iOS, where the
+ * system can claim the touch first - and an uncaught throw takes the rest of
+ * the handler, the gesture included, down with it. Touch pointers carry
+ * implicit capture anyway, so losing it is never fatal.
+ */
+export function capturePointer(element: Element, pointerId: number) {
+  try {
+    element.setPointerCapture(pointerId);
+  } catch {
+    // Pointer is no longer active - implicit capture still applies on touch.
+  }
+}
+
+/** Release a capture taken with `capturePointer`, ignoring a stale pointer. */
+export function releasePointer(element: Element, pointerId: number) {
+  try {
+    if (element.hasPointerCapture(pointerId)) {
+      element.releasePointerCapture(pointerId);
+    }
+  } catch {
+    // Capture was already dropped by the browser.
+  }
+}
+
+/**
+ * Whether this event came from a pointer that is *hovering*: not a touch, and
+ * not currently pressed. Which input the user is holding right now is not
+ * something a device capability can answer - a touchscreen laptop hovers and
+ * taps, and iPadOS reports a fine hovering pointer for a finger - so both
+ * paths stay live and each handler branches on the event it was given.
+ *
+ * A pen resting on the glass is making contact, not hovering: `buttons` is the
+ * tell, and it sends a pen tap down the same route a finger takes.
+ *
+ * This answers what an *enter* asks. A leave is the other half of a pair and
+ * has to be read against the enter that started it - `useHoverGesture` in
+ * `lib/hooks/use-hover-gesture` does that, and hover surfaces should use it
+ * rather than asking this question twice.
+ */
+export const isHoveringPointer = (event: {
+  pointerType: string;
+  buttons: number;
+}) => event.pointerType !== "touch" && event.buttons === 0;
+
+===== beui-thinking-shimmer
+-- components/agents/loading-states/thinking-shimmer.tsx
+"use client";
+// beui.dev/components/agents/loading-states/thinking-shimmer
+
+import type { ReactNode } from "react";
+import { TextShimmer } from "@/components/motion/text-shimmer";
+import { useMessages } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
+import { type LoadingStatesMessages, loadingStatesMessages } from "./messages";
+
+export interface ThinkingShimmerProps {
+  /** Loading message shown to the user. */
+  children?: ReactNode;
+  /** Seconds taken for one shimmer pass. */
+  duration?: number;
+  /** Override any built-in string. */
+  labels?: Partial<LoadingStatesMessages>;
+  /** Classes merged onto the shimmering text. */
+  className?: string;
+}
+
+export function ThinkingShimmer({
+  children,
+  duration = 1.8,
+  labels,
+  className,
+}: ThinkingShimmerProps) {
+  const t = useMessages("loadingStates", loadingStatesMessages, labels);
+
+  return (
+    <TextShimmer
+      as="span"
+      duration={duration}
+      className={cn("font-medium", className)}
+    >
+      {children ?? t("thinking")}
+    </TextShimmer>
+  );
+}
+
+-- components/agents/loading-states/messages.ts
+/** English defaults. Override per instance with `labels`, or app-wide with `LocaleProvider`. */
+export const loadingStatesMessages = {
+  thinking: "Thinking…",
+  churning: "Churning",
+  inProgress: "{label}, in progress",
+  reasoning: "Reasoning",
+  phraseThinking: "Thinking",
+  phraseReading: "Reading the context",
+  phraseConnecting: "Connecting the details",
+  phraseForming: "Forming a response",
+};
+
+export type LoadingStatesMessages = typeof loadingStatesMessages;
+
+-- components/motion/text-shimmer.tsx
+import { cn } from "@/lib/utils";
+import type { ElementType, ReactNode } from "react";
+import {
+  TEXT_SHIMMER_CLASS_NAME,
+  TEXT_SHIMMER_KEYFRAMES,
+  textShimmerStyle,
+} from "@/lib/text-shimmer";
+
+export interface TextShimmerProps {
+  children: ReactNode;
+  /** Element to render the text as. Default: "span" */
+  as?: ElementType;
+  /** Length of one shimmer sweep (s). Default: 2.5 */
+  duration?: number;
+  /** Classes merged onto the text element. */
+  className?: string;
+}
+
+export function TextShimmer({ children, as: Comp = "span", duration = 2.5, className }: TextShimmerProps) {
+  return (
+    <>
+      <style>
+        {TEXT_SHIMMER_KEYFRAMES}
+      </style>
+      <Comp
+        style={textShimmerStyle(duration)}
+        className={cn(
+          "inline-block",
+          TEXT_SHIMMER_CLASS_NAME,
+          className,
+        )}
+      >
+        {children}
+      </Comp>
+    </>
+  );
+}
+
+-- lib/i18n.tsx
+"use client";
+
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useMemo,
+} from "react";
+
+/**
+ * A component's messages. Plain strings with `{name}` placeholders, so a
+ * dictionary stays JSON-serializable and can be passed from a server layout.
+ * There are no plural forms: write messages that read correctly for any count.
+ */
+export type Messages = Record<string, string>;
+
+/** A language file: component namespace → any subset of that component's messages. */
+export type LocaleMessages = Record<string, Partial<Messages>>;
+
+type LocaleContextValue = {
+  locale?: string;
+  messages: LocaleMessages;
+};
+
+const NO_MESSAGES: LocaleMessages = {};
+
+const LocaleContext = createContext<LocaleContextValue>({ messages: NO_MESSAGES });
+
+/** Without a locale, digits stay plain so server and client render the same text. */
+export function formatNumber(value: number, locale?: string) {
+  return locale ? new Intl.NumberFormat(locale).format(value) : String(value);
+}
+
+export interface LocaleProviderProps {
+  /** BCP 47 tag, e.g. `de`, `pt-BR`. Drives `Intl` number formatting. */
+  locale: string;
+  /**
+   * Component namespace → translated strings. Missing keys fall back to English.
+   * Pass a stable object (a module constant, imported JSON or a memoized value):
+   * a new object each render gives every translated component a new `t`.
+   */
+  messages?: LocaleMessages;
+  children: ReactNode;
+}
+
+export function LocaleProvider({ locale, messages = NO_MESSAGES, children }: LocaleProviderProps) {
+  const value = useMemo(() => ({ locale, messages }), [locale, messages]);
+  return <LocaleContext.Provider value={value}>{children}</LocaleContext.Provider>;
+}
+
+export function useLocale(): { locale?: string } {
+  return { locale: useContext(LocaleContext).locale };
+}
+
+/**
+ * Resolves a component's strings: `labels` prop, then the provider's
+ * messages for `namespace`, then the component's English `defaults`.
+ * Numbers passed as values are formatted for the provider's locale.
+ */
+export function useMessages<T extends Messages>(
+  namespace: string,
+  defaults: T,
+  labels?: Partial<T>,
+) {
+  const { locale, messages } = useContext(LocaleContext);
+  const provided = messages[namespace];
+  // Inline `labels={{ … }}` is a new object every render. Keying it by content
+  // keeps `t` one identity until a label changes, so effects and memos that
+  // depend on `t` don't re-run per render, and render-time reads never lag.
+  const labelsKey = labels ? JSON.string
+-- lib/utils.ts
+import { clsx, type ClassValue } from "clsx"
+import { twMerge } from "tailwind-merge"
+
+export function cn(...inputs: ClassValue[]) {
+  return twMerge(clsx(inputs))
+}
+
+-- lib/text-shimmer.ts
+import type { CSSProperties } from "react";
+
+// The reduced-motion rule travels with the component. The site's globals.css calms CSS
+// animation globally, but the registry bundles imports only, so an installed
+// copy never receives that reset.
+//
+// `!important` because the sweep is an inline style, which outranks a plain rule
+// in a media query. It selects a marker class carried by TEXT_SHIMMER_CLASS_NAME
+// so it also reaches consumers that build their own span out of these exports.
+export const TEXT_SHIMMER_KEYFRAMES =
+  "@keyframes beui-text-shimmer{from{background-position:200% 0}to{background-position:-200% 0}}" +
+  "@media (prefers-reduced-motion: reduce){.beui-text-shimmer{animation:none !important}}";
+
+export const TEXT_SHIMMER_CLASS_NAME =
+  "beui-text-shimmer bg-[length:200%_100%] bg-clip-text text-transparent bg-[linear-gradient(110deg,var(--muted-foreground)_30%,var(--foreground)_50%,var(--muted-foreground)_70%)]";
+
+/**
+ * Only the moving highlight band, transparent elsewhere. Laid over text drawn
+ * in pieces (a letter cascade), so one band sweeps the whole phrase instead
+ * of every piece carrying, and flashing, its own gradient.
+ */
+export const TEXT_SHIMMER_HIGHLIGHT_CLASS_NAME =
+  "beui-text-shimmer bg-[length:200%_100%] bg-clip-text text-transparent bg-[linear-gradient(110deg,transparent_30%,var(--foreground)_50%,transparent_70%)]";
+
+export function textShimmerStyle(duration: number): CSSProperties {
+  return {
+    animation: `beui-text-shimmer ${duration}s linear infinite`,
+  };
+}
+
+===== sh-marker
+-- registry/base-nova/ui/marker.tsx
+import * as React from "react"
+import { mergeProps } from "@base-ui/react/merge-props"
+import { useRender } from "@base-ui/react/use-render"
+import { cva, type VariantProps } from "class-variance-authority"
+import { cn } from "cn"
+
+const markerVariants = cva(
+  "group/marker relative flex min-h-4 w-full items-center gap-2 text-left text-sm text-muted-foreground [&_svg:not([class*='size-'])]:size-4 [a]:underline [a]:underline-offset-3 [a]:hover:text-foreground",
+  {
+    variants: {
+      variant: {
+        default: "",
+        separator:
+          "before:mr-1 before:h-px before:min-w-0 before:flex-1 before:bg-border after:ml-1 after:h-px after:min-w-0 after:flex-1 after:bg-border",
+        border: "border-b border-border pb-2",
+      },
+    },
+  }
+)
+
+function Marker({
+  className,
+  variant = "default",
+  render,
+  ...props
+}: useRender.ComponentProps<"div"> & VariantProps<typeof markerVariants>) {
+  return useRender({
+    defaultTagName: "div",
+    props: mergeProps<"div">(
+      {
+        className: cn(markerVariants({ variant, className })),
+      },
+      props
+    ),
+    render,
+    state: {
+      slot: "marker",
+      variant,
+    },
+  })
+}
+
+function MarkerIcon({ className, ...props }: React.ComponentProps<"span">) {
+  return (
+    <span
+      data-slot="marker-icon"
+      aria-hidden="true"
+      className={cn(
+        "size-4 shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function MarkerContent({ className, ...props }: React.ComponentProps<"span">) {
+  return (
+    <span
+      data-slot="marker-content"
+      className={cn(
+        "min-w-0 wrap-break-word group-data-[variant=separator]/marker:flex-none group-data-[variant=separator]/marker:text-center *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+export { Marker, MarkerIcon, MarkerContent, markerVariants }
+
+===== affect-email-draft
+-- registry/email-draft/email-draft.tsx
+"use client";
+
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+
+/*
+ * Email Draft – an agent-written email waiting for review, in a single self-contained file.
+ * The record it's about sits on the gray tray (reference, status, amount); the white card holds the email:
+ * recipient you can switch, an attachment you can remove, tone variants, inline editing, Discard and Send.
+ * Sending or discarding folds the card into a one-line receipt with Undo; heights glide throughout.
+ * The styles are injected below, so no extra files are needed.
+ */
+
+export type DraftContact = { name: string; email: string };
+
+export type DraftTone = { id: string; label: string; body: (contact: DraftContact) => string };
+
+export type EmailDraftProps = {
+  /** Reference of the record, e.g. a subscription or invoice number */
+  reference?: string;
+  /** Account or company under the reference */
+  account?: string;
+  /** Amount shown on the right */
+  amount?: string;
+  /** Status chip next to the reference */
+  status?: string;
+  /** Who wrote the draft */
+  agent?: string;
+  contacts?: DraftContact[];
+  attachment?: string | null;
+  /** Text variants to switch between – the first one is shown first */
+  tones?: DraftTone[];
+  /** Label and target of the link appended to the email */
+  link?: { label: string; href: string };
+  onSend?: (email: { to: DraftContact; body: string; attachment: string | null }) => void;
+  onDiscard?: () => void;
+  className?: string;
+};
+
+const defaultContacts: DraftContact[] = [
+  { name: "Jonas Weber", email: "jonas@northwind.io" },
+  { name: "Lena Hart", email: "lena@northwind.io" },
+  { name: "Finance team", email: "billing@northwind.io" },
+];
+
+const first = (c: DraftContact) => c.name.trim().split(/\s+/)[0] ?? "";
+// Two capitals from whole letters – emoji and stray spaces are skipped
+const initials = (name: string) =>
+  name
+    .trim()
+    .split(/\s+/)
+    .map((w) => w.match(/[\p{L}\p{N}]/u)?.[0] ?? "")
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// Without contacts there is no one to send to – the recipient button and Send step back
+const NO_ONE: DraftContact = { name: "", email: "" };
+
+const defaultTones: DraftTone[] = [
+  {
+    id: "friendly",
+    label: "Friendly",
+    body: (c) =>
+      `Hi ${first(c)}, a heads-up that your Growth plan renews on October 9 for $8,900 a year. If you'd like to add seats or switch to m
+---
+title: Marker
+description: Displays an inline status, system note, bordered row, or labeled separator in a conversation.
+base: base
+component: true
+---
+
+```tsx
+import { GitBranchIcon, SearchIcon } from "lucide-react"
+
+import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker"
+import { Spinner } from "@/components/ui/spinner"
+
+export function MarkerDemo() {
+  return (
+    <div className="flex w-full max-w-sm flex-col gap-8 py-12">
+      <Marker>
+        <MarkerIcon>
+          <GitBranchIcon />
+        </MarkerIcon>
+        <MarkerContent>Switched to a new branch</MarkerContent>
+      </Marker>
+      <Marker role="status">
+        <MarkerIcon>
+          <Spinner />
+        </MarkerIcon>
+        <MarkerContent className="shimmer">Thinking...</MarkerContent>
+      </Marker>
+      <Marker variant="separator">
+        <MarkerContent>Conversation compacted</MarkerContent>
+      </Marker>
+      <Marker>
+        <MarkerIcon>
+          <SearchIcon />
+        </MarkerIcon>
+        <MarkerContent>Explored 4 files</MarkerContent>
+      </Marker>
+    </div>
+  )
+}
+
+```
+
+The `Marker` component displays inline conversation markers such as status updates, system notes, bordered rows, and labeled separators. Compose it with [`Message`](/docs/components/message) in a conversation thread.
+
+## Installation
+
+<CodeTabs>
+
+<TabsList>
+  <TabsTrigger value="cli">Command</TabsTrigger>
+  <TabsTrigger value="manual">Manual</TabsTrigger>
+</TabsList>
+<TabsContent value="cli">
+
+```bash
+npx shadcn@latest add marker
+```
+
+</TabsContent>
+
+<TabsContent value="manual">
+
+<Steps className="mb-0 pt-2">
+
+<Step>Copy and paste the following code into your project.</Step>
+
+<ComponentSource
+  name="marker"
+  title="components/ui/marker.tsx"
+  styleName="base-rhea"
+/>
+
+<Step>Update the import paths to match your project setup.</Step>
+
+</Steps>
+
+</TabsContent>
+
+</CodeTabs>
+
+## Usage
+
+```tsx showLineNumbers
+import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker"
+```
+
+```tsx showLineNumbers
+<Marker>
+  <MarkerIcon>
+    <CheckIcon />
+  </MarkerIcon>
+  <MarkerContent>Explored 4 files</MarkerContent>
+</Marker>
+```
+
+## Composition
+
+Use the following composition to build a marker:
+
+```text
+Marker
+├── MarkerIcon
+└── MarkerContent
+```
+
+## Features
+
+- Inline marker, bordered row, and labeled separator variants
+- Decorative icon slot that is hidden from assistive tech
+- Polymorphic root via `render` for link and button markers
+- Pairs with the [`shimmer`](/docs/utils/shimmer) utility for streaming status text
+- Customizable styling through the `className` prop on every part
+
+## Variants
+
+Use `variant` to switch between an inline marker, bordered row, and labeled separator.
+
+```tsx
+import { Marker, MarkerContent } from "@/components/ui/marker"
+
+export function MarkerVariantsDemo() {
+  return (
+    <div className="flex w-full max-w-sm flex-col gap-8 py-12">
+      <Marker>
+        <MarkerContent>A default marker for inline notes.</MarkerContent>
+      </Marker>
+      <Marker variant="separator">
+        <MarkerContent>A separator marker</MarkerContent>
+      </Marker>
+      <Marker variant="border">
+        <MarkerContent>A border marker for row boundaries.</MarkerContent>
+      </Marker>
+    </div>
+  )
+}
+
+```
+
+| Variant     | Description                                          |
+| ----------- | ---------------------------------------------------- |
+| `default`   | An inline marker for status, notes, and actions.     |
+| `border`    | A default mark

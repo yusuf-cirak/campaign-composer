@@ -1,0 +1,1343 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// Names and operators of a rule become SQL only through these constants. Values are always parameters.
+var (
+	profileColumns = map[string]string{
+		"city":                "c.city",
+		"gender":              "c.gender",
+		"age":                 "extract(year FROM age(%s::date, c.birth_date))",
+		"registered_days_ago": "floor(extract(epoch FROM %s - c.registered_at) / 86400)",
+	}
+	eventColumns = map[string]string{
+		"category": "b.properties->>'category'",
+		"brand":    "b.properties->>'brand'",
+		"platform": "b.properties->>'platform'",
+		"price":    "(b.properties->>'price')::numeric",
+	}
+	operators = map[domain.Operator]string{
+		domain.OpEq: "=", domain.OpNeq: "<>", domain.OpGt: ">", domain.OpGte: ">=", domain.OpLt: "<", domain.OpLte: "<=",
+	}
+)
+
+type sqlArgs []any
+
+func (a *sqlArgs) add(value any) string {
+	*a = append(*a, value)
+	return "$" + strconv.Itoa(len(*a))
+}
+
+// segment is the only translation of a rule into SQL. Counting, preparing and the check before each
+// send use it, so they cannot disagree. The result continues "SELECT … FROM customers c". Events are
+// read once and counted per condition. at fixes where the time windows begin; their end stays open.
+// ids limits the search to some customers and is nil for everybody.
+func segment(rule domain.Rule, at time.Time, ids []domain.CustomerID, args *sqlArgs) (string, error) {
+	if err := rule.Validate(); err != nil {
+		return "", fmt.Errorf("stored rule: %w", err)
+	}
+	b := segmentBuilder{args: args, at: at, start: at}
+	groups := make([]string, 0, len(rule.All))
+	for _, group := range rule.All {
+		parts := make([]string, 0, len(group.Any))
+		for _, condition := range group.Any {
+			part, err := b.condition(condition)
+			if err != nil {
+				return "", err
+			}
+			parts = append(parts, part)
+		}
+		groups = append(groups, "("+strings.Join(parts, " OR ")+")")
+	}
+	where := groups
+	limit := ""
+	if ids != nil {
+		list := args.add(ids)
+		where = append(where, "c.id = ANY("+list+")")
+		limit = " AND b.customer_id = ANY(" + list + ")"
+	}
+	if len(where) == 0 {
+		where = []string{"true"} // everyone
+	}
+	join := ""
+	if len(b.metrics) > 0 {
+		join = "\nLEFT JOIN (SELECT b.customer_id, " + strings.Join(b.metrics, ", ") +
+			"\n FROM customer_behaviors b WHERE b.behavior_type = ANY(" + args.add(b.types) + ")" +
+			" AND b.occurred_at >= " + args.add(b.start) + limit + " GROUP BY b.customer_id) m ON m.customer_id = c.id"
+	}
+	return join + "\nWHERE " + strings.Join(where, " AND "), nil
+}
+
+type segmentBuilder struct {
+	args    *sqlArgs
+	at      time.Time
+	start   time.Time // the earliest event any condition looks at
+	types   []string
+	metrics []string
+}
+
+func (b *segmentBuilder) condition(c domain.Condition) (string, error) {
+	var test string
+	var err error
+	if c.Kind == domain.KindProfile {
+		column, ok := profileColumns[c.Field]
+		if !ok {
+			return "", errors.New("profile field without a column")
+		}
+		if strings.Contains(column, "%s") {
+			column = fmt.Sprintf(column, b.args.add(b.at)+"::timestamptz")
+		}
+		test, err = b.compare(column, c.Op, c.Value)
+	} else {
+		test, err = b.behavior(c)
+	}
+	if err != nil {
+		return "", err
+	}
+	if c.Negate {
+		return "NOT (" + test + ")", nil
+	}
+	return test, nil
+}
+
+// behavior adds one counted column. All filters look at the same row, that is at the same event.
+func (b *segmentBuilder) behavior(c domain.Condition) (string, error) {
+	const day = 24 * time.Hour
+	start := b.at.Add(-time.Duration(c.WithinDays) * day)
+	if start.Before(b.start) {
+		b.start = start
+	}
+	filter := "b.behavior_type = " + b.args.add(c.Type) + " AND b.occurred_at >= " + b.args.add(start)
+	for _, f := range c.Where {
+		column, ok := eventColumns[f.Property]
+		if !ok {
+			return "", errors.New("property without a column")
+		}
+		test, err := b.compare(column, f.Op, f.Value)
+		if err != nil {
+			return "", err
+		}
+		filter += " AND " + test
+	}
+	measure := "count(*)"
+	if c.Metric == domain.MetricSum {
+		column, ok := eventColumns[c.Property]
+		if !ok {
+			return "", errors.New("property without a column")
+		}
+		measure = "sum(" + column + ")"
+	}
+	name := "m" + strconv.Itoa(len(b.metrics))
+	b.metrics = append(b.metrics, measure+" FILTER (WHERE "+filter+") AS "+name)
+	b.types = append(b.types, c.Type)
+	return b.compare("coalesce(m."+name+", 0)", c.Op, c.Value)
+}
+
+func (b *segmentBuilder) compare(column string, op domain.Operator, v domain.Value) (string, error) {
+	if op == domain.OpIn {
+		return column + " = ANY(" + b.args.add(v.List) + "::text[])", nil
+	}
+	symbol, ok := operators[op]
+	if !ok {
+		return "", errors.New("operator without a symbol")
+	}
+	if v.Number != nil {
+		return column + " " + symbol + " " + b.args.add(*v.Number) + "::float8::numeric", nil
+	}
+	return column + " " + symbol + " " + b.args.add(*v.Text) + "::text", nil
+}
+
+// openBlock finds the reason why the current address of customer c is closed for channel k.channel.
+// An address that has changed since is open again.
+const openBlock = `LEFT JOIN LATERAL (
+	SELECT a.reason FROM address_blocks a
+	WHERE a.customer_id = c.id AND a.channel = k.channel AND a.blocked_at IS NOT NULL AND a.lifted_at IS NULL
+	  AND a.address_hash = sha256(convert_to(CASE k.channel WHEN 'sms' THEN c.phone ELSE c.email END, 'UTF8'))
+	ORDER BY a.blocked_at DESC LIMIT 1) blocked ON true`
+
+// audience lists the matching people once per channel they allow, with the reason of a closed address.
+// The statement that uses it continues from there.
+func audience(matching string) string {
+	return `WITH c AS (SELECT c.id, c.phone, c.email FROM customers c` + matching + `),
+people AS (
+	SELECT c.id, k.channel, coalesce(blocked.reason, '') AS reason
+	FROM c JOIN customer_consents k ON k.customer_id = c.id AND k.allowed ` + openBlock + `)`
+}
+
+// isReached picks the rows of people that get a message.
+func isReached(selected []domain.Channel, includeBlocked bool, args *sqlArgs) string {
+	return "channel = ANY(" + args.add(selected) + "::text[]) AND (reason = '' OR " + args.add(includeBlocked) + "::boolean)"
+}
+
+// CountAudience counts the people each channel would reach now.
+func (db *DB) CountAudience(
+	ctx context.Context, rule domain.Rule, selected []domain.Channel, includeBlocked bool,
+) (domain.RecipientCounts, error) {
+	return countAudience(ctx, db.pool, rule, selected, includeBlocked, time.Now())
+}
+
+type querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+func countAudience(
+	ctx context.Context, q querier, rule domain.Rule, selected []domain.Channel, includeBlocked bool, at time.Time,
+) (domain.RecipientCounts, error) {
+	var args sqlArgs
+	matching, err := segment(rule, at, nil, &args)
+	if err != nil {
+		return domain.RecipientCounts{}, err
+	}
+	sql := audience(matching) + `
+SELECT coalesce(channel, ''), coalesce(reason, ''), count(*),
+	count(DISTINCT id) FILTER (WHERE ` + isReached(selected, includeBlocked, &args) + `)
+FROM people GROUP BY GROUPING SETS ((channel, reason), ()) ORDER BY 1, 2`
+	rows, err := q.Query(ctx, sql, args...)
+	if err != nil {
+		return domain.RecipientCounts{}, fmt.Errorf("counting audience: %w", err)
+	}
+	counts := domain.RecipientCounts{Channels: map[domain.Channel]domain.ChannelCount{}}
+	for _, channel := range domain.Channels {
+		counts.Channels[channel] = domain.ChannelCount{Blocked: []domain.BlockedCount{}}
+	}
+	var (
+		channel        domain.Channel
+		reason         domain.BlockReason
+		people, unique int64
+	)
+	_, err = pgx.ForEachRow(rows, []any{&channel, &reason, &people, &unique}, func() error {
+		if channel == "" { // the total row
+			counts.Unique = unique
+			return nil
+		}
+		count := counts.Channels[channel]
+		if reason != "" {
+			count.Blocked = append(count.Blocked, domain.BlockedCount{Reason: reason, Count: people})
+		}
+		if reason == "" || includeBlocked {
+			count.Recipients += people
+		}
+		counts.Channels[channel] = count
+		return nil
+	})
+	if err != nil {
+		return domain.RecipientCounts{}, fmt.Errorf("counting audience: %w", err)
+	}
+	return counts, nil
+}
+package postgres
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"smart-campaign-composer/internal/application/delivery"
+	"smart-campaign-composer/internal/domain"
+)
+
+// Backlog implements delivery.BacklogStore. It adds up the counters instead of reading every person.
+func (db *DB) Backlog(ctx context.Context) (delivery.Backlog, error) {
+	b := delivery.Backlog{Open: map[domain.Channel]map[domain.DeliveryStatus]int64{}}
+	rows, err := db.pool.Query(ctx, `SELECT channel, status, sum(count)::bigint FROM campaign_stats
+		WHERE status = ANY($1) GROUP BY channel, status`, domain.OpenStatuses)
+	if err != nil {
+		return b, fmt.Errorf("reading the backlog: %w", err)
+	}
+	var channel domain.Channel
+	var status domain.DeliveryStatus
+	var count int64
+	if _, err := pgx.ForEachRow(rows, []any{&channel, &status, &count}, func() error {
+		if b.Open[channel] == nil {
+			b.Open[channel] = map[domain.DeliveryStatus]int64{}
+		}
+		b.Open[channel][status] = count
+		return nil
+	}); err != nil {
+		return b, fmt.Errorf("reading the backlog: %w", err)
+	}
+	var seconds float64
+	if err := db.pool.QueryRow(ctx, `SELECT coalesce(extract(epoch FROM now() - min(scheduled_at)), 0)::float8 FROM river.river_job
+		WHERE state IN ('available', 'retryable', 'scheduled') AND scheduled_at <= now()`).Scan(&seconds); err != nil {
+		return b, fmt.Errorf("reading the oldest job: %w", err)
+	}
+	b.OldestJob = time.Duration(seconds * float64(time.Second))
+	return b, nil
+}
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+const campaignColumns = `id, owner_id, prompt, status, version, generation_id, brief, rule, unsupported,
+	unsupported_ack_at, include_blocked, channels, recipient_counts, rejection_reason, failure_stage, failure_code,
+	sms_text, email_content, unique_recipient_count, created_at, launched_at, expanded_at, finished_at`
+
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func scanCampaign(row pgx.Row, more ...any) (domain.Campaign, error) {
+	var s domain.CampaignState
+	var sms *string
+	err := row.Scan(append([]any{
+		&s.ID, &s.OwnerID, &s.Prompt, &s.Status, &s.Version, &s.GenerationID, &s.Brief, &s.Rule, &s.Unsupported,
+		&s.UnsupportedAckAt, &s.IncludeBlocked, &s.Channels, &s.Counts, &s.RejectionReason, &s.FailureStage, &s.FailureCode,
+		&sms, &s.Email, &s.UniqueRecipients, &s.CreatedAt, &s.LaunchedAt, &s.ExpandedAt, &s.FinishedAt,
+	}, more...)...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Campaign{}, domain.ErrNotFound
+	}
+	if err != nil {
+		return domain.Campaign{}, fmt.Errorf("reading campaign: %w", err)
+	}
+	if sms != nil {
+		s.SMS = &domain.SMSContent{Text: *sms}
+	}
+	return domain.RestoreCampaign(s)
+}
+
+// Campaign reads one campaign. The caller checks who owns it.
+func (db *DB) Campaign(ctx context.Context, id domain.CampaignID) (domain.Campaign, error) {
+	return scanCampaign(db.pool.QueryRow(ctx, "SELECT "+campaignColumns+" FROM campaigns WHERE id = $1", id))
+}
+
+// saveCampaign is the only write of a campaign. It changes the row only if it still looks the way it was read.
+func saveCampaign(ctx context.Context, tx *transaction, c domain.Campaign) (bool, error) {
+	s, guard := c.State(), c.Guard()
+	var sms *string
+	if s.SMS != nil {
+		sms = &s.SMS.Text
+	}
+	tag, err := tx.Exec(ctx, `UPDATE campaigns SET version = version + 1, status = $5, generation_id = $6,
+		brief = $7, rule = $8, unsupported = $9, unsupported_ack_at = $10, include_blocked = $11, channels = $12,
+		recipient_counts = $13, rejection_reason = $14, failure_stage = $15, failure_code = $16, sms_text = $17,
+		email_content = $18, launched_at = $19, unique_recipient_count = $20, expanded_at = $21, finished_at = $22
+		WHERE id = $1 AND version = $2 AND status = $3 AND generation_id IS NOT DISTINCT FROM $4`,
+		s.ID, guard.Version, guard.Status, guard.GenerationID, s.Status, s.GenerationID,
+		s.Brief, s.Rule, s.Unsupported, s.UnsupportedAckAt, s.IncludeBlocked, s.Channels,
+		s.Counts, s.RejectionReason, s.FailureStage, s.FailureCode, sms,
+		s.Email, s.LaunchedAt, s.UniqueRecipients, s.ExpandedAt, s.FinishedAt)
+	if err != nil {
+		return false, fmt.Errorf("saving campaign: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// errNoChange rolls a transaction back because a condition no longer held.
+var errNoChange = errors.New("postgres: row changed since it was read")
+
+// changed runs steps in one transaction. The first one that reports false undoes all of them.
+func (db *DB) changed(ctx context.Context, steps ...func(*transaction) (bool, error)) (bool, error) {
+	err := db.inTx(ctx, func(tx *transaction) error {
+		for _, step := range steps {
+			if isDone, err := step(tx); err != nil {
+				return err
+			} else if !isDone {
+				return errNoChange
+			}
+		}
+		return nil
+	})
+	if errors.Is(err, errNoChange) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// SaveCampaign writes a change that needs no job.
+func (db *DB) SaveCampaign(ctx context.Context, c domain.Campaign) (bool, error) {
+	return db.changed(ctx, func(tx *transaction) (bool, error) { return saveCampaign(ctx, tx, c) })
+}
+package postgres
+
+import (
+	"context"
+	"fmt"
+	"time"
+)
+
+// DeleteOld implements delivery.CleanupStore.
+func (db *DB) DeleteOld(ctx context.Context, before time.Time, limit int) (bool, error) {
+	var hasMore bool
+	err := db.inTx(ctx, func(tx *transaction) error {
+		deliveries, err := tx.Exec(ctx, `
+			DELETE FROM deliveries WHERE id IN (
+				SELECT d.id FROM deliveries d JOIN campaigns c ON c.id = d.campaign_id
+				WHERE c.status = 'completed' AND c.finished_at < $1
+				ORDER BY d.id LIMIT $2 FOR UPDATE OF d SKIP LOCKED)`, before, limit)
+		if err != nil {
+			return fmt.Errorf("deleting old deliveries: %w", err)
+		}
+		events, err := tx.Exec(ctx, `
+			DELETE FROM webhook_events WHERE event_id IN (
+				SELECT event_id FROM webhook_events WHERE processed_at < $1
+				ORDER BY event_id LIMIT $2 FOR UPDATE SKIP LOCKED)`, before, limit)
+		if err != nil {
+			return fmt.Errorf("deleting old webhook events: %w", err)
+		}
+		hasMore = deliveries.RowsAffected() == int64(limit) || events.RowsAffected() == int64(limit)
+		return nil
+	})
+	return hasMore, err
+}
+package postgres
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/river"
+)
+
+// ToggleConsents implements delivery.ToggleStore. Turning the same consent around twice would leave it
+// wrong for good, because only the later change could be undone.
+func (db *DB) ToggleConsents(ctx context.Context, customers int, revertAfter time.Duration) error {
+	return db.inTx(ctx, func(tx *transaction) error {
+		rows, err := tx.Query(ctx, `WITH waiting AS (
+				SELECT (c->>'customer_id')::bigint AS customer_id, c->>'channel' AS channel
+				FROM river.river_job j, jsonb_array_elements(j.args->'changes') c
+				WHERE j.kind = $2 AND j.finalized_at IS NULL),
+			chosen AS (SELECT customer_id, channel FROM (
+					SELECT customer_id, channel, row_number() OVER (PARTITION BY customer_id ORDER BY random()) AS n FROM customer_consents k
+					WHERE NOT EXISTS (SELECT 1 FROM waiting w WHERE w.customer_id = k.customer_id AND w.channel = k.channel)) one
+				WHERE n = 1 ORDER BY random() LIMIT $1),
+			locked AS (SELECT k.customer_id, k.channel FROM customer_consents k JOIN chosen USING (customer_id, channel)
+				ORDER BY k.customer_id, k.channel FOR NO KEY UPDATE OF k)
+			UPDATE customer_consents k SET allowed = NOT k.allowed, updated_at = clock_timestamp()
+			FROM locked WHERE k.customer_id = locked.customer_id AND k.channel = locked.channel
+			RETURNING k.customer_id, k.channel, k.updated_at`, customers, river.RevertConsentsArgs{}.Kind())
+		if err != nil {
+			return fmt.Errorf("toggling consents: %w", err)
+		}
+		changes, err := pgx.CollectRows(rows, pgx.RowToStructByPos[domain.ConsentChange])
+		if err != nil {
+			return fmt.Errorf("toggling consents: %w", err)
+		}
+		return db.jobs.InsertAt(ctx, tx, river.RevertConsentsArgs{Changes: changes}, time.Now().Add(revertAfter))
+	})
+}
+
+// RevertConsents implements delivery.ToggleStore.
+func (db *DB) RevertConsents(ctx context.Context, changes []domain.ConsentChange) error {
+	customers := make([]domain.CustomerID, len(changes))
+	channels := make([]domain.Channel, len(changes))
+	times := make([]time.Time, len(changes))
+	for i, c := range changes {
+		customers[i], channels[i], times[i] = c.CustomerID, c.Channel, c.UpdatedAt
+	}
+	_, err := db.pool.Exec(ctx, `WITH locked AS (SELECT k.customer_id, k.channel
+			FROM customer_consents k JOIN unnest($1::bigint[], $2::text[], $3::timestamptz[]) AS c(customer_id, channel, updated_at)
+				USING (customer_id, channel)
+			WHERE k.updated_at = c.updated_at ORDER BY k.customer_id, k.channel FOR NO KEY UPDATE OF k)
+		UPDATE customer_consents k SET allowed = NOT k.allowed, updated_at = clock_timestamp()
+		FROM locked WHERE k.customer_id = locked.customer_id AND k.channel = locked.channel`, customers, channels, times)
+	if err != nil {
+		return fmt.Errorf("reverting consents: %w", err)
+	}
+	return nil
+}
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/river"
+)
+
+const generationColumns = `id, campaign_id, kind, coalesce(instruction, ''), status, runs, retry_base, raw_response,
+	corrected, coalesce(error, '')`
+
+func scanGeneration(row pgx.Row) (domain.Generation, error) {
+	var s domain.GenerationState
+	err := row.Scan(&s.ID, &s.CampaignID, &s.Kind, &s.Instruction, &s.Status, &s.Runs, &s.RetryBase, &s.RawResponse,
+		&s.IsCorrected, &s.Failure)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.Generation{}, domain.ErrNotFound
+	}
+	if err != nil {
+		return domain.Generation{}, fmt.Errorf("reading generation: %w", err)
+	}
+	return domain.RestoreGeneration(s)
+}
+
+func (db *DB) Generation(ctx context.Context, id domain.GenerationID) (domain.Generation, error) {
+	return scanGeneration(db.pool.QueryRow(ctx, "SELECT "+generationColumns+" FROM ai_calls WHERE id = $1", id))
+}
+
+// LatestGeneration is the one the screen shows: the running one, or else the last one.
+func (db *DB) LatestGeneration(ctx context.Context, id domain.CampaignID) (domain.Generation, error) {
+	return latestGeneration(ctx, db.pool, id)
+}
+
+func latestGeneration(ctx context.Context, q rowQuerier, id domain.CampaignID) (domain.Generation, error) {
+	return scanGeneration(q.QueryRow(ctx, "SELECT "+generationColumns+` FROM ai_calls WHERE campaign_id = $1
+		ORDER BY created_at DESC, id DESC LIMIT 1`, id))
+}
+
+// CreateCampaign opens the campaign, its first generation and the job together. It reports false when
+// the ID is taken.
+func (db *DB) CreateCampaign(ctx context.Context, c domain.Campaign, g domain.Generation) (bool, error) {
+	return db.changed(ctx, func(tx *transaction) (bool, error) {
+		s := c.State()
+		tag, err := tx.Exec(ctx, `INSERT INTO campaigns (id, owner_id, prompt, status, generation_id)
+			VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING`, s.ID, s.OwnerID, s.Prompt, s.Status, s.GenerationID)
+		if err != nil {
+			return false, fmt.Errorf("creating campaign: %w", err)
+		}
+		return tag.RowsAffected() == 1, nil
+	}, db.queueGeneration(ctx, g))
+}
+
+// StartGeneration locks the campaign with a new generation and queues it.
+func (db *DB) StartGeneration(ctx context.Context, c domain.Campaign, g domain.Generation) (bool, error) {
+	return db.changed(ctx,
+		func(tx *transaction) (bool, error) { return saveCampaign(ctx, tx, c) },
+		db.queueGeneration(ctx, g))
+}
+
+func (db *DB) queueGeneration(ctx context.Context, g domain.Generation) func(*transaction) (bool, error) {
+	return func(tx *transaction) (bool, error) {
+		s := g.State()
+		// clock_timestamp keeps the order of a generation that follows another one in the same second.
+		tag, err := tx.Exec(ctx, `INSERT INTO ai_calls (id, campaign_id, kind, instruction, status, created_at)
+			VALUES ($1, $2, $3, nullif($4, ''), $5, clock_timestamp()) ON CONFLICT (id) DO NOTHING`,
+			s.ID, s.CampaignID, s.Kind, s.Instruction, s.Status)
+		if err != nil {
+			return false, fmt.Errorf("creating generation: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return false, nil
+		}
+		return true, db.jobs.Insert(ctx, tx, river.GenerateArgs{GenerationID: s.ID})
+	}
+}
+
+// RestartGeneration queues a failed generation again.
+func (db *DB) RestartGeneration(
+	ctx context.Context, c domain.Campaign, before, after domain.Generation,
+) (bool, error) {
+	return db.changed(ctx,
+		func(tx *transaction) (bool, error) { return saveCampaign(ctx, tx, c) },
+		func(tx *transaction) (bool, error) { return saveGeneration(ctx, tx, before, after, composer.Usage{}) },
+		func(tx *transaction) (bool, error) {
+			return true, db.jobs.Insert(ctx, tx, river.GenerateArgs{GenerationID: after.ID()})
+		})
+}
+
+// SaveProgress stores a running generation.
+func (db *DB) SaveProgress(
+	ctx context.Context, before, after domain.Generation, spent composer.Spent,
+) (bool, error) {
+	return db.changed(ctx,
+		func(tx *transaction) (bool, error) { return saveGeneration(ctx, tx, before, after, spent.Usage) },
+		func(tx *transaction) (bool, error) {
+			if spent.USD == 0 {
+				return true, nil
+			}
+			_, err := tx.Exec(ctx, `UPDATE ai_budget SET reserved_usd = reserved_usd - $2::float8::numeric(12, 6),
+				spent_usd = spent_usd + $3::float8::numeric(12, 6) WHERE day = $1`, spent.Day, spent.USD, spent.CostUSD)
+			if err != nil {
+				return false, fmt.Errorf("settling the ai budget: %w", err)
+			}
+			return true, nil
+		})
+}
+
+// ReserveBudget checks and reserves in one statement, so parallel calls cannot pass the limit together.
+func (db *DB) ReserveBudget(ctx context.Context, usd, dailyLimit float64) (composer.Reservation, bool, error) {
+	reserved := composer.Reservation{USD: usd}
+	err := db.pool.QueryRow(ctx, `INSERT INTO ai_budget AS b (day, reserved_usd)
+		SELECT (now() AT TIME ZONE 'UTC')::date, $1::float8 WHERE $1::float8 <= $2::float8
+		ON CONFLICT (day) DO UPDATE SET reserved_usd = b.reserved_usd + excluded.reserved_usd
+			WHERE b.reserved_usd + b.spent_usd + excluded.reserved_usd <= $2::float8::numeric
+		RETURNING day`, usd, dailyLimit).Scan(&reserved.Day)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return reserved, false, nil
+	}
+	if err != nil {
+		return reserved, false, fmt.Errorf("reserving ai budget: %w", err)
+	}
+	return reserved, true, nil
+}
+
+// saveGeneration requires the run number and the state that were read. A run that froze and woke up
+// late therefore changes nothing.
+func saveGeneration(ctx context.Context, tx *transaction, before, after domain.Generation, used composer.Usage) (bool, error) {
+	was, s := before.State(), after.State()
+	tag, err := tx.Exec(ctx, `UPDATE ai_calls SET status = $5, runs = $6, retry_base = $7, raw_response = $8,
+		corrected = $9, error = nullif($10, ''), model = coalesce(nullif($11, ''), model),
+		input_tokens = input_tokens + $12, output_tokens = output_tokens + $13, cost_usd = cost_usd + $14::float8::numeric
+		WHERE id = $1 AND runs = $2 AND status = $3 AND corrected = $4`,
+		s.ID, was.Runs, was.Status, was.IsCorrected, s.Status, s.Runs, s.RetryBase, s.RawResponse,
+		s.IsCorrected, s.Failure, used.Model, used.InputTokens, used.OutputTokens, used.CostUSD)
+	if err != nil {
+		return false, fmt.Errorf("saving generation: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// FinishGeneration writes the campaign, the generation and the next job, or nothing at all.
+func (db *DB) FinishGeneration(
+	ctx context.Context, c domain.Campaign, g domain.Generation, next *domain.Generation,
+) (bool, error) {
+	steps := []func(*transaction) (bool, error){
+		func(tx *transaction) (bool, error) { return saveCampaign(ctx, tx, c) },
+		func(tx *transaction) (bool, error) {
+			s := g.State()
+			tag, err := tx.Exec(ctx, `UPDATE ai_calls SET status = $3, error = nullif($4, '')
+				WHERE id = $1 AND runs = $2 AND status IN ('queued', 'running')`, s.ID, s.Runs, s.Status, s.Failure)
+			if err != nil {
+				return false, fmt.Errorf("finishing generation: %w", err)
+			}
+			return tag.RowsAffected() == 1, nil
+		},
+	}
+	if next != nil {
+		steps = append(steps, db.queueGeneration(ctx, *next))
+	}
+	return db.changed(ctx, steps...)
+}
+
+// OrphanGenerations finds locked campaigns without an unfinished job. Generation and job are written
+// together, so one statement never sees only one of them.
+func (db *DB) OrphanGenerations(ctx context.Context) ([]domain.GenerationID, error) {
+	rows, err := db.pool.Query(ctx, `SELECT c.generation_id FROM campaigns c WHERE c.generation_id IS NOT NULL
+		AND NOT EXISTS (SELECT 1 FROM river.river_job j WHERE j.kind = $1 AND j.finalized_at IS NULL
+			AND j.args ->> 'generation_id' = c.generation_id::text)`, river.GenerateArgs{}.Kind())
+	if err != nil {
+		return nil, fmt.Errorf("finding orphan generations: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[domain.GenerationID])
+	if err != nil {
+		return nil, fmt.Errorf("finding orphan generations: %w", err)
+	}
+	return ids, nil
+}
+package postgres
+
+import (
+	"context"
+	"encoding/json/v2"
+	"fmt"
+	"math/rand/v2"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+const (
+	seedCustomers = 10_000
+	seedKey       = 42
+	day           = 24 * time.Hour
+)
+
+// consentClass is which channels a customer allows.
+type consentClass int
+
+const (
+	bothChannels consentClass = iota
+	smsOnly
+	emailOnly
+	noChannel
+	classCount
+)
+
+// How many customers of each class exist and how many belong to each ready-made audience. The example
+// requests select exactly these people (D25), for example 400 SMS and 600 email for the first one.
+var (
+	classSizes = [classCount]int{3600, 1900, 3700, 800}
+	abandoned  = [classCount]int{250, 150, 350, 50}     // İstanbul, cart but no purchase in 30 days
+	fullCart   = [classCount]int{2000, 1000, 1500, 300} // cart of 1000 TL or more in 60 days
+	appVisitor = [classCount]int{2500, 900, 2500, 300}  // mobile visit in 30 days
+	purchaser  = [classCount]int{1800, 1200, 3200, 400} // purchase in 90 days
+)
+
+// ageRange is how many days ago an event happened. Every range stays at least 7 days away from the
+// 30, 60 and 90 day borders, so the audiences do not change in the week after setup.
+type ageRange struct{ from, to int }
+
+var (
+	recent    = ageRange{1, 22}
+	lastMonth = ageRange{38, 52}
+	twoMonths = ageRange{68, 82}
+	longAgo   = ageRange{98, 340}
+)
+
+type seededCustomer struct {
+	id          int64
+	class       consentClass
+	city        string
+	isAbandoned bool
+	hasFullCart bool
+	usesApp     bool
+	isPurchaser bool
+}
+
+type seedEvent struct {
+	customerID int64
+	kind       string
+	at         time.Time
+	properties map[string]any
+}
+
+type seeder struct {
+	rnd    *rand.Rand
+	now    time.Time
+	events []seedEvent
+}
+
+// Seed writes the demo customers. The same key gives the same people on every machine; only the dates
+// move with the day of setup.
+func Seed(ctx context.Context, tx pgx.Tx) error {
+	s := &seeder{
+		rnd: rand.New(rand.NewPCG(seedKey, seedKey)), //nolint:gosec // repeatable on purpose
+		now: time.Now().Truncate(time.Second),
+	}
+	customers := s.assign()
+	if err := s.writeCustomers(ctx, tx, customers); err != nil {
+		return err
+	}
+	for _, c := range customers {
+		s.addEvents(c)
+	}
+	return s.writeEvents(ctx, tx)
+}
+
+func pick[T any](rnd *rand.Rand, items []T) T { return items[rnd.IntN(len(items))] }
+
+// assign decides who belongs to which audience.
+func (s *seeder) assign() []seededCustomer {
+	customers := make([]seededCustomer, seedCustomers)
+	order := s.rnd.Perm(seedCustomers)
+	var members [classCount][]int
+	next := 0
+	for class, size := range classSizes {
+		members[class] = order[next : next+size]
+		next += size
+	}
+	for i := range customers {
+		customers[i].id = int64(i + 1)
+		customers[i].city = pick(s.rnd, domain.Cities)
+	}
+	mark := func(sizes [classCount]int, set func(*seededCustomer)) {
+		for class, size := range sizes {
+			chosen := slices.Clone(members[class])
+			s.rnd.Shuffle(len(chosen), func(i, j int) { chosen[i], chosen[j] = chosen[j], chosen[i] })
+			for _, i := range chosen[:size] {
+				set(&customers[i])
+			}
+		}
+	}
+	for class := range classCount {
+		for _, i := range members[class] {
+			customers[i].class = class
+		}
+	}
+	mark(abandoned, func(c *seededCustomer) { c.isAbandoned, c.city = true, domain.Cities[0] })
+	mark(fullCart, func(c *seededCustomer) { c.hasFullCart = true })
+	mark(appVisitor, func(c *seededCustomer) { c.usesApp = true })
+	mark(purchaser, func(c *seededCustomer) { c.isPurchaser = true })
+	return customers
+}
+
+func (s *seeder) addEvents(c seededCustomer) {
+	hasRecentPurchase := c.isPurchaser && !c.isAbandoned && s.rnd.IntN(2) == 0
+	if c.isPurchaser {
+		when := pick(s.rnd, []ageRange{lastMonth, twoMonths})
+		if hasRecentPurchase {
+			when = recent
+		}
+		s.addProduct(c.id, "purchase", when, s.price(100, 3000))
+	}
+
+	// In İstanbul a recent cart without a recent purchase would join the abandoned audience.
+	cartAge := lastMonth
+	if c.isAbandoned || hasRecentPurchase || c.city != domain.Cities[0] {
+		cartAge = recent
+	}
+	switch {
+	case c.hasFullCart:
+		s.addProduct(c.id, "cart_add", cartAge, s.price(600, 2000))
+		s.addProduct(c.id, "cart_add", cartAge, s.price(400, 1500))
+	case c.isAbandoned || s.rnd.IntN(3) == 0:
+		s.addProduct(c.id, "cart_add", cartAge, s.price(50, 900))
+	}
+
+	if c.usesApp {
+		s.add(c.id, "visit", recent, map[string]any{"platform": pick(s.rnd, []string{"ios", "android"})})
+	} else if s.rnd.IntN(2) == 0 {
+		s.add(c.id, "visit", recent, map[string]any{"platform": "web"})
+	}
+
+	for range 1 + s.rnd.IntN(3) {
+		s.addProduct(c.id, pick(s.rnd, []string{"cart_add", "purchase"}), longAgo, s.price(50, 3000))
+	}
+	s.add(c.id, "visit", longAgo, map[string]any{"platform": pick(s.rnd, domain.Platforms)})
+}
+
+func (s *seeder) price(low, high int) float64 { return float64(low + s.rnd.IntN(high-low)) }
+
+func (s *seeder) addProduct(customer int64, kind string, age ageRange, price float64) {
+	s.add(customer, kind, age, map[string]any{
+		"category": pick(s.rnd, domain.Categories), "brand": pick(s.rnd, domain.Brands), "price": price,
+	})
+}
+
+func (s *seeder) add(customer int64, kind string, age ageRange, properties map[string]any) {
+	daysAgo := age.from + s.rnd.IntN(age.to-age.from+1)
+	at := s.now.Add(-time.Duration(daysAgo)*day + time.Duration(s.rnd.IntN(int(day/time.Second)))*time.Second)
+	s.events = append(s.events, seedEvent{customerID: customer, kind: kind, at: at, properties: properties})
+}
+
+var (
+	femaleNames = []string{"Ayşe", "Fatma", "Elif", "Zeynep", "Merve", "Büşra", "Esra", "İrem", "Şule", "Gökçe"}
+	maleNames   = []string{"Mehmet", "Mustafa", "Ahmet", "Emre", "Can", "Burak", "Ömer", "Kerem", "Çağrı", "Uğur"}
+	lastNames   = []string{
+		"Yılmaz", "Kaya", "Demir", "Şahin", "Çelik", "Yıldız", "Öztürk", "Aydın", "Arslan", "Doğan", "Kılıç", "Işık",
+	}
+)
+
+func (s *seeder) writeCustomers(ctx context.Context, tx pgx.Tx, customers []seededCustomer) error {
+	rows := make([][]any, 0, len(customers))
+	consents := make([][]any, 0, len(customers)*len(domain.Channels))
+	for _, c := range customers {
+		gender, names := domain.Genders[0], femaleNames
+		if s.rnd.IntN(2) == 0 {
+			gender, names = domain.Genders[1], maleNames
+		}
+		firstName := pick(s.rnd, names)
+		const nameless = 50 // one in fifty has no first name
+		if c.id%nameless == 0 {
+			firstName = ""
+		}
+		const youngest, ageSpread = 18, 52
+		birth := s.now.AddDate(-youngest-s.rnd.IntN(ageSpread), 0, -s.rnd.IntN(365))
+		const oldestDays, newestDays = 2000, 400
+		registered := s.now.Add(-time.Duration(newestDays+s.rnd.IntN(oldestDays-newestDays)) * day)
+		rows = append(rows, []any{
+			c.id, firstName, pick(s.rnd, lastNames), fmt.Sprintf("musteri%d@example.com", c.id),
+			fmt.Sprintf("+90555%07d", c.id), c.city, birth, gender, registered,
+		})
+		consents = append(consents,
+			[]any{c.id, domain.SMS, c.class == bothChannels || c.class == smsOnly, registered},
+			[]any{c.id, domain.Email, c.class == bothChannels || c.class == emailOnly, registered})
+	}
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"customers"}, []string{
+		"id", "first_name", "last_name", "email", "phone", "city", "birth_date", "gender", "registered_at",
+	}, pgx.CopyFromRows(rows)); err != nil {
+		return fmt.Errorf("writing customers: %w", err)
+	}
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"customer_consents"},
+		[]string{"customer_id", "channel", "allowed", "updated_at"}, pgx.CopyFromRows(consents)); err != nil {
+		return fmt.Errorf("writing consents: %w", err)
+	}
+	return nil
+}
+
+func (s *seeder) writeEvents(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.CopyFrom(ctx, pgx.Identifier{"customer_behaviors"},
+		[]string{"id", "customer_id", "behavior_type", "occurred_at", "properties"},
+		pgx.CopyFromSlice(len(s.events), func(i int) ([]any, error) {
+			e := s.events[i]
+			return behaviorRow(int64(i+1), e)
+		}))
+	if err != nil {
+		return fmt.Errorf("writing behaviors: %w", err)
+	}
+	return nil
+}
+
+// behaviorRow is the only way to a behavior row: the catalog checks the properties first.
+func behaviorRow(id int64, e seedEvent) ([]any, error) {
+	if err := domain.CheckBehavior(e.kind, e.properties); err != nil {
+		return nil, err
+	}
+	properties, err := json.Marshal(e.properties, json.Deterministic(true))
+	if err != nil {
+		return nil, fmt.Errorf("encoding properties: %w", err)
+	}
+	return []any{id, e.customerID, e.kind, e.at, properties}, nil
+}
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"smart-campaign-composer/internal/application/campaign"
+	"smart-campaign-composer/internal/domain"
+)
+
+// Snapshot reads all parts in one transaction that sees a single moment. Separate reads could show
+// counts that do not add up to the target.
+func (db *DB) Snapshot(ctx context.Context, id domain.CampaignID) (campaign.Snapshot, error) {
+	var s campaign.Snapshot
+	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	err := pgx.BeginTxFunc(ctx, db.pool, options, func(tx pgx.Tx) (err error) {
+		s.Campaign, err = scanCampaign(tx.QueryRow(ctx,
+			"SELECT "+campaignColumns+", statement_timestamp() FROM campaigns WHERE id = $1", id), &s.ReadAt)
+		if err != nil {
+			return err
+		}
+		g, err := latestGeneration(ctx, tx, id)
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil
+		}
+		s.Generation = &g
+		if err != nil || s.Campaign.State().ExpandedAt == nil {
+			return err
+		}
+		s.Channels, err = channelProgress(ctx, tx, id)
+		return err
+	})
+	return s, err
+}
+
+// channelProgress reads the counters and never adds up deliveries. A pause belongs to the whole channel and
+// matters only to a campaign that still has somebody waiting.
+func channelProgress(ctx context.Context, tx pgx.Tx, id domain.CampaignID) ([]campaign.ChannelProgress, error) {
+	rows, err := tx.Query(ctx, `SELECT c.channel, c.status, c.target_count, c.cancel_reason, c.finished_at,
+		p.pause_reason, p.paused_until, (SELECT min(d.next_attempt_at) FROM deliveries d
+			WHERE d.channel = c.channel AND d.campaign_id = c.campaign_id AND d.status = 'pending'),
+		coalesce(s.status, ''), coalesce(s.reason, ''), coalesce(s.count, 0)
+		FROM campaign_channels c
+		LEFT JOIN channel_state p ON p.channel = c.channel AND p.paused_until > statement_timestamp()
+		LEFT JOIN campaign_stats s ON s.campaign_id = c.campaign_id AND s.channel = c.channel AND s.count > 0
+		WHERE c.campaign_id = $1 ORDER BY c.channel DESC, s.status, s.reason`, id)
+	if err != nil {
+		return nil, fmt.Errorf("reading progress: %w", err)
+	}
+	var list []campaign.ChannelProgress
+	state := domain.CampaignChannelState{CampaignID: id}
+	var pause *domain.PauseReason
+	var until, nextRetry *time.Time
+	var count domain.StatusCount
+	_, err = pgx.ForEachRow(rows, []any{
+		&state.Channel, &state.Status, &state.Target, &state.CancelReason, &state.FinishedAt,
+		&pause, &until, &nextRetry, &count.Status, &count.Reason, &count.Count,
+	}, func() error {
+		if len(list) == 0 || list[len(list)-1].Channel.State().Channel != state.Channel {
+			channel, err := domain.RestoreCampaignChannel(state)
+			if err != nil {
+				return err
+			}
+			list = append(list, campaign.ChannelProgress{Channel: channel, NextRetry: nextRetry})
+			if pause != nil && until != nil {
+				list[len(list)-1].Pause = &domain.Pause{Reason: *pause, Until: *until}
+			}
+		}
+		if count.Count > 0 {
+			last := &list[len(list)-1]
+			last.Counts = append(last.Counts, count)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reading progress: %w", err)
+	}
+	return list, nil
+}
+
+// Summaries runs no audience query: a draft has no target yet.
+func (db *DB) Summaries(ctx context.Context, owner domain.OwnerID, limit int) ([]campaign.Summary, error) {
+	rows, err := db.pool.Query(ctx, `SELECT c.id, c.prompt, c.status, c.created_at, c.channels,
+		(SELECT target_count FROM campaign_channels WHERE campaign_id = c.id AND channel = 'sms'),
+		(SELECT target_count FROM campaign_channels WHERE campaign_id = c.id AND channel = 'email'),
+		c.status = 'sending' AND NOT EXISTS (SELECT 1 FROM campaign_stats s
+			WHERE s.campaign_id = c.id AND s.status = 'pending' AND s.reason <> 'retry' AND s.count > 0)
+		FROM campaigns c WHERE c.owner_id = $1 ORDER BY c.created_at DESC, c.id DESC LIMIT $2`, owner, limit)
+	if err != nil {
+		return nil, fmt.Errorf("listing campaigns: %w", err)
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (campaign.Summary, error) {
+		var s campaign.Summary
+		var channels []domain.Channel
+		var sms, email *int64
+		if err := row.Scan(&s.ID, &s.Prompt, &s.Status, &s.CreatedAt, &channels, &sms, &email, &s.FirstAttemptsDone); err != nil {
+			return s, err
+		}
+		for _, channel := range channels {
+			target := sms
+			if channel == domain.Email {
+				target = email
+			}
+			s.Channels = append(s.Channels, campaign.ChannelTarget{Channel: channel, Target: target})
+		}
+		return s, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("listing campaigns: %w", err)
+	}
+	return list, nil
+}
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/application/delivery"
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/river"
+	"smart-campaign-composer/internal/obs"
+)
+
+// Conditions on status are written out in this file because a partial index is not used for a parameter.
+
+// NextTurn implements delivery.SendStore. Campaigns take turns, the one that waited longest first. A
+// campaign with only retries left goes behind the others except in every tenth turn.
+func (db *DB) NextTurn(ctx context.Context, channel domain.Channel) (*delivery.Turn, error) {
+	var id domain.CampaignID
+	err := db.pool.QueryRow(ctx, `SELECT c.campaign_id
+		FROM channel_state s
+		JOIN campaign_channels c ON c.channel = s.channel AND c.status = 'sending'
+		CROSS JOIN LATERAL (SELECT
+			EXISTS (SELECT 1 FROM deliveries d WHERE d.channel = c.channel AND d.campaign_id = c.campaign_id
+				AND d.status = 'pending' AND d.next_attempt_at IS NULL) AS first,
+			EXISTS (SELECT 1 FROM deliveries d WHERE d.channel = c.channel AND d.campaign_id = c.campaign_id
+				AND d.status = 'pending' AND d.next_attempt_at <= statement_timestamp()) AS retry) has
+		WHERE s.channel = $1 AND (s.paused_until IS NULL OR s.paused_until <= statement_timestamp())
+			AND (has.first OR has.retry)
+		ORDER BY (has.first OR s.turn_no % 10 = 0) DESC, c.last_served_at NULLS FIRST, c.campaign_id
+		LIMIT 1`, channel).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil //nolint:nilnil // nobody to serve is a normal answer
+	}
+	if err != nil {
+		return nil, fmt.Errorf("choosing campaign: %w", err)
+	}
+	c, err := db.Campaign(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	first, err := db.waiting(ctx, id, channel, "next_attempt_at IS NULL")
+	if err != nil {
+		return nil, err
+	}
+	retries, err := db.waiting(ctx, id, channel, "next_attempt_at <= statement_timestamp()")
+	if err != nil {
+		return nil, err
+	}
+	return &delivery.Turn{Campaign: c.State(), Channel: channel, People: domain.ShareTurn(first, retries)}, nil
+}
+
+func (db *DB) waiting(
+	ctx context.Context, id domain.CampaignID, channel domain.Channel, condition string,
+) ([]domain.DeliveryID, error) {
+	rows, err := db.pool.Query(ctx, `SELECT id FROM deliveries WHERE channel = $1 AND campaign_id = $2
+		AND status = 'pending' AND `+condition+` ORDER BY next_attempt_at LIMIT $3`, channel, id, domain.TurnSize)
+	if err != nil {
+		return nil, fmt.Errorf("choosing people: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[domain.DeliveryID])
+	if err != nil {
+		return nil, fmt.Errorf("choosing people: %w", err)
+	}
+	return ids, nil
+}
+
+// InterruptedBatches implements delivery.SendStore.
+func (db *DB) InterruptedBatches(ctx context.Context, channel domain.Channel) ([]domain.BatchID, error) {
+	return db.batches(ctx, "SELECT DISTINCT batch_id FROM deliveries WHERE status = 'sending' AND channel = $1", channel)
+}
+
+// SettleInterrupted implements delivery.SendStore.
+func (db *DB) SettleInterrupted(
+	ctx context.Context, batch domain.BatchID, decide func(domain.CampaignChannel, []domain.Delivery) []domain.Delivery,
+) error {
+	return db.inTx(ctx, func(tx *transaction) error {
+		channels, err := lockChannels(ctx, tx, nil, batch)
+		if err != nil {
+			return err
+		}
+		for _, ch := range channels { // one, a batch belongs to one campaign
+			rows, err := lockDeliveries(ctx, tx, "batch_id = $1 AND status = 'sending'", batch)
+			if err != nil {
+				return err
+			}
+			if err := db.settle(ctx, tx, ch, rows, decide(ch, rows)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// TakeSlot implements delivery.SendStore. All workers share the row, so their number changes nothing.
+func (db *DB) TakeSlot(ctx context.Context, channel domain.Channel) (time.Duration, error) {
+	var wait time.Duration
+	err := db.pool.QueryRow(ctx, `UPDATE channel_state
+		SET next_send_at = greatest(next_send_at, clock_timestamp()) + interval '1.05 seconds', turn_no = turn_no + 1
+		WHERE channel = $1 RETURNING next_send_at - interval '1.05 seconds' - clock_timestamp()`, channel).Scan(&wait)
+	if err != nil {
+		return 0, fmt.Errorf("taking a slot: %w", err)
+	}
+	return wait, nil
+}
+
+// ClaimBatch implements delivery.SendStore.
+func (db *DB) ClaimBatch(
+	ctx context.Context, turn delivery.Turn, check func([]domain.Recipient) []domain.Delivery,
+) error {
+	return db.inTx(ctx, func(tx *transaction) error {
+		ch, err := lockChannel(ctx, tx, turn.Campaign.ID, turn.Channel)
+		if err != nil || !ch.IsSending() {
+			return err
+		}
+		rows, err := lockDeliveries(ctx, tx, "id = ANY($1) AND status = 'pending'", turn.People)
+		if err != nil {
+			return err
+		}
+		people, err := recipients(ctx, tx, turn, rows)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE campaign_channels SET last_served_at = clock_timestamp()
+			WHERE campaign_id = $1 AND channel = $2`, turn.Campaign.ID, turn.Channel); err != nil {
+			return fmt.Errorf("noting the turn: %w", err)
+		}
+		return db.settle(ctx, tx, ch, rows, check(people))
+	})
+}
+
+// recipients reads consent, address and rule in one query, just before sending. The rule uses the same
+// SQL as the count, with its time windows still starting at the launch.
+func recipients(
+	ctx context.Context, tx *transaction, turn delivery.Turn, rows []domain.Delivery,
+) ([]domain.Recipient, error) {
+	customers := make([]domain.CustomerID, len(rows))
+	position := make(map[domain.CustomerID]int, len(rows))
+	people := make([]domain.Recipient, len(rows))
+	for i, row := range rows {
+		customers[i], position[row.CustomerID], people[i].Delivery = row.CustomerID, i, row
+	}
+	var args sqlArgs
+	matching, err := segment(*turn.Campaign.Rule, *turn.Campaign.LaunchedAt, customers, &args)
+	if err != nil {
+		return nil, err
+	}
+	channel := args.add(turn.Channel)
+	found, err := tx.Query(ctx, `WITH matching AS (SELECT c.id FROM customers c`+matching+`)
+		SELECT c.id, k.allowed, blocked.reason IS NOT NULL, matching.id IS NOT NULL,
+			CASE `+channel+`::text WHEN 'sms' THEN c.phone ELSE c.email END, c.first_name, c.last_name
+		FROM customers c
+		JOIN customer_consents k ON k.customer_id = c.id AND k.channel = `+channel+`
+		LEFT JOIN matching ON matching.id = c.id `+openBlock+`
+		WHERE c.id = ANY(`+args.add(customers)+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("checking recipients: %w", err)
+	}
+	var id domain.CustomerID
+	var r domain.Recipient
+	_, err = pgx.ForEachRow(found, []any{
+		&id, &r.IsAllowed, &r.IsBlocked, &r.MatchesRule, &r.Address, &r.FirstName, &r.LastName,
+	}, func() error {
+		i := position[id]
+		r.Delivery = people[i].Delivery
+		people[i] = r
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("checking recipients: %w", err)
+	}
+	return people, nil // whoever was not found has no consent
+}
+
+// SaveTurn implements delivery.SendStore.
+func (db *DB) SaveTurn(
+	ctx context.Context, job delivery.Job, turn delivery.Turn, batch domain.BatchID,
+	decide func(domain.CampaignChannel, []domain.Delivery) domain.TurnResult,
+) error {
+	return db.inTx(ctx, func(tx *transaction) error {
+		ch, err := lockChannel(ctx, tx, turn.Campaign.ID, turn.Channel)
+		if err != nil {
+			return err
+		}
+		// A run that froze may find its people settled, on their way with a newer batch, or called unclear
+		// by its replacement. Its answer is still the truth about this batch.
+		rows, err := lockDeliveries(ctx, tx, "batch_id = $1 AND status IN ('sending', 'unknown')", batch)
+		if err != nil {
+			return err
+		}
+		result := decide(ch, rows)
+		isCancelled := result.Cancel != nil && ch.IsSending()
+		if isCancelled {
+			ch.Cancel(*result.Cancel)
+			if err := db.writeCancelled(ctx, tx, ch); err != nil {
+				return err
+			}
+		}
+		if err := db.settle(ctx, tx, ch, rows, result.Rows); err != nil {
+			return err
+		}
+		if err := db.noteHealth(ctx, tx, turn.Channel, result); err != nil {
+			return err
+		}
+		if isCancelled { // the job skips everybody still waiting
+			args := river.CancelArgs{CampaignID: turn.Campaign.ID, Channel: turn.Channel}
+			if err := db.jobs.Insert(ctx, tx, args); err != nil {
+				return err
+			}
+		}
+		return db.continueChain(ctx, tx, job, turn.Channel)
+	})
+}
+
+// noteHealth pauses the channel or ends its series of failures. A new pause never shortens an old one.
+func (db *DB) noteHealth(ctx context.Context, tx *transaction, channel domain.Channel, result domain.TurnResult) error {
+	if result.IsHealthy {
+		_, err := tx.Exec(ctx, "UPDATE channel_state SET consecutive_failures = 0 WHERE channel = $1 AND consecutive_failures > 0", channel)
+		if err != nil {
+			return fmt.Errorf("resetting failures: %w", err)
+		}
+	}
+	if result.Interruption == nil {
+		return nil
+	}
+	return db.pauseChannel(ctx, tx, channel, *result.Interruption)
+}
+
+func (db *DB) pauseChannel(ctx context.Context, tx *transaction, channel domain.Channel, why domain.Interruption) error {
+	var failures int
+	if err := tx.QueryRow(ctx, `UPDATE channel_state SET consecutive_failures = consecutive_failures + 1
+		WHERE channel = $1 RETURNING consecutive_failures`, channel).Scan(&failures); err != nil {
+		return fmt.Errorf("counting failures: %w", err)
+	}
+	wait := why.Wait(failures)
+	tag, err := tx.Exec(ctx, `UPDATE channel_state SET pause_reason = $2, paused_until = clock_timestamp() + $3::interval
+		WHERE channel = $1 AND (paused_until IS NULL OR paused_until < clock_timestamp() + $3::interval)`,
+		channel, why.Reason, wait)
+	if err != nil {
+		return fmt.Errorf("pausing channel: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return nil
+	}
+	// The pause is part of the story of every campaign that waits for the channel.
+	rows, err := tx.Query(ctx, "SELECT campaign_id FROM campaign_channels WHERE channel = $1 AND status = 'sending'", channel)
+	if err != nil {
+		return fmt.Errorf("looking for paused campaigns: %w", err)
+	}
+	campaigns, err := pgx.CollectRows(rows, pgx.RowTo[domain.CampaignID])
+	if err != nil {
+		return fmt.Errorf("looking for paused campaigns: %w", err)
+	}
+	tx.afterCommit(func() {
+		for _, id := range campaigns {
+			obs.Event(obs.Tag(ctx, obs.Campaign(id), obs.Channel(channel)), db.log, "channel_paused",
+				zap.String("reason", string(why.Reason)), zap.Duration("for", wait))
+		}
+	})
+	return nil
+}
+
+// EndTurn implements delivery.SendStore.
+func (db *DB) EndTurn(ctx context.Context, job delivery.Job, channel domain.Channel) error {
+	return db.inTx(ctx, func(tx *transaction) error { return db.continueChain(ctx, tx, job, channel) })
+}
+
+// continueChain is the only end of a send job. The job must be complete before the look at who waits:
+// somebody added in between either is seen here or finds the way free for a job of their own.
+func (db *DB) continueChain(ctx context.Context, tx *transaction, job delivery.Job, channel domain.Channel) error {
+	isOurs, err := river.Current{ID: job.ID, Attempt: job.Attempt}.Complete(ctx, tx)
+	if err != nil || !isOurs {
+		return err
+	}
+	at, isDue, err := nextWork(ctx, tx, channel)
+	if err != nil || at == nil {
+		return err
+	}
+	if isDue { // a database clock slightly ahead of ours would send the job through River's slow scheduler
+		at = &time.Time{}
+	}
+	return db.jobs.Follow(ctx, tx, river.SendArgs{Channel: channel}, *at)
+}
+
+// nextWork finds when the channel has something to do next. nil means never. People wait for the end of a
+// pause; questions about unclear messages do not. Whoever is still on the way when no job runs belongs to
+// an interrupted run and is due at once.
+func nextWork(ctx context.Context, tx *transaction, channel domain.Channel) (at *time.Time, isDue bool, err error) {
+	err = tx.QueryRow(ctx, `SELECT at, coalesce(at <= statement_timestamp(), false) FROM (
+		SELECT least(CASE WHEN work.at IS NOT NULL THEN greatest(work.at, s.paused_until) END,
+			(SELECT d.next_check_at FROM deliveries d WHERE d.channel = s.channel AND d.status = 'unknown'
+				ORDER BY d.next_check_at LIMIT 1),
+			CASE WHEN EXISTS (SELECT 1 FROM deliveries d WHERE d.channel = s.channel AND d.status = 'sending')
+				THEN statement_timestamp() END) AS at
+		FROM channel_state s CROSS JOIN LATERAL (
+			SELECT min(CASE WHEN EXISTS (SELECT 1 FROM deliveries d WHERE d.channel = c.channel
+					AND d.campaign_id = c.campaign_id AND d.status = 'pending' AND d.next_attempt_at IS NULL)
+				THEN statement_timestamp()
+				ELSE (SELECT d.next_attempt_at FROM deliveries d WHERE d.channel = c.channel
+					AND d.campaign_id = c.campaign_id AND d.status = 'pending' AND d.next_attempt_at IS NOT NULL
+					ORDER BY d.next_attempt_at LIMIT 1) END) AS at
+			FROM campaign_channels c WHERE c.channel = s.channel AND c.status = 'sending') work
+		WHERE s.channel = $1) next`, channel).Scan(&at, &isDue)
+	if err != nil {
+		return nil, false, fmt.Errorf("looking for waiting people: %w", err)
+	}
+	return at, isDue, nil
+}
+
+// WakeChannel implements delivery.SendStore.
+func (db *DB) WakeChannel(ctx context.Context, channel domain.Channel) (isWoken bool, err error) {
+	err = db.inTx(ctx, func(tx *transaction) error {
+		isWoken, err = db.wakeChannel(ctx, tx, channel)
+		return err
+	})
+	return isWoken, err
+}
+
+func (db *DB) wakeChannel(ctx context.Context, tx *transaction, channel domain.Channel) (isWoken bool, err error) {
+	at, isDue, err := nextWork(ctx, tx, channel)
+	if err != nil || at == nil {
+		return false, err
+	}
+	args := river.SendArgs{Channel: channel}
+	if !isDue {
+		return false, db.jobs.InsertAt(ctx, tx, args, *at)
+	}
+	return db.jobs.Wake(ctx, tx, args)
+}

@@ -1,0 +1,961 @@
+FROM golang:1.27 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/ cmd/
+COPY internal/ internal/
+RUN CGO_ENABLED=0 go build -trimpath -o /out/ ./cmd/...
+
+FROM alpine:3.23
+RUN apk add --no-cache ca-certificates tzdata && adduser -D -H app
+COPY --from=build /out/ /usr/local/bin/
+USER app
+HEALTHCHECK --interval=2s --timeout=3s --retries=30 CMD wget -qO- http://127.0.0.1:9090/readyz
+module smart-campaign-composer
+
+go 1.27.4
+
+require (
+	github.com/exaring/otelpgx v0.14.0
+	github.com/go-viper/mapstructure/v2 v2.6.0
+	github.com/gofiber/contrib/v3/otel v1.4.1
+	github.com/gofiber/fiber/v3 v3.8.0
+	github.com/google/go-cmp v0.7.0
+	github.com/jackc/pgx/v5 v5.12.0
+	github.com/knadh/koanf/providers/env/v2 v2.0.2
+	github.com/knadh/koanf/v2 v2.4.1
+	github.com/maximhq/bifrost/core v1.21.0
+	github.com/pressly/goose/v3 v3.30.2
+	github.com/prometheus/client_golang v1.25.0
+	github.com/riverqueue/river v0.51.3
+	github.com/riverqueue/river/riverdriver/riverpgxv5 v0.51.3
+	github.com/riverqueue/river/rivertype v0.51.3
+	github.com/riverqueue/rivercontrib/otelriver v0.12.0
+	github.com/testcontainers/testcontainers-go v0.45.0
+	github.com/valkey-io/valkey-go v1.0.81
+	github.com/valkey-io/valkey-go/valkeyotel v1.0.81
+	go.opentelemetry.io/contrib/bridges/otelzap v0.21.1
+	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0
+	go.opentelemetry.io/otel v1.48.0
+	go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp v0.24.0
+	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp v1.48.0
+	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.48.0
+	go.opentelemetry.io/otel/exporters/prometheus v0.70.0
+	go.opentelemetry.io/otel/metric v1.48.0
+	go.opentelemetry.io/otel/sdk v1.48.0
+	go.opentelemetry.io/otel/sdk/log v1.48.0
+	go.opentelemetry.io/otel/sdk/metric v1.48.0
+	go.opentelemetry.io/otel/trace v1.48.0
+	go.opentelemetry.io/proto/otlp v1.11.0
+	go.uber.org/zap v1.28.0
+	go.uber.org/zap/exp v0.3.0
+	google.golang.org/protobuf v1.36.12
+)
+
+require (
+	cloud.google.com/go v0.123.0 // indirect
+	cloud.google.com/go/compute/metadata v0.9.0 // indirect
+	dario.cat/mergo v1.0.2 // indirect
+	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.24.0 // indirect
+	github.com/Azure/azure-sdk-for-go/sdk/azidentity v1.15.0 // indirect
+	github.com/Azure/azure-sdk-for-go/sdk/internal v1.13.0 // indirect
+	github.com/Azure/go-ansiterm v0.0.0-20261006220739-8c912ac31dd4 // indirect
+	github.com/AzureAD/microsoft-authentication-library-for-go v1.10.1 // indirect
+	github.com/Microsoft/go-winio v0.6.4 // indirect
+	github.com/andybalholm/brotli v1.3.0 // indirect
+	github.com/aws/aws-sdk-go-v2 v1.42.0 // indirect
+	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.10 // indirect
+	github.com/aws/aws-sdk-go-v2/config v1.32.14 // indirect
+	github.com/aws/aws-sdk-go-v2/credentials v1.19.14 // indirect
+	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.18.21 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/configsources v1.4.29 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.7.29 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/ini v1.8.6 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/v4a v1.4.22 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.7 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.9.13 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.13.21 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.19.21 // indirect
+	github.com/aws/aws-sdk-go-v2/service/s3 v1.99.0 // indirect
+	github.com/aws/aws-sdk-go-v2/service/signin v1.0.9 // indirect
+	github.com/aws/aws-sdk-go-v2/service/sso v1.30.15 // indirect
+	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.35.19 // indirect
+	github.com/aws/aws-sdk-go-v2/service/sts v1.41.10 // indirect
+	github.com/aws/smithy-go v1.27.1 // indirect
+	github.com/beorn7/perks v1.0.1 // indirect
+	github.com/bytedance/gopkg v0.1.3 // indirect
+	github.com/bytedance/sonic v1.15.3-0.20260730064818-2a36d6da63e2 // indirect
+	github.com/bytedance/sonic/loader v0.5.2 // indirect
+	github.com/canonical/starlark v0.0.0-20260428155828-9a81051fac39 // indirect
+	github.com/cenkalti/backoff/v4 v4.3.0 // indirect
+	github.com/cenkalti/backoff/v7 v7.0.3 // indirect
+	github.com/cespare/xxhash/v2 v2.3.0 // indirect
+	github.com/cloudwego/base64x v0.1.6 // indirect
+	github.com/containerd/errdefs v1.0.0 // indirect
+	github.com/containerd/errdefs/pkg v0.3.0 // indirect
+	github.com/containerd/log v0.1.0 // indirect
+	github.com/containerd/platforms v0.2.1 // indirect
+	github.com/cpuguy83/dockercfg v0.3.2 // indirect
+	github.com/distribution/reference v0.6.0 // indirect
+	github.com/dlclark/regexp2/v2 v2.5.1 // indirect
+	github.com/docker/go-connections v0.8.2 // indirect
+	github.com/docker/go-units v0.5.0 // indirect
+	github.com/ebitengine/purego v0.10.1 // indirect
+	github.com/fasthttp/websocket v1.5.12 // indirect
+	github.com/felixge/httpsnoop v1.1.0 // indirect
+	github.com/go-logr/logr v1.4.4 // indirect
+	github.com/go-logr/stdr v1.2.2 // indirect
+	github.com/go-ole/go-ole v1.3.0 // indirect
+	github.com/gofiber/schema v1.11.3 // indirect
+	github.com/gofiber/utils/v2 v2.6.6 // indirect
+	github.com/golang-jwt/jwt/v5 v5.3.1 // indirect
+	github.com/google/jsonschema-go v0.4.3 // indirect
+	github.com/google/uuid v1.6.0 // indirect
+	github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0 // indirect
+	github.com/jackc/pgpassfile v1.0.0 // indirect
+	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
+	github.com/jackc/puddle/v2 v2.2.3 // indirect
+	github.com/klauspost/compress v1.21.0 // indirect
+	github.com/klauspost/cpuid/v2 v2.3.0 // indirect
+	github.com/knadh/koanf/maps v0.1.2 // indirect
+	github.com/kylelemons/godebug v1.1.0 // indirect
+	github.com/lufia/plan9stats v0.0.0-20260330125221-c963978e514e // indirect
+	github.com/magiconair/properties v1.18.12 // indirect
+	github.com/mark3labs/mcp-go v1.5.0 // indirect
+	github.com/mattn/go-colorable v0.1.16 // indirect
+	github.com/mattn/go-isatty v0.0.24 // indirect
+	github.com/mfridman/interpolate v0.2.0 // indirect
+	github.com/mitchellh/copystructure v1.2.0 // indirect
+	github.com/mitchellh/reflectwalk v1.0.2 // indirect
+	github.com/moby/docker-image-spec v1.3.1 // indirect
+	github.com/moby/go-archive v0.3.3 // indirect
+	github.com/moby/moby/api v1.56.1 // indirect
+	github.com/moby/moby/client v0.6.2 // indirect
+	github.com/moby/patternmatcher v0.6.1 // indirect
+	github.com/moby/sys/sequential v0.7.0 // indirect
+	github.com/moby/sys/user v0.4.1 // indirect
+	github.com/moby/sys/userns v0.1.0 // indirect
+	github.com/moby/term v0.5.2 // indirect
+	github.com/molecule-man/go-brrr v1.3.2-0.20261101111244-7f3bd1ff320b // indirect
+	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
+	github.com/opencontainers/go-digest v1.0.0 // indirect
+	github.com/opencontainers/image-spec v1.1.1 // indirect
+	github.com/pandatix/go-abnf v0.5.5 // indirect
+	github.com/philhofer/fwd v1.2.1 // indirect
+	github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c // indirect
+	github.com/power-devops/perfstat v0.0.0-20240221224432-82ca36839d55 // indirect
+	github.com/prometheus/client_model v0.6.3 // indirect
+	github.com/prometheus/common v0.74.0 // indirect
+	github.com/prometheus/otlptranslator v1.0.0 // indirect
+	github.com/prometheus/procfs v0.23.0 // indirect
+	github.com/riverqueue/river/riverdriver v0.51.3 // indirect
+	github.com/riverqueue/river/rivershared v0.51.3 // indirect
+	github.com/rs/zerolog v1.34.0 // indirect
+	github.com/santhosh-tekuri/jsonschema/v6 v6.0.2 // indirect
+	github.com/savsgio/gotils v0.0.0-20250408102913-196191ec6287 // indirect
+	github.com/shirou/gopsutil/v4 v4.26.6 // indirect
+	github.com/sirupsen/logrus v1.10.2 // indirect
+	github.com/spf13/cast v1.10.0 // indirect
+	github.com/stretchr/testify v1.12.1 // indirect
+	github.com/tidwall/gjson v1.20.0 // indirect
+	github.com/tidwall/match v1.2.0 // indirect
+	github.com/tidwall/pretty v1.2.1 // indirect
+	github.com/tidwall/sjson v1.2.5 // indirect
+	github.com/tiktoken-go/tokenizer v0.10.0 // indirect
+	github.com/tinylib/msgp v1.6.5 // indirect
+	github.com/tklauser/go-sysconf v0.4.0 // indirect
+	github.com/tklauser/numcpus v0.12.0 // indirect
+	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
+	github.com/valyala/bytebufferpool v1.0.0 // indirect
+	github.com/valyala/fasthttp v1.83.0 // indirect
+	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
+	github.com/yusufpapurcu/wmi v1.2.4 // indirect
+	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
+	go.opentelemetry.io/contrib v1.48.0 // indirect
+	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.48.0 // indirect
+	go.opentelemetry.io/otel/log v1.48.0 // indirect
+	go.opentelemetry.io/proto/slim/otlp v1.11.1 // indirect
+	go.uber.org/multierr v1.11.0 // indirect
+	go.yaml.in/yaml/v3 v3.0.6 // indirect
+	golang.org/x/arch v0.23.0 // indirect
+	golang.org/x/crypto v0.62.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
+	golang.org/x/oauth2 v0.38.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
+	golang.org/x/time v0.14.0 // indirect
+	google.golang.org/genproto/googleapis/api v0.0.0-20261202194610-22e8acf14972 // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20261202194610-22e8acf14972 // indirect
+	google.golang.org/grpc v1.85.0 // indirect
+)
+
+// Bifrost builds only with its own fork, and a replace is not passed on to its users.
+replace github.com/mark3labs/mcp-go => github.com/maximhq/mcp-go v0.0.0-20261215100820-0ed7e16d8336
+// Command mock-provider imitates an SMS and email provider.
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"smart-campaign-composer/internal/infrastructure/bootstrap"
+	"smart-campaign-composer/internal/infrastructure/config"
+	"smart-campaign-composer/internal/infrastructure/telemetry"
+	"smart-campaign-composer/internal/mockprovider"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.LoadMockProvider(os.Environ())
+	if err != nil {
+		return err
+	}
+	ctx, stop := bootstrap.SignalContext()
+	defer stop()
+	tel, err := telemetry.Setup(ctx, "mock-provider", cfg.OTLPEndpoint, os.Stdout)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tel.Close(ctx) }()
+	stopInternal, err := bootstrap.StartInternal(ctx, cfg.InternalAddr, tel.Metrics, nil)
+	if err != nil {
+		return err
+	}
+	defer stopInternal()
+	return bootstrap.Run(ctx, mockprovider.New(cfg, tel.Log).Run)
+}
+package e2e
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/cookiejar"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+type progress struct {
+	Status     string `json:"status"`
+	Version    int64  `json:"version"`
+	Generation struct {
+		Status string `json:"status"`
+	} `json:"generation"`
+	Channels []struct {
+		Channel  string    `json:"channel"`
+		Delivery *delivery `json:"delivery"`
+	} `json:"channels"`
+}
+
+type delivery struct {
+	Status string           `json:"status"`
+	Target int64            `json:"target"`
+	Counts map[string]int64 `json:"counts"`
+	Wait   *struct {
+		Reason string `json:"reason"`
+	} `json:"wait"`
+}
+
+// delivery is empty before the channel starts.
+func (p progress) delivery(channel string) delivery {
+	for _, c := range p.Channels {
+		if c.Channel == channel && c.Delivery != nil {
+			return *c.Delivery
+		}
+	}
+	return delivery{}
+}
+
+// waiting is how many people of a channel had no message yet. It is -1 before the channel starts.
+func (p progress) waiting(channel string) int64 {
+	if d := p.delivery(channel); d.Status != "" {
+		return d.Counts["pending"]
+	}
+	return -1
+}
+
+// campaign is one campaign of a new visitor.
+type campaign struct {
+	*testing.T
+	client http.Client
+	url    string
+	id     string
+}
+
+// launchLarge starts sending to thousands of people by both channels, half a minute of work.
+func launchLarge(t *testing.T) *campaign {
+	t.Helper()
+	const large = 3
+	base := baseURL(t)
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &campaign{
+		T: t, client: http.Client{Jar: jar, Timeout: 10 * time.Second},
+		url: base + "/api/campaigns", id: domain.NewGenerationID().String(),
+	}
+	c.call(http.MethodPost, "", `{"prompt":`+example(t, base, large)+`}`)
+	c.waitFor(time.Minute, "the draft", func(p progress) bool { return p.Status == "ready" && p.Generation.Status == "succeeded" })
+	c.call(http.MethodPost, "/"+c.id+"/launch", `{"version":`+strconv.FormatInt(c.now().Version, 10)+`}`)
+	return c
+}
+
+func (c *campaign) now() progress { c.Helper(); return c.call(http.MethodGet, "/"+c.id, "") }
+
+func (c *campaign) call(method, path, body string) (p progress) {
+	c.Helper()
+	request, err := http.NewRequest(method, c.url+path, strings.NewReader(body))
+	if err != nil {
+		c.Fatal(err)
+	}
+	request.Header.Set("Idempotency-Key", c.id)
+	response, err := c.client.Do(request)
+	if err != nil {
+		c.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		c.Fatalf("%s %s: %d", method, path, response.StatusCode)
+	}
+	if err := json.NewDecoder(response.Body).Decode(&p); err != nil {
+		c.Fatal(err)
+	}
+	return p
+}
+
+func (c *campaign) waitFor(within time.Duration, what string, check func(progress) bool) {
+	c.Helper()
+	for end := time.Now().Add(within); ; time.Sleep(250 * time.Millisecond) {
+		p := c.now()
+		if check(p) {
+			return
+		}
+		if time.Now().After(end) {
+			c.Fatalf("gave up after %v waiting for %s: %+v", within, what, p)
+		}
+	}
+}
+package e2e
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// The clock of a virtual machine may jump by seconds. A jump forward opens the next slot too early, so the
+// provider refuses the request. Everybody must still get the message, and only once.
+func TestClock_JumpsLoseAndRepeatNobody(t *testing.T) {
+	baseURL(t)
+	provider := os.Getenv("SCC_E2E_PROVIDER")
+	admin := func(method, path, body string) *http.Response {
+		t.Helper()
+		request, err := http.NewRequest(method, provider+"/admin/"+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.StatusCode >= http.StatusBadRequest {
+			t.Fatalf("%s %s: %d", method, path, response.StatusCode)
+		}
+		return response
+	}
+	// An empty scenario ends the random errors. Only the provider's real limit refuses a request now.
+	for _, channel := range []string{"sms", "email"} {
+		_ = admin(http.MethodPost, "scenario", `{"channel":"`+channel+`"}`).Body.Close()
+	}
+	t.Cleanup(func() { _ = admin(http.MethodDelete, "scenario", "").Body.Close() })
+	db, err := pgx.Connect(t.Context(), os.Getenv("SCC_E2E_DATABASE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close(t.Context()) }()
+	// jump moves the stored times the other way. To the application this is a jump of the clock, and no
+	// other program on the computer notices it.
+	jump := func(by time.Duration) {
+		t.Helper()
+		if _, err := db.Exec(t.Context(), `WITH slots AS (UPDATE channel_state
+				SET next_send_at = next_send_at - $1::interval, paused_until = paused_until - $1::interval)
+			UPDATE river.river_job SET scheduled_at = scheduled_at - $1::interval WHERE state = 'scheduled'`, by); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	c := launchLarge(t)
+	c.waitFor(time.Minute, "both channels to send", func(p progress) bool {
+		return p.delivery("sms").Counts["delivered"] > 0 && p.delivery("email").Counts["delivered"] > 0
+	})
+	const size = 3 * time.Second // as measured on Docker Desktop
+	refused := map[string]bool{}
+	c.waitFor(30*time.Second, "a refused request on both channels", func(p progress) bool {
+		for _, channel := range []string{"sms", "email"} {
+			if wait := p.delivery(channel).Wait; wait != nil && wait.Reason == "rate_limited" {
+				refused[channel] = true
+			}
+		}
+		if len(refused) < 2 {
+			jump(size)
+		}
+		return len(refused) == 2
+	})
+	jump(-size)
+	for _, channel := range []string{"sms", "email"} {
+		if c.now().waiting(channel) <= 0 {
+			t.Fatalf("nobody waits by %s any more, the jumps prove nothing", channel)
+		}
+	}
+	c.waitFor(3*time.Minute, "the end", func(p progress) bool { return p.Status == "completed" })
+
+	response := admin(http.MethodGet, "received", "")
+	defer func() { _ = response.Body.Close() }()
+	var messages []struct {
+		Channel string            `json:"channel"`
+		Tags    map[string]string `json:"tags"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&messages); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.Query(t.Context(), "SELECT id::text FROM deliveries WHERE campaign_id = $1", c.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	people, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, times := map[string]int64{}, map[string]int{}
+	for _, id := range people {
+		times[id] = 0
+	}
+	for _, m := range messages {
+		id := m.Tags["delivery_id"]
+		if _, isOurs := times[id]; !isOurs {
+			continue
+		}
+		if got[m.Channel]++; times[id] == 1 {
+			t.Errorf("%s was sent twice", id)
+		}
+		times[id]++
+	}
+	for _, channel := range []string{"sms", "email"} {
+		d := c.now().delivery(channel)
+		t.Logf("%s: %d people, %v", channel, d.Target, d.Counts)
+		// Somebody may withdraw consent meanwhile.
+		if d.Counts["delivered"] != got[channel] || d.Counts["delivered"]+d.Counts["skipped"] != d.Target {
+			t.Errorf("%s: the provider accepted %d people, the campaign shows %+v", channel, got[channel], d)
+		}
+	}
+}
+package e2e
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"testing"
+	"time"
+)
+
+// With the real settings and nobody helping, a crash stops a channel for two minutes at most.
+func TestCrash_ChannelsGoOnWithinTwoMinutes(t *testing.T) {
+	c := launchLarge(t)
+	full := map[string]int64{}
+	c.waitFor(time.Minute, "both channels to send", func(p progress) bool {
+		for _, channel := range []string{"sms", "email"} {
+			full[channel] = max(full[channel], p.waiting(channel))
+			if p.waiting(channel) < 0 || p.waiting(channel) == full[channel] {
+				return false
+			}
+		}
+		return true
+	})
+	killWorkers(t)
+	killed, before := time.Now(), c.now()
+	for _, channel := range []string{"sms", "email"} {
+		if before.waiting(channel) == 0 {
+			t.Fatalf("nobody waits by %s any more, the crash proves nothing", channel)
+		}
+	}
+	for _, channel := range []string{"sms", "email"} {
+		c.waitFor(2*time.Minute-time.Since(killed), channel+" to go on", func(p progress) bool {
+			return p.waiting(channel) < before.waiting(channel)
+		})
+		t.Logf("%s went on after %v", channel, time.Since(killed).Round(time.Second))
+	}
+}
+
+// killWorkers gives every worker SIGKILL and starts it again. It talks to Docker directly because the
+// test image has no docker command.
+func killWorkers(t *testing.T) {
+	t.Helper()
+	docker := http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", "/var/run/docker.sock")
+		},
+	}}
+	filters := `{"label":["com.docker.compose.project=` + os.Getenv("SCC_E2E_PROJECT") + `","com.docker.compose.service=worker"]}`
+	response, err := docker.Get("http://docker/containers/json?filters=" + url.QueryEscape(filters))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	var workers []struct{ ID string }
+	if err := json.NewDecoder(response.Body).Decode(&workers); err != nil || len(workers) != 3 {
+		t.Fatalf("%d workers, %v", len(workers), err)
+	}
+	for _, action := range []string{"kill", "start"} {
+		for _, w := range workers {
+			answer, err := docker.Post("http://docker/containers/"+w.ID+"/"+action, "", http.NoBody)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = answer.Body.Close()
+			if answer.StatusCode != http.StatusNoContent {
+				t.Fatalf("%s: %d", action, answer.StatusCode)
+			}
+		}
+	}
+}
+package e2e
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// grafana sends the panels' own queries to the running Grafana, as the browser does.
+type grafana struct {
+	*testing.T
+	url    string
+	panels map[string]json.RawMessage // the targets of a panel, by its title
+}
+
+func openDashboard(t *testing.T, uid string) grafana {
+	t.Helper()
+	g := grafana{T: t, url: os.Getenv("SCC_E2E_GRAFANA"), panels: map[string]json.RawMessage{}}
+	status, body := get(t, g.url+"/api/dashboards/uid/"+uid)
+	var found struct {
+		Dashboard struct {
+			Panels []struct {
+				Title   string
+				Targets json.RawMessage
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(body), &found); err != nil || status != http.StatusOK {
+		t.Fatalf("dashboard %s: %d %v", uid, status, err)
+	}
+	for _, p := range found.Dashboard.Panels {
+		g.panels[p.Title] = p.Targets
+	}
+	return g
+}
+
+// rows returns what a panel shows: one map per row, keyed by the column's name.
+func (g grafana) rows(panel, campaign string) (rows []map[string]any) {
+	g.Helper()
+	if g.panels[panel] == nil {
+		g.Fatalf("no panel %q", panel)
+	}
+	targets := strings.ReplaceAll(string(g.panels[panel]), "$campaign", campaign)
+	response, err := http.Post(g.url+"/api/ds/query", "application/json",
+		strings.NewReader(`{"from":"now-1h","to":"now","queries":`+targets+`}`))
+	if err != nil {
+		g.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		g.Fatal(err)
+	}
+	var found struct {
+		Results map[string]struct {
+			Error  string
+			Frames []struct {
+				Schema struct{ Fields []struct{ Name string } }
+				Data   struct{ Values [][]any }
+			}
+		}
+	}
+	if err := json.Unmarshal(body, &found); err != nil || response.StatusCode != http.StatusOK {
+		g.Fatalf("panel %q: %d %.300s", panel, response.StatusCode, body)
+	}
+	for _, result := range found.Results {
+		if result.Error != "" {
+			g.Fatalf("panel %q: %s", panel, result.Error)
+		}
+		for _, frame := range result.Frames {
+			first := len(rows)
+			for column, values := range frame.Data.Values {
+				for i, value := range values {
+					if column == 0 {
+						rows = append(rows, map[string]any{})
+					}
+					rows[first+i][frame.Schema.Fields[column].Name] = value
+				}
+			}
+		}
+	}
+	return rows
+}
+
+// events returns the names on the timeline, oldest first.
+func (g grafana) events(campaign string) (names []string) {
+	g.Helper()
+	rows := g.rows("Zaman çizelgesi", campaign)
+	slices.SortFunc(rows, func(a, b map[string]any) int {
+		return strings.Compare(fmt.Sprint(a["tsNs"]), fmt.Sprint(b["tsNs"]))
+	})
+	for _, row := range rows {
+		labels, _ := row["labels"].(map[string]any)
+		if labels["campaign_id"] != campaign {
+			g.Errorf("a line of another campaign: %v", labels)
+		}
+		names = append(names, fmt.Sprint(labels["event"]))
+	}
+	return names
+}
+
+func sum(rows []map[string]any, column string) (total int64) {
+	for _, row := range rows {
+		n, _ := row[column].(float64)
+		total += int64(n)
+	}
+	return total
+}
+
+func TestDashboard_TellsWhatHappenedToACampaign(t *testing.T) {
+	base := baseURL(t)
+	g := openDashboard(t, "scc-campaign")
+	openDashboard(t, "scc-system")
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := http.Client{Jar: jar, Timeout: 10 * time.Second}
+	call := func(method, path, key, body string) (p progress) {
+		t.Helper()
+		request, err := http.NewRequest(method, base+"/api/campaigns"+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Idempotency-Key", key)
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = response.Body.Close() }()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("%s %s: %d", method, path, response.StatusCode)
+		}
+		if err := json.NewDecoder(response.Body).Decode(&p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	ready := func(id string) (p progress) {
+		t.Helper()
+		for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+			if p = call(http.MethodGet, "/"+id, "", ""); p.Status == "ready" && p.Generation.Status == "succeeded" {
+				return p
+			}
+		}
+		t.Fatalf("campaign %s is %+v", id, p)
+		return p
+	}
+	counted := func(id, status string) (n int64) {
+		t.Helper()
+		for _, c := range call(http.MethodGet, "/"+id, "", "").Channels {
+			if c.Delivery != nil {
+				n += c.Delivery.Counts[status]
+			}
+		}
+		return n
+	}
+	const small, large = 0, 3
+	var ids []string
+	for _, n := range []int{large, small} { // side by side, so their records mix
+		id := domain.NewGenerationID().String()
+		call(http.MethodPost, "", id, `{"prompt":`+example(t, base, n)+`}`)
+		version, err := json.Marshal(ready(id).Version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		call(http.MethodPost, "/"+id+"/launch", "", `{"version":`+string(version)+`}`)
+		ids = append(ids, id)
+	}
+	// Retries wait for minutes, so the test does not wait for the end. It compares while nothing moves.
+	for _, id := range ids {
+		var batches, results []map[string]any
+		var delivered int64
+		isEqual := false
+		for end := time.Now().Add(4 * time.Minute); !isEqual && time.Now().Before(end); time.Sleep(2 * time.Second) {
+			delivered = counted(id, "delivered")
+			batches, results = g.rows("Batch'ler", id), g.rows("Sonuçlar", id)
+			isEqual = delivered > 0 && counted(id, "sending") == 0 && sum(results, "delivered") == delivered &&
+				counted(id, "delivered") == delivered && (id != ids[0] || len(batches) >= 80)
+		}
+		t.Logf("%d batches, %d accepted, %d delivered", len(batches), sum(batches, "accepted"), delivered)
+		if !isEqual {
+			t.Errorf("the results show %d delivered messages, the campaign %d", sum(results, "delivered"), delivered)
+		}
+		if n := sum(batches, "accepted"); n < delivered {
+			t.Errorf("the batches show %d accepted people, fewer than the %d reached", n, delivered)
+		}
+		if calls := g.rows("AI denemeleri", id); len(calls) != 2 {
+			t.Errorf("ai attempts: %v", calls)
+		}
+		want := []string{"created", "rule_ready", "content_ready", "launched", "recipients_prepared"}
+		if events := g.events(id); len(events) < len(want) || !slices.Equal(events[:len(want)], want) {
+			t.Errorf("events: %v", events)
+		}
+	}
+}
+// Package e2e tests the running docker compose setup over HTTP. `make test-e2e` starts it.
+package e2e
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+func baseURL(t *testing.T) string {
+	t.Helper()
+	url := os.Getenv("SCC_E2E_URL")
+	if url == "" {
+		t.Skip("needs docker compose, run make test-e2e")
+	}
+	return url
+}
+
+func get(t *testing.T, url string) (int, string) {
+	t.Helper()
+	response, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response.StatusCode, string(body)
+}
+
+func TestWeb_ReachesAPIAndServesPages(t *testing.T) {
+	url := baseURL(t)
+	if status, body := get(t, url+"/api/meta"); status != http.StatusOK || !strings.Contains(body, `"mode":"test"`) {
+		t.Errorf("meta: %d %s", status, body)
+	}
+	if status, body := get(t, url+"/campaigns/x"); status != http.StatusOK || !strings.Contains(body, "<html") {
+		t.Errorf("a reloaded campaign page: %d %s", status, body)
+	}
+	for _, path := range []string{"/webhooks", "/admin/scenario", "/metrics", "/livez"} {
+		if status, _ := get(t, url+path); status != http.StatusNotFound {
+			t.Errorf("%s is reachable from outside: %d", path, status)
+		}
+	}
+}
+
+// The stream has to pass nginx at once and stay open between two pings.
+func TestWeb_LiveStreamPassesThroughNginx(t *testing.T) {
+	url := baseURL(t)
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := http.Client{Jar: jar, Timeout: time.Minute}
+	id := domain.NewGenerationID().String()
+	request, err := http.NewRequest(http.MethodPost, url+"/api/campaigns", strings.NewReader(`{"prompt":`+firstExample(t, url)+`}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Idempotency-Key", id)
+	created, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = created.Body.Close()
+	if created.StatusCode != http.StatusOK {
+		t.Fatalf("creating answers %d", created.StatusCode)
+	}
+	begin := time.Now()
+	stream, err := client.Get(url + "/api/campaigns/" + id + "/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stream.Body.Close() }()
+	seen := map[string]int{}
+	lines := bufio.NewScanner(stream.Body)
+	lines.Buffer(nil, 1<<20)
+	for seen["ping"] < 2 && lines.Scan() {
+		if name, isEvent := strings.CutPrefix(lines.Text(), "event: "); isEvent {
+			if seen[name]++; name == "state" && seen[name] == 1 && time.Since(begin) > 5*time.Second {
+				t.Errorf("the first state took %v", time.Since(begin))
+			}
+		}
+	}
+	if seen["ping"] < 2 || seen["state"] < 2 || seen["draft"] < 2 {
+		t.Errorf("events after %v: %v, %v", time.Since(begin), seen, lines.Err())
+	}
+}
+
+// Runs last: it uses up the minute's requests of this address. An invented address header must not help.
+func TestWeb_InventedAddressDoesNotPassTheLimit(t *testing.T) {
+	url := baseURL(t)
+	const more = 40 // the default limit is 30
+	for i := range more {
+		request, err := http.NewRequest(http.MethodPost, url+"/api/campaigns", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		invented := fmt.Sprintf("203.0.113.%d", i)
+		for _, name := range []string{"X-Forwarded-For", "X-Real-IP", "Forwarded"} {
+			request.Header.Set(name, invented)
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode == http.StatusTooManyRequests {
+			if response.Header.Get("Retry-After") == "" {
+				t.Error("nginx drops Retry-After")
+			}
+			return
+		}
+	}
+	t.Errorf("%d requests from one address passed", more)
+}
+
+func firstExample(t *testing.T, url string) string { t.Helper(); return example(t, url, 0) }
+
+// example returns the JSON text of a prompt that test mode accepts.
+func example(t *testing.T, url string, n int) string {
+	t.Helper()
+	_, body := get(t, url+"/api/meta")
+	var meta struct {
+		Prompts []struct {
+			Text json.RawMessage `json:"text"`
+		} `json:"example_prompts"`
+	}
+	if err := json.Unmarshal([]byte(body), &meta); err != nil || len(meta.Prompts) <= n {
+		t.Fatalf("%v: %s", err, body)
+	}
+	return string(meta.Prompts[n].Text)
+}
+campaign/
+composer/
+delivery/
+testdata/
+bootstrap/
+config/
+llm/
+postgres/
+provider/
+river/
+telemetry/
+valkey/
+httpapi/
+worker/
+e2e/
+testkit/
+address_block.go  1.1K
+ai_budget.go  502B
+campaign.go  10.4K
+campaign_channel.go  7.0K
+campaign_channel_test.go  2.6K
+catalog.go  2.1K
+channel.go  456B
+consent.go  750B
+content.go  7.8K
+content_test.go  4.8K
+customer.go  1.5K
+delivery.go  4.7K
+errors.go  1.3K
+generation.go  5.5K
+ids.go  2.3K
+result.go  7.1K
+result_test.go  9.3K
+rule.go  12.2K
+rule_test.go  3.4K
+send_chain.go  2.0K
+send_chain_test.go  2.0K
+turn.go  5.1K
+turn_test.go  4.1K
+webhook_event.go  284B
+channel.go  7.3K
+contract.go  3.5K
+server.go  7.5K
+server_test.go  15.3K
+webhook.go  3.0K
+metrics.go  4.3K
+obs.go  5.1K
+ai_test.go  8.5K
+architecture_test.go  4.6K
+blocks_test.go  5.9K
+cancel_test.go  11.0K
+compose_test.go  17.5K
+consent_test.go  7.1K
+crash_test.go  17.0K
+edit_test.go  18.2K
+errors_test.go  23.5K
+eval_cases_test.go  11.3K
+eval_test.go  17.3K
+launch_test.go  16.5K
+live_test.go  16.2K
+models_test.go  5.6K
+process_test.go  3.6K
+provider_test.go  9.3K
+results_test.go  19.6K
+round_trips_test.go  4.7K
+send_test.go  20.6K
+stack_test.go  17.1K
+telemetry_test.go  20.3K
+tracking_test.go  8.3K
+transaction_test.go  8.0K
+claude.go  3.3K
+containers.go  6.7K
+proxy.go  1.9K

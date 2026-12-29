@@ -1,0 +1,929 @@
+package domain
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"slices"
+	"time"
+)
+
+type ChannelStatus string
+
+const (
+	ChannelSending    ChannelStatus = "sending"
+	ChannelCancelling ChannelStatus = "cancelling" // people still wait to be skipped
+	ChannelCancelled  ChannelStatus = "cancelled"
+	ChannelCompleted  ChannelStatus = "completed"
+)
+
+type CancelReason string
+
+const (
+	CancelledByUser   CancelReason = "user"
+	CancelledContent  CancelReason = "content_rejected"
+	CancelledRejected CancelReason = "request_rejected"
+)
+
+// PauseReason is why nothing is sent on a channel for now.
+type PauseReason string
+
+const (
+	PausedRateLimited PauseReason = "rate_limited"
+	PausedUnavailable PauseReason = "unavailable"
+	PausedAuth        PauseReason = "auth"
+)
+
+// Pause stops a channel for all campaigns.
+type Pause struct {
+	Reason PauseReason `json:"reason"`
+	Until  time.Time   `json:"until"`
+}
+
+// CampaignChannelState is the stored form of a CampaignChannel.
+type CampaignChannelState struct {
+	CampaignID   CampaignID
+	Channel      Channel
+	Status       ChannelStatus
+	Target       int64
+	CancelReason *CancelReason
+	FinishedAt   *time.Time
+}
+
+type counter struct {
+	status DeliveryStatus
+	reason string
+}
+
+// CampaignChannel is the sending of one launched campaign on one channel, with its counters.
+type CampaignChannel struct {
+	state  CampaignChannelState
+	stored ChannelStatus     // empty for a new channel
+	counts map[counter]int64 // nil until the counters were read
+	moves  map[counter]int64 // what changed since the channel was read
+	people int               // whose changes are counted
+}
+
+// NewCampaignChannel starts sending to the target. Without anybody it is complete at once.
+func NewCampaignChannel(id CampaignID, channel Channel, target int64, now time.Time) CampaignChannel {
+	c := CampaignChannel{
+		state:  CampaignChannelState{CampaignID: id, Channel: channel, Status: ChannelSending, Target: target},
+		counts: map[counter]int64{},
+	}
+	if target == 0 {
+		c.state.Status, c.state.FinishedAt = ChannelCompleted, &now
+		return c
+	}
+	c.count(Pending, "", target)
+	c.people = int(target)
+	return c
+}
+
+func RestoreCampaignChannel(s CampaignChannelState) (CampaignChannel, error) {
+	c := CampaignChannel{state: s, stored: s.Status}
+	isCancelled := s.Status == ChannelCancelling || s.Status == ChannelCancelled
+	if isCancelled != (s.CancelReason != nil) || c.IsOpen() != (s.FinishedAt == nil) {
+		return CampaignChannel{}, fmt.Errorf("campaign %s: %s status %s contradicts its fields", s.CampaignID, s.Channel, s.Status)
+	}
+	return c, nil
+}
+
+// ReadCounters takes over the stored counters. A channel can end only after it.
+func (c *CampaignChannel) ReadCounters(counts []StatusCount) {
+	c.counts = make(map[counter]int64, len(counts))
+	for _, n := range counts {
+		c.counts[counter{n.Status, n.Reason}] = n.Count
+	}
+}
+
+// IsCounted tells whether the counters are known.
+func (c CampaignChannel) IsCounted() bool { return c.counts != nil }
+
+func (c CampaignChannel) State() CampaignChannelState { return c.state }
+
+// IsChanged tells whether the channel itself, not only its counters, has to be saved.
+func (c CampaignChannel) IsChanged() bool { return c.state.Status != c.stored }
+
+func (c *CampaignChannel) count(status DeliveryStatus, reason string, n int64) {
+	if c.moves == nil {
+		c.moves = map[counter]int64{}
+	}
+	c.moves[counter{status, reason}] += n
+}
+
+// Settle moves the counters by exactly what changed between the two states of the same people.
+func (c *CampaignChannel) Settle(before, after []Delivery) error {
+	if len(before) != len(after) {
+		return fmt.Errorf("campaign %s: %d people became %d", c.state.CampaignID, len(before), len(after))
+	}
+	for i, old := range before {
+		d := after[i]
+		if d.ID != old.ID || d.CampaignID != c.state.CampaignID || d.Channel != c.state.Channel {
+			return fmt.Errorf("campaign %s: delivery %s does not belong to its %s channel", c.state.CampaignID, d.ID, c.state.Channel)
+		}
+		c.count(old.Status, old.Reason, -1)
+		c.count(d.Status, d.Reason, 1)
+	}
+	c.people += len(after)
+	return nil
+}
+
+// SettleAll moves the counters of people who all got the same end. It takes how they were counted before.
+func (c *CampaignChannel) SettleAll(before []StatusCount, end Ending) {
+	for _, n := range before {
+		c.count(n.Status, n.Reason, -n.Count)
+		c.count(end.Status, end.Reason, n.Count)
+		c.people += int(n.Count)
+	}
+}
+
+// Settled is the number of people whose changes the counters contain.
+func (c CampaignChannel) Settled() int { return c.people }
+
+// Moves lists the counters that changed, always in the same order.
+func (c CampaignChannel) Moves() []StatusCount {
+	list := make([]StatusCount, 0, len(c.moves))
+	for _, key := range slices.SortedFunc(maps.Keys(c.moves), func(a, b counter) int {
+		return cmp.Or(cmp.Compare(a.status, b.status), cmp.Compare(a.reason, b.reason))
+	}) {
+		if n := c.moves[key]; n != 0 {
+			list = append(list, StatusCount{Status: key.status, Reason: key.reason, Count: n})
+		}
+	}
+	return list
+}
+
+// IsDone tells whether an open channel has nothing left to do. A sent SMS may still come back for a retry;
+// an email may not, and neither may anything on a cancelled channel.
+func (c CampaignChannel) IsDone() bool {
+	if !c.IsOpen() || c.counts == nil {
+		return false
+	}
+	return !slices.ContainsFunc(c.current(), func(n StatusCount) bool {
+		switch n.Status {
+		case Pending, Sending, Unknown:
+			return n.Count > 0
+		case ProviderSent:
+			return n.Count > 0 && c.state.Channel == SMS && c.IsSending()
+		case Delivered, Failed, Skipped, Unconfirmed:
+		}
+		return false
+	})
+}
+
+// current are the stored counters with everything that changed since.
+func (c CampaignChannel) current() []StatusCount {
+	all := maps.Clone(c.counts)
+	for key, n := range c.moves {
+		all[key] += n
+	}
+	counts := make([]StatusCount, 0, len(all))
+	for key, n := range all {
+		counts = append(counts, StatusCount{Status: key.status, Reason: key.reason, Count: n})
+	}
+	return counts
+}
+
+// CloseIfDone ends the channel once nothing is left to do and reports whether it did.
+func (c *CampaignChannel) CloseIfDone(now time.Time) bool {
+	if !c.IsDone() {
+		return false
+	}
+	c.state.FinishedAt = &now
+	if c.IsSending() {
+		c.state.Status = ChannelCompleted
+	} else {
+		c.state.Status = ChannelCancelled
+	}
+	return true
+}
+
+// IsOpen tells whether there is still work to do.
+func (c CampaignChannel) IsOpen() bool {
+	return c.state.Status == ChannelSending || c.state.Status == ChannelCancelling
+}
+
+// IsSending tells whether new messages may leave.
+func (c CampaignChannel) IsSending() bool { return c.state.Status == ChannelSending }
+
+// Cancel stops the channel. People already on the way still get their result.
+func (c *CampaignChannel) Cancel(reason CancelReason) {
+	if c.IsSending() {
+		c.state.Status, c.state.CancelReason = ChannelCancelling, &reason
+	}
+}
+
+// CancelByUser stops the channel for good. Asking again changes nothing, and reports so.
+func (c *CampaignChannel) CancelByUser() (isChanged bool, err error) {
+	switch c.state.Status {
+	case ChannelSending:
+		c.Cancel(CancelledByUser)
+		return true, nil
+	case ChannelCancelling, ChannelCancelled:
+		return false, nil
+	case ChannelCompleted:
+	}
+	return false, ErrChannelStateChanged
+}
+package domain
+
+import (
+	"slices"
+	"time"
+)
+
+type ResultStatus string
+
+const (
+	ResultSent        ResultStatus = "sent" // the provider knows the message but not its end
+	ResultDelivered   ResultStatus = "delivered"
+	ResultUndelivered ResultStatus = "undelivered"
+	ResultFailed      ResultStatus = "failed"
+	ResultDeferred    ResultStatus = "deferred"
+	ResultSpamReport  ResultStatus = "spamreport"
+)
+
+// Result is what the provider reports about one message, by webhook or when asked.
+type Result struct {
+	Delivery DeliveryID
+	Batch    BatchID
+	Status   ResultStatus
+	Code     string // the provider's error code, empty without an error
+}
+
+// Report is a result whose error code got its meaning.
+type Report struct {
+	Result
+
+	Reason FailReason // counts for a failure only
+	IsStop bool       // the person wants no more messages
+}
+
+// ResultEffects is everything a set of results changes in one campaign channel.
+type ResultEffects struct {
+	Rows        []Delivery // all rows, changed or not
+	OptOuts     []Consent  // withdrawn
+	Faults      []AddressBlock
+	Reached     []CustomerID // a delivery proves that the address works
+	Unknown     []Result     // results with a code we do not know
+	Applied     int
+	NeedsRetry  bool
+	FailedBatch []BatchID // batches in which somebody failed now
+}
+
+// ApplyResults decides what results mean for the rows they belong to. Results come late, twice and in
+// any order, so each one is judged against the state it finds.
+func ApplyResults(ch CampaignChannel, rows []Delivery, reports []Report, waits []time.Duration, now time.Time) ResultEffects {
+	e := ResultEffects{Rows: slices.Clone(rows)}
+	position := make(map[DeliveryID]int, len(rows))
+	for i, d := range rows {
+		position[d.ID] = i
+	}
+	for _, r := range reports {
+		if i, ok := position[r.Delivery]; ok {
+			e.apply(ch, &e.Rows[i], r, waits, now)
+		}
+	}
+	return e
+}
+
+func (e *ResultEffects) apply(ch CampaignChannel, d *Delivery, r Report, waits []time.Duration, now time.Time) {
+	// Whoever does not want messages is heard whatever became of the message.
+	isStop := r.IsStop && (r.Status == ResultUndelivered || r.Status == ResultFailed)
+	if isStop || r.Status == ResultSpamReport {
+		e.OptOuts = append(e.OptOuts, Consent{CustomerID: d.CustomerID, Channel: ch.state.Channel})
+	}
+	switch r.Status {
+	case ResultSent, ResultDeferred:
+		if d.Status == Unknown && *d.BatchID == r.Batch {
+			*d = d.accepted(ch.state.Channel, now)
+		}
+		return
+	case ResultSpamReport:
+		return
+	case ResultDelivered:
+		if d.isFinal() {
+			return
+		}
+		*d = d.confirmed(now).become(Delivered, "")
+		e.Reached = append(e.Reached, d.CustomerID)
+		e.Applied++
+		return
+	case ResultUndelivered, ResultFailed:
+	}
+	// A failure counts only for the attempt it belongs to, and only once.
+	if d.isFinal() || d.Status == Pending || d.BatchID == nil || *d.BatchID != r.Batch {
+		return
+	}
+	e.Applied++
+	if isStop {
+		*d = d.confirmed(now).Skipped(ConsentRevoked)
+		return
+	}
+	reason := r.Reason
+	if reason == UnrecognizedError {
+		e.Unknown = append(e.Unknown, r.Result)
+	}
+	if reason.IsAddressFault() {
+		e.Faults = append(e.Faults, AddressBlock{
+			CustomerID: d.CustomerID, Channel: ch.state.Channel, Reason: reason, ProviderCode: r.Code, CampaignID: ch.state.CampaignID,
+		})
+	}
+	isLate := d.Status == Unconfirmed
+	*d = d.confirmed(now)
+	if reason == Unreachable && ch.IsSending() && !isLate && d.Attempts <= len(waits) {
+		wait := waits[d.Attempts-1]
+		*d = d.become(Pending, ReasonRetry)
+		d.NextAttemptAt = new(now.Add(wait))
+		e.NeedsRetry = true
+		return
+	}
+	*d = d.Failed(reason)
+	if !slices.Contains(e.FailedBatch, r.Batch) {
+		e.FailedBatch = append(e.FailedBatch, r.Batch)
+	}
+}
+
+// JudgeBatch reacts to a batch in which everybody failed for the same reason. After the first delivery
+// the text is known to be fine, and only the user may stop the channel. It needs the channel's counters.
+func (c CampaignChannel) JudgeBatch(batch []StatusCount) (cancel *CancelReason, pause *Interruption) {
+	if !c.IsCounted() || len(batch) != 1 || batch[0].Status != Failed {
+		return nil, nil
+	}
+	reason, isWaiting := FailReason(batch[0].Reason), false
+	for _, c := range c.current() {
+		if c.Status == Delivered && c.Count > 0 {
+			return nil, nil
+		}
+		isWaiting = isWaiting || c.Status == Pending && c.Count > 0
+	}
+	switch {
+	case reason == ContentRejected:
+		return new(CancelledContent), nil
+	case reason == UnrecognizedError && isWaiting:
+		return nil, &Interruption{Reason: PausedUnavailable, AtLeast: unclearPause}
+	default:
+		return nil, nil
+	}
+}
+
+const (
+	// Messages still without a result after this time stay unconfirmed.
+	smsGiveUp    = time.Hour
+	emailGiveUp  = 72 * time.Hour
+	longestCheck = time.Hour
+	askAgain     = 50 * time.Second // due again in the next minute's run
+)
+
+// Ask moves on the messages of a batch the provider was asked about, once its answer is applied.
+func (e *ResultEffects) Ask(ch CampaignChannel, batch BatchID, isAnswered bool, now time.Time) {
+	for i, d := range e.Rows {
+		if d.BatchID == nil || *d.BatchID != batch {
+			continue
+		}
+		e.Rows[i] = d.asked(ch, isAnswered, now)
+		e.NeedsRetry = e.NeedsRetry || d.Status == Unknown && e.Rows[i].Status == Pending
+	}
+}
+
+func (d Delivery) asked(ch CampaignChannel, isAnswered bool, now time.Time) Delivery {
+	switch d.Status {
+	case ProviderSent:
+		return d.checked(ch.state.Channel, isAnswered, now)
+	case Unknown:
+		if isAnswered {
+			return d.notFound(ch, now)
+		}
+		return d.unheard(now)
+	default:
+		return d
+	}
+}
+
+const (
+	questionsUntilLost = 2
+	mostResends        = 2
+	unknownGiveUp      = time.Hour
+)
+
+// notFound is an unclear message the provider does not know. It may only be late, so it is asked about
+// twice before the message goes out again.
+func (d Delivery) notFound(ch CampaignChannel, now time.Time) Delivery {
+	if d.NotFoundAnswers++; d.NotFoundAnswers < questionsUntilLost {
+		d.NextCheckAt = new(now.Add(unknownFirstCheck))
+		return d
+	}
+	if d.AmbiguousAttempts++; d.AmbiguousAttempts > mostResends {
+		return d.Failed(UnknownOutcome)
+	}
+	return d.returned(ch, now)
+}
+
+// unheard is an unclear message after a question without an answer. Without one it is never sent again.
+func (d Delivery) unheard(now time.Time) Delivery {
+	sent := d.BatchID.Time()
+	end := sent.Add(unknownGiveUp)
+	if !now.Before(end) {
+		return d.become(Unconfirmed, ReasonNoResult)
+	}
+	next := now.Add(max(unknownFirstCheck, now.Sub(sent)))
+	if next.After(end) {
+		next = end
+	}
+	d.NextCheckAt = &next
+	return d
+}
+
+// checked is a message without a result after the provider was asked. The time between two answered
+// questions doubles; an unanswered one is asked again soon. The last one falls on the moment we give up.
+func (d Delivery) checked(channel Channel, isAnswered bool, now time.Time) Delivery {
+	first, giveUp := smsFirstCheck, smsGiveUp
+	if channel == Email {
+		first, giveUp = emailFirstCheck, emailGiveUp
+	}
+	end := d.ProviderSentAt.Add(giveUp)
+	if !now.Before(end) {
+		return d.become(Unconfirmed, ReasonNoResult)
+	}
+	wait := askAgain
+	if isAnswered {
+		wait = min(now.Sub(*d.ProviderSentAt)+first, longestCheck)
+	}
+	next := now.Add(wait)
+	if next.After(end) {
+		next = end
+	}
+	d.NextCheckAt = &next
+	return d
+}
+
+// ExpireAfter is how long after the launch people wait for their first or next attempt.
+const ExpireAfter = 24 * time.Hour
+package domain
+
+import (
+	"slices"
+	"time"
+
+	"smart-campaign-composer/internal/retry"
+)
+
+const (
+	// TurnSize is the most people in one request and, with one request per second, the channel's limit.
+	TurnSize = 100
+	// retryShare is the part of a turn kept for people who were tried before.
+	retryShare = 10
+)
+
+// ShareTurn divides a turn between first messages and retries. Places one side leaves go to the other.
+func ShareTurn(first, retries []DeliveryID) []DeliveryID {
+	retryPlaces := max(retryShare, TurnSize-len(first))
+	retries = retries[:min(len(retries), retryPlaces)]
+	first = first[:min(len(first), TurnSize-len(retries))]
+	return slices.Concat(first, retries)
+}
+
+// Recipient is a claimed person with everything the last check needs, as the database sees it now.
+type Recipient struct {
+	Delivery    Delivery
+	IsAllowed   bool
+	IsBlocked   bool
+	MatchesRule bool
+	Address     string
+	FirstName   string
+	LastName    string
+}
+
+// CheckRecipients is the last decision before a message leaves.
+func CheckRecipients(people []Recipient, batch BatchID, includeBlocked, isTextReady bool) []Delivery {
+	rows := make([]Delivery, len(people))
+	for i, p := range people {
+		switch {
+		case !p.IsAllowed:
+			rows[i] = p.Delivery.Skipped(ConsentRevoked)
+		case p.IsBlocked && !includeBlocked:
+			rows[i] = p.Delivery.Skipped(AddressBlocked)
+		case !p.MatchesRule:
+			rows[i] = p.Delivery.Skipped(RuleMismatch)
+		case !isTextReady:
+			rows[i] = p.Delivery.Failed(UnresolvedVariable)
+		default:
+			rows[i] = p.Delivery.claimed(batch)
+		}
+	}
+	return rows
+}
+
+type OutcomeKind string
+
+const (
+	NotSent          OutcomeKind = "not_sent" // we gave the request up ourselves
+	Accepted         OutcomeKind = "accepted"
+	RateLimited      OutcomeKind = "rate_limited"
+	Unavailable      OutcomeKind = "unavailable"
+	AuthFailed       OutcomeKind = "auth_failed"
+	Misconfigured    OutcomeKind = "misconfigured" // the whole request was refused, and we do not know why
+	RecipientInvalid OutcomeKind = "recipient_invalid"
+	RequestRejected  OutcomeKind = "request_rejected"
+	Unanswered       OutcomeKind = "unknown"
+)
+
+// Outcome is what the provider said about one request.
+type Outcome struct {
+	Kind        OutcomeKind
+	OperationID string        // only when accepted, and even then not always known
+	RetryAfter  time.Duration // zero when the provider named no time
+	Refused     []DeliveryID  // only for RecipientInvalid
+}
+
+// Interruption stops a channel for all campaigns.
+type Interruption struct {
+	Reason PauseReason
+	// AtLeast is the time the provider asked for, or our fixed one.
+	AtLeast time.Duration
+	// FirstBackoff doubles after every failure in a row, up to a minute. Zero waits AtLeast every time.
+	FirstBackoff time.Duration
+	// Tolerated is how many failures in a row are counted before the channel stops.
+	Tolerated int
+}
+
+const (
+	limitBackoff   = 5 * time.Second // for a limit without a time
+	outageBackoff  = 2 * time.Second
+	unclearBackoff = 10 * time.Second
+	longestBackoff = time.Minute
+	unclearPause   = time.Minute
+)
+
+// Backoff returns the wait without jitter after so many failures in a row, this one included. It is zero
+// for a tolerated failure.
+func (i Interruption) Backoff(failures int) time.Duration {
+	if failures <= i.Tolerated {
+		return 0
+	}
+	return max(i.AtLeast, retry.Backoff(i.FirstBackoff, longestBackoff, failures-i.Tolerated))
+}
+
+// TurnResult is everything one answer changes.
+type TurnResult struct {
+	Rows         []Delivery
+	Interruption *Interruption
+	Cancel       *CancelReason
+	// IsHealthy ends a series of failures.
+	IsHealthy bool
+}
+
+// CloseTurn decides what the provider's answer means for the people of the batch.
+func CloseTurn(ch CampaignChannel, rows []Delivery, o Outcome, now time.Time) TurnResult {
+	each := func(change func(Delivery) Delivery) []Delivery {
+		changed := make([]Delivery, len(rows))
+		for i, d := range rows {
+			changed[i] = change(d)
+		}
+		return changed
+	}
+	giveBack := func(d Delivery) Delivery { return d.returned(ch, now) }
+	switch o.Kind {
+	case Accepted:
+		return TurnResult{IsHealthy: true, Rows: each(func(d Delivery) Delivery { return d.accepted(ch.state.Channel, now) })}
+	case NotSent:
+		return TurnResult{Rows: each(giveBack)}
+	case RateLimited:
+		pause := Interruption{Reason: PausedRateLimited, AtLeast: o.RetryAfter}
+		if o.RetryAfter == 0 {
+			pause.FirstBackoff = limitBackoff
+		}
+		return TurnResult{Rows: each(giveBack), Interruption: &pause}
+	case Unavailable:
+		return TurnResult{Rows: each(giveBack), Interruption: &Interruption{
+			Reason: PausedUnavailable, AtLeast: o.RetryAfter, FirstBackoff: outageBackoff,
+		}}
+	case AuthFailed:
+		return TurnResult{Rows: each(giveBack), Interruption: &Interruption{Reason: PausedAuth, AtLeast: unclearPause}}
+	case Misconfigured:
+		return TurnResult{Rows: each(giveBack), Interruption: &Interruption{Reason: PausedUnavailable, AtLeast: unclearPause}}
+	case RecipientInvalid:
+		return TurnResult{IsHealthy: true, Rows: each(func(d Delivery) Delivery {
+			if slices.Contains(o.Refused, d.ID) {
+				return d.Failed(RecipientRejected)
+			}
+			return giveBack(d)
+		})}
+	case RequestRejected:
+		return TurnResult{
+			IsHealthy: true, Cancel: new(CancelledRejected),
+			Rows: each(func(d Delivery) Delivery { return d.Skipped(ChannelStopped) }),
+		}
+	default:
+		// One lost answer says little about the provider. A series of them would use up the resends of
+		// healthy people, so the third one stops the channel. After the pause a single request tries again.
+		return TurnResult{
+			Rows:         each(func(d Delivery) Delivery { return d.unanswered(now) }),
+			Interruption: &Interruption{Reason: PausedUnavailable, FirstBackoff: unclearBackoff, Tolerated: 2},
+		}
+	}
+}
+package domain
+
+import (
+	"time"
+
+	"smart-campaign-composer/internal/retry"
+)
+
+// SendChainState is the stored form of a SendChain.
+type SendChainState struct {
+	Channel     Channel
+	PauseReason *PauseReason
+	PausedUntil *time.Time
+	Failures    int // in a row
+}
+
+// SendChain is the sending on one channel, shared by all campaigns.
+type SendChain struct{ state SendChainState }
+
+func RestoreSendChain(s SendChainState) SendChain { return SendChain{state: s} }
+
+func (c SendChain) State() SendChainState { return c.state }
+
+// Interrupt counts a failure and pauses the chain unless the failure is tolerated. A new pause never
+// shortens an old one: isPaused is false when the old one stays.
+func (c *SendChain) Interrupt(why Interruption, now time.Time) (wait time.Duration, isPaused bool) {
+	c.state.Failures++
+	if c.state.Failures <= why.Tolerated {
+		return 0, false
+	}
+	wait = retry.WithJitter(why.Backoff(c.state.Failures))
+	until := now.Add(wait)
+	if c.state.PausedUntil != nil && !c.state.PausedUntil.Before(until) {
+		return wait, false
+	}
+	c.state.PauseReason, c.state.PausedUntil = &why.Reason, &until
+	return wait, true
+}
+
+// ChainWork is what waits on a channel.
+type ChainWork struct {
+	Now       time.Time
+	HasFirst  bool       // somebody waits for the first attempt
+	NextRetry *time.Time // the earliest second attempt
+	NextCheck *time.Time // the earliest question about an unclear message
+	// HasStranded tells that people are on the way although no job runs: their run was interrupted.
+	HasStranded bool
+}
+
+// Next finds when the chain has something to do. People wait for the end of a pause; questions about
+// unclear messages and interrupted runs do not.
+func (c SendChain) Next(w ChainWork) (at time.Time, isAny bool) {
+	consider := func(moment time.Time) {
+		if !isAny || moment.Before(at) {
+			at, isAny = moment, true
+		}
+	}
+	afterPause := func(moment time.Time) time.Time {
+		if c.state.PausedUntil != nil && c.state.PausedUntil.After(moment) {
+			return *c.state.PausedUntil
+		}
+		return moment
+	}
+	if w.HasFirst {
+		consider(afterPause(w.Now))
+	}
+	if w.NextRetry != nil {
+		consider(afterPause(*w.NextRetry))
+	}
+	if w.NextCheck != nil {
+		consider(*w.NextCheck)
+	}
+	if w.HasStranded {
+		consider(w.Now)
+	}
+	return at, isAny
+}
+	if err != nil {
+		return fmt.Errorf("reverting consents: %w", err)
+	}
+	return nil
+}
+
+// WithdrawConsents implements delivery.Tx. It also renews the time of a consent that is closed already, so
+// the toggler cannot open it.
+func (tx *transaction) WithdrawConsents(ctx context.Context, consents []domain.Consent) error {
+	if err := tx.enter(atConsents); err != nil {
+		return err
+	}
+	customers, channels := make([]domain.CustomerID, len(consents)), make([]domain.Channel, len(consents))
+	for i, c := range consents {
+		customers[i], channels[i] = c.CustomerID, c.Channel
+	}
+	if _, err := tx.Exec(ctx, `WITH locked AS (SELECT customer_id, channel FROM customer_consents
+			WHERE (customer_id, channel) IN (SELECT * FROM unnest($1::bigint[], $2::text[]))
+			ORDER BY customer_id, channel FOR NO KEY UPDATE)
+		UPDATE customer_consents k SET allowed = false, updated_at = clock_timestamp()
+		FROM locked WHERE k.customer_id = locked.customer_id AND k.channel = locked.channel`, customers, channels); err != nil {
+		return fmt.Errorf("closing consents: %w", err)
+	}
+	return nil
+}
+package valkey
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/valkey-io/valkey-go"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+const receiptLife = 24 * time.Hour
+
+// Receipts keeps the provider's operation id of every accepted batch. A record proves the acceptance,
+// a missing one proves nothing.
+type Receipts struct{ client valkey.Client }
+
+func NewReceipts(client valkey.Client) *Receipts { return &Receipts{client: client} }
+
+func receiptKey(batch domain.BatchID) string { return fmt.Sprintf("send:{%s}", batch) }
+
+func (r *Receipts) Note(ctx context.Context, batch domain.BatchID, operationID string) error {
+	err := r.client.Do(ctx, r.client.B().Set().Key(receiptKey(batch)).Value(operationID).Ex(receiptLife).Build()).Error()
+	if err != nil {
+		return failed(ctx, "writing receipt", err)
+	}
+	return nil
+}
+
+func (r *Receipts) Find(ctx context.Context, batch domain.BatchID) (operationID string, isFound bool, err error) {
+	operationID, err = r.client.Do(ctx, r.client.B().Get().Key(receiptKey(batch)).Build()).ToString()
+	if valkey.IsValkeyNil(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, failed(ctx, "reading receipt", err)
+	}
+	return operationID, true, nil
+}
+package gate
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"go.uber.org/zap"
+)
+
+type killAnswer struct {
+	Containers []string  `json:"containers"`
+	ReopenAt   time.Time `json:"reopen_at"`
+}
+
+type statusAnswer struct {
+	IsDockerAvailable bool              `json:"is_docker_available"`
+	Containers        []containerStatus `json:"containers"`
+}
+
+func (g *Gate) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /kill", g.handleKill)
+	mux.HandleFunc("POST /open", g.handleOpen)
+	mux.HandleFunc("GET /status", g.handleStatus)
+	// The private network is the main guard. On Linux a browser on the same computer can still reach a
+	// container by its address, so requests from web pages are refused. A page whose own name was pointed
+	// at that address passes the origin check, but not the check of the name.
+	return onlyByName(http.NewCrossOriginProtection().Handler(mux))
+}
+
+// onlyByName serves requests that call the gate by its name in Compose.
+func onlyByName(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if name, _, _ := strings.Cut(r.Host, ":"); name != "gate" {
+			http.Error(w, "unknown host", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Serve answers until ctx ends.
+func (g *Gate) Serve(ctx context.Context) error {
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", g.cfg.HTTPAddr)
+	if err != nil {
+		return fmt.Errorf("listening on %s: %w", g.cfg.HTTPAddr, err)
+	}
+	server := &http.Server{Handler: g.handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second}
+	defer context.AfterFunc(ctx, func() { _ = server.Close() })()
+	if err := server.Serve(listener); ctx.Err() == nil {
+		return fmt.Errorf("serving http: %w", err)
+	}
+	return nil
+}
+
+func (g *Gate) handleKill(w http.ResponseWriter, r *http.Request) {
+	const maxBody = 1 << 10
+	var t target
+	err := json.UnmarshalRead(http.MaxBytesReader(w, r.Body, maxBody), &t, json.RejectUnknownMembers(true))
+	if err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	// A caller that leaves must not stop the work halfway. The Docker client has its own time limit.
+	ids, reopenAt, err := g.kill(context.WithoutCancel(r.Context()), t)
+	if err != nil {
+		g.refuse(w, err)
+		return
+	}
+	writeJSON(w, killAnswer{Containers: ids, ReopenAt: reopenAt})
+}
+
+func (g *Gate) handleOpen(w http.ResponseWriter, r *http.Request) {
+	if err := g.openAll(context.WithoutCancel(r.Context())); err != nil {
+		g.refuse(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleStatus answers 200 without Docker too: that is a normal way to run the application.
+func (g *Gate) handleStatus(w http.ResponseWriter, r *http.Request) {
+	containers, err := g.status(r.Context())
+	if err != nil {
+		g.log.Debug("docker is not available", zap.Error(err))
+		writeJSON(w, statusAnswer{Containers: []containerStatus{}})
+		return
+	}
+	writeJSON(w, statusAnswer{IsDockerAvailable: true, Containers: containers})
+}
+
+func (g *Gate) refuse(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errNotAllowed):
+		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+	case errors.Is(err, errNotRunning):
+		http.Error(w, err.Error(), http.StatusConflict)
+	default:
+		g.log.Warn("docker request failed", zap.Error(err))
+		http.Error(w, "docker is not available", http.StatusServiceUnavailable)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.MarshalWrite(w, body)
+}
+module smart-campaign-composer
+
+go 1.27.4
+
+require (
+	github.com/exaring/otelpgx v0.14.0
+	github.com/go-viper/mapstructure/v2 v2.6.0
+	github.com/gofiber/contrib/v3/otel v1.4.1
+	github.com/gofiber/fiber/v3 v3.8.0
+	github.com/google/go-cmp v0.7.0
+	github.com/jackc/pgx/v5 v5.12.0
+	github.com/knadh/koanf/providers/env/v2 v2.0.2
+	github.com/knadh/koanf/v2 v2.4.1
+	github.com/maximhq/bifrost/core v1.21.0
+	github.com/moby/moby/api v1.56.1
+	github.com/pressly/goose/v3 v3.30.2
+	github.com/prometheus/client_golang v1.25.0
+	github.com/riverqueue/river v0.51.3
+	github.com/riverqueue/river/riverdriver/riverpgxv5 v0.51.3
+	github.com/riverqueue/river/rivertype v0.51.3
+	github.com/riverqueue/rivercontrib/otelriver v0.12.0
+	github.com/testcontainers/testcontainers-go v0.45.0
+	github.com/valkey-io/valkey-go v1.0.81
+	github.com/valkey-io/valkey-go/valkeyotel v1.0.81
+	go.opentelemetry.io/contrib/bridges/otelzap v0.21.1
+	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0
+	go.opentelemetry.io/otel v1.48.0
+	go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp v0.24.0
+	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp v1.48.0
+	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.48.0
+	go.opentelemetry.io/otel/exporters/prometheus v0.70.0
+	go.opentelemetry.io/otel/metric v1.48.0
+	go.opentelemetry.io/otel/sdk v1.48.0
+	go.opentelemetry.io/otel/sdk/log v1.48.0
+	go.opentelemetry.io/otel/sdk/metric v1.48.0
+	go.opentelemetry.io/otel/trace v1.48.0
+	go.opentelemetry.io/proto/otlp v1.11.0
+	go.uber.org/zap v1.28.0
+	go.uber.org/zap/exp v0.3.0
+	go.yaml.in/yaml/v3 v3.0.6
+	google.golang.org/protobuf v1.36.12
+)
+
+require (
+	cloud.google.com/go v0.123.0 // indirect
+	cloud.google.com/go/compute/metadata v0.9.0 // indirect
+	dario.cat/mergo v1.0.2 // indirect
+24
+24 16294359040

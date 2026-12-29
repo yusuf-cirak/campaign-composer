@@ -1,0 +1,710 @@
+  1 │ package domain
+  2 │ 
+  3 │ import (
+  4 │ 	"slices"
+  5 │ 	"time"
+  6 │ )
+  7 │ 
+  8 │ type ResultStatus string
+  9 │ 
+ 10 │ const (
+ 11 │ 	ResultSent        ResultStatus = "sent" // the provider knows the message but not its end
+ 12 │ 	ResultDelivered   ResultStatus = "delivered"
+ 13 │ 	ResultUndelivered ResultStatus = "undelivered"
+ 14 │ 	ResultFailed      ResultStatus = "failed"
+ 15 │ 	ResultDeferred    ResultStatus = "deferred"
+ 16 │ 	ResultSpamReport  ResultStatus = "spamreport"
+ 17 │ )
+ 18 │ 
+ 19 │ // Result is what the provider reports about one message, by webhook or when asked.
+ 20 │ type Result struct {
+ 21 │ 	Delivery DeliveryID
+ 22 │ 	Batch    BatchID
+ 23 │ 	Status   ResultStatus
+ 24 │ 	Code     string // the provider's error code, empty without an error
+ 25 │ }
+ 26 │ 
+ 27 │ const codeStop = "21610"
+ 28 │ 
+ 29 │ // failReasons gives the provider's codes a meaning. Everything else is unrecognized.
+ 30 │ var failReasons = map[Channel]map[string]FailReason{
+ 31 │ 	SMS: {
+ 32 │ 		"30003": Unreachable, "30005": UnknownNumber, "30006": Landline, "30007": ContentRejected,
+ 33 │ 		"21211": InvalidFormat, "21614": InvalidFormat,
+ 34 │ 	},
+ 35 │ 	Email: {
+ 36 │ 		"5.1.1": MailboxNotFound, "5.1.3": InvalidFormat, "5.2.2": MailboxFull, "5.7.1": ContentRejected,
+ 37 │ 	},
+ 38 │ }
+ 39 │ 
+ 40 │ // IsAddressFault tells whether the address itself is the reason, so the next campaign fails too (D45).
+ 41 │ func (r FailReason) IsAddressFault() bool {
+ 42 │ 	return slices.Contains([]FailReason{Landline, InvalidFormat, UnknownNumber, MailboxNotFound}, r)
+ 43 │ }
+ 44 │ 
+ 45 │ // NeedsSecondCampaign tells whether one failure is not enough to close the address.
+ 46 │ func (r FailReason) NeedsSecondCampaign() bool { return r == UnknownNumber }
+ 47 │ 
+ 48 │ // AddressFault is a permanent error of one person's address.
+ 49 │ type AddressFault struct {
+ 50 │ 	CustomerID CustomerID
+ 51 │ 	Reason     FailReason
+ 52 │ 	Code       string
+ 53 │ }
+ 54 │ 
+ 55 │ // ResultEffects is everything a set of results changes in one campaign channel.
+ 56 │ type ResultEffects struct {
+ 57 │ 	Rows        []Delivery // all rows, changed or not
+ 58 │ 	OptOuts     []CustomerID
+ 59 │ 	Faults      []AddressFault
+ 60 │ 	Reached     []CustomerID // a delivery proves that the address works
+ 61 │ 	Unknown     []Result     // results with a code we do not know
+ 62 │ 	Applied     int
+ 63 │ 	NeedsRetry  bool
+ 64 │ 	FailedBatch []BatchID // batches in which somebody failed now
+ 65 │ }
+ 66 │ 
+ 67 │ // ApplyResults decides what results mean for the rows they belong to. Results come late, twice and in
+ 68 │ // any order, so each one is judged against the state it finds.
+ 69 │ func ApplyResults(ch CampaignChannel, rows []Delivery, results []Result, waits []time.Duration, now time.Time) ResultEffects {
+ 70 │ 	e := ResultEffects{Rows: slices.Clone(rows)}
+ 71 │ 	position := make(map[DeliveryID]int, len(rows))
+ 72 │ 	for i, d := range rows {
+ 73 │ 		position[d.ID] = i
+ 74 │ 	}
+ 75 │ 	for _, r := range results {
+ 76 │ 		if i, ok := position[r.Delivery]; ok {
+ 77 │ 			e.apply(ch, &e.Rows[i], r, waits, now)
+ 78 │ 		}
+ 79 │ 	}
+ 80 │ 	return e
+ 81 │ }
+ 82 │ 
+ 83 │ func (e *ResultEffects) apply(ch CampaignChannel, d *Delivery, r Result, waits []time.Duration, now time.Time) {
+ 84 │ 	// Whoever does not want messages is heard whatever became of the message.
+ 85 │ 	isStop := r.Code == codeStop && ch.state.Channel == SMS && (r.Status == ResultUndelivered || r.Status == ResultFailed)
+ 86 │ 	if isStop || r.Status == ResultSpamReport {
+ 87 │ 		e.OptOuts = append(e.OptOuts, d.CustomerID)
+ 88 │ 	}
+ 89 │ 	switch r.Status {
+ 90 │ 	case ResultSent, ResultDeferred:
+ 91 │ 		if d.Status == Unknown && *d.BatchID == r.Batch {
+ 92 │ 			*d = d.accepted(ch.state.Channel, now)
+ 93 │ 		}
+ 94 │ 		return
+ 95 │ 	case ResultSpamReport:
+ 96 │ 		return
+ 97 │ 	case ResultDelivered:
+ 98 │ 		if d.isFinal() {
+ 99 │ 			return
+100 │ 		}
+101 │ 		*d = d.confirmed(now).become(Delivered, "")
+102 │ 		e.Reached = append(e.Reached, d.CustomerID)
+103 │ 		e.Applied++
+104 │ 		return
+105 │ 	case ResultUndelivered, ResultFailed:
+106 │ 	}
+107 │ 	// A failure counts only for the attempt it belongs to, and only once.
+108 │ 	if d.isFinal() || d.Status == Pending || d.BatchID == nil || *d.BatchID != r.Batch {
+109 │ 		return
+110 │ 	}
+111 │ 	e.Applied++
+112 │ 	if isStop {
+113 │ 		*d = d.confirmed(now).Skipped(ConsentRevoked)
+114 │ 		return
+115 │ 	}
+116 │ 	reason, isKnown := failReasons[ch.state.Channel][r.Code]
+117 │ 	if !isKnown {
+118 │ 		reason = UnrecognizedError
+119 │ 		e.Unknown = append(e.Unknown, r)
+120 │ 	}
+121 │ 	if reason.IsAddressFault() {
+122 │ 		e.Faults = append(e.Faults, AddressFault{CustomerID: d.CustomerID, Reason: reason, Code: r.Code})
+123 │ 	}
+124 │ 	isLate := d.Status == Unconfirmed
+125 │ 	*d = d.confirmed(now)
+126 │ 	if reason == Unreachable && ch.IsSending() && !isLate && d.Attempts <= len(waits) {
+127 │ 		wait := waits[d.Attempts-1]
+128 │ 		*d = d.become(Pending, ReasonRetry)
+129 │ 		d.NextAttemptAt = new(now.Add(wait))
+130 │ 		e.NeedsRetry = true
+131 │ 		return
+132 │ 	}
+133 │ 	*d = d.Failed(reason)
+134 │ 	if !slices.Contains(e.FailedBatch, r.Batch) {
+135 │ 		e.FailedBatch = append(e.FailedBatch, r.Batch)
+136 │ 	}
+137 │ }
+138 │ 
+139 │ // JudgeBatch reacts to a batch in which everybody failed for the same reason. After the first delivery
+140 │ // the text is known to be fine, and only the user may stop the channel.
+141 │ func JudgeBatch(counts []StatusCount, reason FailReason) (cancel *CancelReason, pause *Interruption) {
+142 │ 	isWaiting := false
+143 │ 	for _, c := range counts {
+144 │ 		if c.Status == Delivered && c.Count > 0 {
+145 │ 			return nil, nil
+146 │ 		}
+147 │ 		isWaiting = isWaiting || c.Status == Pending && c.Count > 0
+148 │ 	}
+149 │ 	switch {
+150 │ 	case reason == ContentRejected:
+151 │ 		return new(CancelledContent), nil
+152 │ 	case reason == UnrecognizedError && isWaiting:
+153 │ 		return nil, &Interruption{Reason: PausedUnavailable, AtLeast: unclearPause}
+154 │ 	default:
+155 │ 		return nil, nil
+156 │ 	}
+157 │ }
+158 │ 
+159 │ const (
+160 │ 	// Messages still without a result after this time stay unconfirmed.
+161 │ 	smsGiveUp    = time.Hour
+162 │ 	emailGiveUp  = 72 * time.Hour
+163 │ 	longestCheck = time.Hour
+164 │ 	askAgain     = 50 * time.Second // due again in the next minute's run
+165 │ )
+166 │ 
+167 │ // Asked is a message of a batch after the provider was asked about it and its answer was applied.
+168 │ func (d Delivery) Asked(ch CampaignChannel, isAnswered bool, now time.Time) Delivery {
+169 │ 	switch d.Status {
+170 │ 	case ProviderSent:
+171 │ 		return d.checked(ch.state.Channel, isAnswered, now)
+172 │ 	case Unknown:
+173 │ 		if isAnswered {
+174 │ 			return d.notFound(ch, now)
+175 │ 		}
+176 │ 		return d.unheard(now)
+177 │ 	default:
+178 │ 		return d
+179 │ 	}
+180 │ }
+181 │ 
+182 │ const (
+183 │ 	questionsUntilLost = 2
+184 │ 	mostResends        = 2
+185 │ 	unknownGiveUp      = time.Hour
+186 │ )
+187 │ 
+188 │ // notFound is an unclear message the provider does not know. It may only be late, so it is asked about
+189 │ // twice before the message goes out again.
+190 │ func (d Delivery) notFound(ch CampaignChannel, now time.Time) Delivery {
+191 │ 	if d.NotFoundAnswers++; d.NotFoundAnswers < questionsUntilLost {
+192 │ 		d.NextCheckAt = new(now.Add(unknownFirstCheck))
+193 │ 		return d
+194 │ 	}
+195 │ 	if d.AmbiguousAttempts++; d.AmbiguousAttempts > mostResends {
+196 │ 		return d.Failed(UnknownOutcome)
+197 │ 	}
+198 │ 	return d.returned(ch, now)
+199 │ }
+200 │ 
+201 │ // unheard is an unclear message after a question without an answer. Without one it is never sent again.
+202 │ func (d Delivery) unheard(now time.Time) Delivery {
+203 │ 	sent := d.BatchID.Time()
+204 │ 	end := sent.Add(unknownGiveUp)
+205 │ 	if !now.Before(end) {
+206 │ 		return d.become(Unconfirmed, ReasonNoResult)
+207 │ 	}
+208 │ 	next := now.Add(max(unknownFirstCheck, now.Sub(sent)))
+209 │ 	if next.After(end) {
+210 │ 		next = end
+211 │ 	}
+212 │ 	d.NextCheckAt = &next
+213 │ 	return d
+214 │ }
+215 │ 
+216 │ // checked is a message without a result after the provider was asked. The time between two answered
+217 │ // questions doubles; an unanswered one is asked again soon. The last one falls on the moment we give up.
+218 │ func (d Delivery) checked(channel Channel, isAnswered bool, now time.Time) Delivery {
+219 │ 	first, giveUp := smsFirstCheck, smsGiveUp
+220 │ 	if channel == Email {
+221 │ 		first, giveUp = emailFirstCheck, emailGiveUp
+222 │ 	}
+223 │ 	end := d.ProviderSentAt.Add(giveUp)
+224 │ 	if !now.Before(end) {
+225 │ 		return d.become(Unconfirmed, ReasonNoResult)
+226 │ 	}
+227 │ 	wait := askAgain
+228 │ 	if isAnswered {
+229 │ 		wait = min(now.Sub(*d.ProviderSentAt)+first, longestCheck)
+230 │ 	}
+231 │ 	next := now.Add(wait)
+232 │ 	if next.After(end) {
+233 │ 		next = end
+234 │ 	}
+235 │ 	d.NextCheckAt = &next
+236 │ 	return d
+237 │ }
+238 │ 
+239 │ // ExpireAfter is how long after the launch people wait for their first or next attempt.
+240 │ const ExpireAfter = 24 * time.Hour
+  1 │ package delivery
+  2 │ 
+  3 │ import (
+  4 │ 	"context"
+  5 │ 	"errors"
+  6 │ 	"time"
+  7 │ 
+  8 │ 	"go.opentelemetry.io/otel/attribute"
+  9 │ 	"go.uber.org/zap"
+ 10 │ 
+ 11 │ 	"smart-campaign-composer/internal/domain"
+ 12 │ 	"smart-campaign-composer/internal/obs"
+ 13 │ )
+ 14 │ 
+ 15 │ // DecideResults judges the results of one campaign channel while its rows are locked.
+ 16 │ type DecideResults func(domain.CampaignChannel, []domain.Delivery, []domain.Result) domain.ResultEffects
+ 17 │ 
+ 18 │ type ResultStore interface {
+ 19 │ 	// WakeResults starts the job again if events wait without one.
+ 20 │ 	WakeResults(ctx context.Context) error
+ 21 │ 	// ProcessEvents applies at most limit stored events in one transaction.
+ 22 │ 	ProcessEvents(ctx context.Context, limit int, decide DecideResults) (taken int, missing []domain.DeliveryID, err error)
+ 23 │ 	// DueBatches lists batches with a message that waits for its result too long.
+ 24 │ 	DueBatches(ctx context.Context, channel domain.Channel, limit int) ([]domain.BatchID, error)
+ 25 │ 	// UnclearBatches lists batches whose messages were maybe sent and whose next question is due.
+ 26 │ 	UnclearBatches(ctx context.Context, channel domain.Channel, limit int) ([]domain.BatchID, error)
+ 27 │ 	// SaveAnswer applies what the provider said about a batch. decide gets all rows of the batch.
+ 28 │ 	SaveAnswer(ctx context.Context, batch domain.BatchID, results []domain.Result, decide DecideResults) error
+ 29 │ 	// Expire fails the people still waiting in campaigns launched before the time.
+ 30 │ 	Expire(ctx context.Context, launchedBefore time.Time) (int, error)
+ 31 │ }
+ 32 │ 
+ 33 │ type Lookup interface {
+ 34 │ 	// Lookup returns everybody of the batch whom the provider knows. A partial answer is an error.
+ 35 │ 	Lookup(ctx context.Context, channel domain.Channel, batch domain.BatchID) ([]domain.Result, error)
+ 36 │ }
+ 37 │ 
+ 38 │ // Results turns the provider's reports into final states.
+ 39 │ type Results struct {
+ 40 │ 	store  ResultStore
+ 41 │ 	lookup Lookup
+ 42 │ 	waits  []time.Duration
+ 43 │ 	log    *zap.Logger
+ 44 │ }
+ 45 │ 
+ 46 │ func NewResults(store ResultStore, lookup Lookup, retryWaits []time.Duration, log *zap.Logger) *Results {
+ 47 │ 	return &Results{store: store, lookup: lookup, waits: retryWaits, log: log}
+ 48 │ }
+ 49 │ 
+ 50 │ func (r *Results) Wake(ctx context.Context) error { return r.store.WakeResults(ctx) }
+ 51 │ 
+ 52 │ // Process works until no stored event is left.
+ 53 │ func (r *Results) Process(ctx context.Context) (err error) {
+ 54 │ 	ctx, span := obs.Start(ctx, "webhook.process")
+ 55 │ 	defer func() { obs.End(span, err) }()
+ 56 │ 	const step = 1000
+ 57 │ 	for {
+ 58 │ 		var changes []change
+ 59 │ 		taken, missing, err := r.store.ProcessEvents(ctx, step, r.decide(&changes, time.Now()))
+ 60 │ 		if err != nil {
+ 61 │ 			return err
+ 62 │ 		}
+ 63 │ 		if len(missing) > 0 {
+ 64 │ 			r.log.Warn("webhook events name unknown deliveries", obs.Ctx(ctx),
+ 65 │ 				zap.Int("events", len(missing)), zap.Stringer("first", missing[0]))
+ 66 │ 			obs.Count(ctx, obs.WebhookEvents, len(missing), "kind", "unknown_delivery")
+ 67 │ 		}
+ 68 │ 		r.report(ctx, "webhook", changes)
+ 69 │ 		if taken < step {
+ 70 │ 			return nil
+ 71 │ 		}
+ 72 │ 	}
+ 73 │ }
+ 74 │ 
+ 75 │ // Check asks the provider about messages whose result is late, and ends what waited too long.
+ 76 │ func (r *Results) Check(ctx context.Context) error {
+ 77 │ 	expired, err := r.store.Expire(ctx, time.Now().Add(-domain.ExpireAfter))
+ 78 │ 	if expired > 0 {
+ 79 │ 		r.log.Warn("people were not reached within a day", obs.Ctx(ctx), zap.Int("people", expired))
+ 80 │ 		obs.Count(ctx, obs.Expired, expired)
+ 81 │ 	}
+ 82 │ 	for _, channel := range domain.Channels {
+ 83 │ 		err = errors.Join(err, r.checkChannel(ctx, channel))
+ 84 │ 	}
+ 85 │ 	return err
+ 86 │ }
+ 87 │ 
+ 88 │ // checkChannel asks about one batch after the other. shortcut: a provider that lets every question time
+ 89 │ // out gets three a minute, ask in parallel if a thousand batches ever wait at once.
+ 90 │ func (r *Results) checkChannel(ctx context.Context, channel domain.Channel) error {
+ 91 │ 	const step, longest = 100, 25 * time.Second
+ 92 │ 	for end := time.Now().Add(longest); time.Now().Before(end); {
+ 93 │ 		batches, err := r.store.DueBatches(ctx, channel, step)
+ 94 │ 		if err != nil || len(batches) == 0 {
+ 95 │ 			return err
+ 96 │ 		}
+ 97 │ 		for _, batch := range batches {
+ 98 │ 			if time.Now().After(end) {
+ 99 │ 				return nil
+100 │ 			}
+101 │ 			if err := r.checkBatch(ctx, channel, batch); err != nil {
+102 │ 				return err
+103 │ 			}
+104 │ 		}
+105 │ 	}
+106 │ 	return nil
+107 │ }
+108 │ 
+109 │ // AskUnclear asks about messages that were maybe sent. It takes a part of a send job's time only; the
+110 │ // next job of the chain goes on with the rest.
+111 │ func (r *Results) AskUnclear(ctx context.Context, channel domain.Channel) error {
+112 │ 	const most, longest = 100, 10 * time.Second
+113 │ 	batches, err := r.store.UnclearBatches(ctx, channel, most)
+114 │ 	if err != nil {
+115 │ 		return err
+116 │ 	}
+117 │ 	for end := time.Now().Add(longest); len(batches) > 0 && time.Now().Before(end); batches = batches[1:] {
+118 │ 		if err := r.checkBatch(ctx, channel, batches[0]); err != nil {
+119 │ 			return err
+120 │ 		}
+121 │ 	}
+122 │ 	return nil
+123 │ }
+124 │ 
+125 │ func (r *Results) checkBatch(ctx context.Context, channel domain.Channel, batch domain.BatchID) (err error) {
+126 │ 	ctx, span := obs.StartRoot(ctx, "delivery.check", [16]byte{}, obs.Channel(channel), obs.Batch(batch))
+127 │ 	defer func() { obs.End(span, err) }()
+128 │ 	obs.LinkToTrace(ctx, batch)
+129 │ 	results, askErr := r.ask(ctx, channel, batch)
+130 │ 	now := time.Now()
+131 │ 	var changes []change
+132 │ 	apply := r.decide(&changes, now)
+133 │ 	err = r.store.SaveAnswer(ctx, batch, results,
+134 │ 		func(ch domain.CampaignChannel, rows []domain.Delivery, results []domain.Result) domain.ResultEffects {
+135 │ 			before := len(changes)
+136 │ 			e := apply(ch, rows, results)
+137 │ 			for i, d := range e.Rows {
+138 │ 				if d.BatchID != nil && *d.BatchID == batch {
+139 │ 					e.Rows[i] = d.Asked(ch, askErr == nil, now)
+140 │ 				}
+141 │ 				e.NeedsRetry = e.NeedsRetry || d.Status == domain.Unknown && e.Rows[i].Status == domain.Pending
+142 │ 			}
+143 │ 			changes[before].effects = e
+144 │ 			return e
+145 │ 		})
+146 │ 	if err != nil {
+147 │ 		return err
+148 │ 	}
+149 │ 	r.report(ctx, "check", changes)
+150 │ 	return nil
+151 │ }
+152 │ 
+153 │ func (r *Results) ask(ctx context.Context, channel domain.Channel, batch domain.BatchID) (results []domain.Result, err error) {
+154 │ 	ctx, span := obs.Start(ctx, "provider.lookup")
+155 │ 	defer func() { obs.End(span, err) }()
+156 │ 	began := time.Now()
+157 │ 	results, err = r.lookup.Lookup(ctx, channel, batch)
+158 │ 	outcome := "answered"
+159 │ 	if err != nil {
+160 │ 		outcome = "failed"
+161 │ 		r.log.Warn("the provider did not answer a question", obs.Ctx(ctx), zap.Error(err))
+162 │ 	}
+163 │ 	obs.ProviderDuration.Record(ctx, time.Since(began).Seconds(),
+164 │ 		obs.Labels("operation", "lookup", "channel", string(channel), "outcome", outcome))
+165 │ 	obs.Count(ctx, obs.ProviderLookups, 1, "channel", string(channel), "outcome", outcome)
+166 │ 	return results, err
+167 │ }
+168 │ 
+169 │ // change is what a transaction did to one campaign channel, kept until it has committed.
+170 │ type change struct {
+171 │ 	state   domain.CampaignChannelState
+172 │ 	before  []domain.Delivery
+173 │ 	effects domain.ResultEffects
+174 │ }
+175 │ 
+176 │ func (r *Results) decide(changes *[]change, now time.Time) DecideResults {
+177 │ 	return func(ch domain.CampaignChannel, rows []domain.Delivery, results []domain.Result) domain.ResultEffects {
+178 │ 		e := domain.ApplyResults(ch, rows, results, r.waits, now)
+179 │ 		*changes = append(*changes, change{state: ch.State(), before: rows, effects: e})
+180 │ 		return e
+181 │ 	}
+182 │ }
+183 │ 
+184 │ // report leaves one span and one log line per batch, linked to the trace of its sending.
+185 │ func (r *Results) report(ctx context.Context, source string, changes []change) {
+186 │ 	for _, c := range changes {
+187 │ 		channel := string(c.state.Channel)
+188 │ 		ctx := obs.Tag(ctx, obs.Campaign(c.state.CampaignID), obs.Channel(channel))
+189 │ 		for _, unknown := range c.effects.Unknown {
+190 │ 			r.log.Warn("unrecognized provider code", obs.Ctx(ctx), zap.String("code", unknown.Code))
+191 │ 		}
+192 │ 		perBatch := map[domain.BatchID]map[domain.DeliveryStatus]int{}
+193 │ 		for i, old := range c.before {
+194 │ 			now := c.effects.Rows[i]
+195 │ 			if now.Status == domain.Pending && now.AmbiguousAttempts > old.AmbiguousAttempts {
+196 │ 				obs.Count(ctx, obs.PossibleDuplicates, 1, "channel", channel)
+197 │ 			}
+198 │ 			if now.Status == old.Status || old.BatchID == nil {
+199 │ 				continue
+200 │ 			}
+201 │ 			if perBatch[*old.BatchID] == nil {
+202 │ 				perBatch[*old.BatchID] = map[domain.DeliveryStatus]int{}
+203 │ 			}
+204 │ 			perBatch[*old.BatchID][now.Status]++
+205 │ 			if now.Status == domain.Pending {
+206 │ 				obs.Count(ctx, obs.Retries, 1, "channel", channel, "cause", source)
+207 │ 			}
+208 │ 			obs.Count(ctx, obs.Results, 1, "channel", channel, "source", source, "status", string(now.Status), "reason", now.Reason)
+209 │ 		}
+210 │ 		for batch, counts := range perBatch {
+211 │ 			r.reportBatch(ctx, source, batch, counts)
+212 │ 		}
+213 │ 	}
+214 │ }
+215 │ 
+216 │ func (r *Results) reportBatch(ctx context.Context, source string, batch domain.BatchID, counts map[domain.DeliveryStatus]int) {
+217 │ 	ctx, span := obs.Start(ctx, "delivery.results", obs.Batch(batch), attribute.String("source", source))
+218 │ 	defer span.End()
+219 │ 	obs.LinkToTrace(ctx, batch)
+220 │ 	fields := []zap.Field{obs.Ctx(ctx)}
+221 │ 	for status, n := range counts {
+222 │ 		span.SetAttributes(attribute.Int(string(status), n))
+223 │ 		fields = append(fields, zap.Int(string(status), n))
+224 │ 	}
+225 │ 	r.log.Info("results applied", fields...)
+226 │ }
+  1 │ // Package river defines the background jobs and how they are inserted.
+  2 │ package river
+  3 │ 
+  4 │ import (
+  5 │ 	"context"
+  6 │ 	"errors"
+  7 │ 	"fmt"
+  8 │ 	"time"
+  9 │ 
+ 10 │ 	"github.com/jackc/pgx/v5"
+ 11 │ 	"github.com/jackc/pgx/v5/pgxpool"
+ 12 │ 	"github.com/riverqueue/river"
+ 13 │ 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+ 14 │ 	"github.com/riverqueue/river/rivertype"
+ 15 │ 
+ 16 │ 	"smart-campaign-composer/internal/domain"
+ 17 │ )
+ 18 │ 
+ 19 │ // Schema holds River's own tables.
+ 20 │ const Schema = "river"
+ 21 │ 
+ 22 │ // Every channel has its own queue, and slow AI calls do not hold up the rest.
+ 23 │ const (
+ 24 │ 	QueueDefault = river.QueueDefault
+ 25 │ 	QueueAI      = "ai"
+ 26 │ )
+ 27 │ 
+ 28 │ func SendQueue(channel domain.Channel) string { return "send_" + string(channel) }
+ 29 │ 
+ 30 │ // Fixed on purpose: a rescue time below a job timeout would treat running jobs as crashed.
+ 31 │ const (
+ 32 │ 	SendTimeout        = 30 * time.Second
+ 33 │ 	SendRescueAfter    = time.Minute
+ 34 │ 	GenerateTimeout    = 2 * time.Minute
+ 35 │ 	PrepareTimeout     = 5 * time.Minute
+ 36 │ 	PrepareMaxAttempts = 5
+ 37 │ 	defaultTimeout     = time.Minute
+ 38 │ 	manyAttempts       = 1000 // chain jobs never give up on their own
+ 39 │ )
+ 40 │ 
+ 41 │ // unfinished is River's default without completed: a new job may follow a finished one.
+ 42 │ var unfinished = []rivertype.JobState{
+ 43 │ 	rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRetryable,
+ 44 │ 	rivertype.JobStateRunning, rivertype.JobStateScheduled,
+ 45 │ }
+ 46 │ 
+ 47 │ func one(queue string, maxAttempts int) river.InsertOpts {
+ 48 │ 	return river.InsertOpts{
+ 49 │ 		Queue: queue, MaxAttempts: maxAttempts,
+ 50 │ 		UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: unfinished},
+ 51 │ 	}
+ 52 │ }
+ 53 │ 
+ 54 │ // GenerateArgs runs one AI generation.
+ 55 │ type GenerateArgs struct {
+ 56 │ 	GenerationID domain.GenerationID `json:"generation_id"`
+ 57 │ }
+ 58 │ 
+ 59 │ func (GenerateArgs) Kind() string { return "ai.generate" }
+ 60 │ 
+ 61 │ // InsertOpts asks for no uniqueness: a retry may arrive while the failed job is still closing, and a
+ 62 │ // skipped insert would lose it. The row's state lets only one job work.
+ 63 │ func (GenerateArgs) InsertOpts() river.InsertOpts {
+ 64 │ 	return river.InsertOpts{Queue: QueueAI, MaxAttempts: 5}
+ 65 │ }
+ 66 │ 
+ 67 │ // PrepareArgs writes the recipients of a launched campaign.
+ 68 │ type PrepareArgs struct {
+ 69 │ 	CampaignID domain.CampaignID `json:"campaign_id"`
+ 70 │ }
+ 71 │ 
+ 72 │ func (PrepareArgs) Kind() string                 { return "recipients.prepare" }
+ 73 │ func (PrepareArgs) InsertOpts() river.InsertOpts { return one(QueueDefault, PrepareMaxAttempts) }
+ 74 │ 
+ 75 │ // SendArgs sends one batch of a channel. At most one unfinished job exists per channel.
+ 76 │ type SendArgs struct {
+ 77 │ 	Channel domain.Channel `json:"channel"`
+ 78 │ }
+ 79 │ 
+ 80 │ func (SendArgs) Kind() string                   { return "delivery.send" }
+ 81 │ func (a SendArgs) InsertOpts() river.InsertOpts { return one(SendQueue(a.Channel), manyAttempts) }
+ 82 │ 
+ 83 │ // ProcessWebhooksArgs turns stored webhook events into results.
+ 84 │ type ProcessWebhooksArgs struct{}
+ 85 │ 
+ 86 │ func (ProcessWebhooksArgs) Kind() string                 { return "webhook.process" }
+ 87 │ func (ProcessWebhooksArgs) InsertOpts() river.InsertOpts { return one(QueueDefault, manyAttempts) }
+ 88 │ 
+ 89 │ // CancelArgs skips everyone still waiting in a cancelled channel.
+ 90 │ type CancelArgs struct {
+ 91 │ 	CampaignID domain.CampaignID `json:"campaign_id"`
+ 92 │ 	Channel    domain.Channel    `json:"channel"`
+ 93 │ }
+ 94 │ 
+ 95 │ func (CancelArgs) Kind() string                 { return "channel.cancel" }
+ 96 │ func (CancelArgs) InsertOpts() river.InsertOpts { return one(QueueDefault, manyAttempts) }
+ 97 │ 
+ 98 │ // RevertConsentsArgs undoes one round of the consent toggler.
+ 99 │ type RevertConsentsArgs struct {
+100 │ 	Changes []domain.ConsentChange `json:"changes"`
+101 │ }
+102 │ 
+103 │ func (RevertConsentsArgs) Kind() string { return "consent.revert" }
+104 │ func (RevertConsentsArgs) InsertOpts() river.InsertOpts {
+105 │ 	return river.InsertOpts{MaxAttempts: manyAttempts}
+106 │ }
+107 │ 
+108 │ // Periodic jobs. Their kinds start with telemetry.PeriodicPrefix, so an idle run leaves no trace.
+109 │ type (
+110 │ 	WakeArgs     struct{}
+111 │ 	CheckArgs    struct{}
+112 │ 	WatchArgs    struct{}
+113 │ 	ToggleArgs   struct{}
+114 │ 	CleanupArgs  struct{}
+115 │ 	periodicOpts struct{}
+116 │ )
+117 │ 
+118 │ func (periodicOpts) InsertOpts() river.InsertOpts { return one(QueueDefault, 1) }
+119 │ 
+120 │ func (WakeArgs) Kind() string    { return "periodic.wake" }
+121 │ func (CheckArgs) Kind() string   { return "periodic.check" }
+122 │ func (WatchArgs) Kind() string   { return "periodic.watch" }
+123 │ func (ToggleArgs) Kind() string  { return "periodic.consent_toggle" }
+124 │ func (CleanupArgs) Kind() string { return "periodic.cleanup" }
+125 │ 
+126 │ func (WakeArgs) InsertOpts() river.InsertOpts    { return periodicOpts{}.InsertOpts() }
+127 │ func (CheckArgs) InsertOpts() river.InsertOpts   { return periodicOpts{}.InsertOpts() }
+128 │ func (WatchArgs) InsertOpts() river.InsertOpts   { return periodicOpts{}.InsertOpts() }
+129 │ func (ToggleArgs) InsertOpts() river.InsertOpts  { return periodicOpts{}.InsertOpts() }
+130 │ func (CleanupArgs) InsertOpts() river.InsertOpts { return periodicOpts{}.InsertOpts() }
+131 │ 
+132 │ // Jobs inserts jobs inside the caller's transaction. It never runs any.
+133 │ type Jobs struct{ client *river.Client[pgx.Tx] }
+134 │ 
+135 │ func NewJobs(pool *pgxpool.Pool) (*Jobs, error) {
+136 │ 	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{Schema: Schema, Middleware: tracing()})
+137 │ 	if err != nil {
+138 │ 		return nil, fmt.Errorf("creating insert-only river client: %w", err)
+139 │ 	}
+140 │ 	return &Jobs{client: client}, nil
+141 │ }
+142 │ 
+143 │ // Insert adds a job. An unfinished twin already does the work, so being skipped is fine.
+144 │ func (j *Jobs) Insert(ctx context.Context, tx pgx.Tx, args river.JobArgs) error {
+145 │ 	_, err := j.insert(ctx, tx, args, time.Time{})
+146 │ 	return err
+147 │ }
+148 │ 
+149 │ // InsertAt adds a job that starts later.
+150 │ func (j *Jobs) InsertAt(ctx context.Context, tx pgx.Tx, args river.JobArgs, at time.Time) error {
+151 │ 	_, err := j.insert(ctx, tx, args, at)
+152 │ 	return err
+153 │ }
+154 │ 
+155 │ // Follow adds the next job of a chain. The current one was completed in this transaction, so a
+156 │ // skipped insert means the chain would break: the caller must roll back.
+157 │ func (j *Jobs) Follow(ctx context.Context, tx pgx.Tx, args river.JobArgs, at time.Time) error {
+158 │ 	result, err := j.insert(ctx, tx, args, at)
+159 │ 	if err != nil {
+160 │ 		return err
+161 │ 	}
+162 │ 	if result.UniqueSkippedAsDuplicate {
+163 │ 		return errors.New("next job of the chain was skipped as a duplicate")
+164 │ 	}
+165 │ 	return nil
+166 │ }
+167 │ 
+168 │ // Wake makes sure a job runs now: it inserts one, or pulls a scheduled one forward. A retryable job
+169 │ // is left alone, because it waits after an error. It reports whether anything changed.
+170 │ func (j *Jobs) Wake(ctx context.Context, tx pgx.Tx, args river.JobArgs) (bool, error) {
+171 │ 	result, err := j.insert(ctx, tx, args, time.Time{})
+172 │ 	if err != nil || !result.UniqueSkippedAsDuplicate {
+173 │ 		return err == nil, err
+174 │ 	}
+175 │ 	if result.Job.State != rivertype.JobStateScheduled {
+176 │ 		return false, nil
+177 │ 	}
+178 │ 	if _, err := j.client.JobRetryTx(ctx, tx, result.Job.ID); err != nil {
+179 │ 		return false, fmt.Errorf("pulling job %s forward: %w", args.Kind(), err)
+180 │ 	}
+181 │ 	return true, nil
+182 │ }
+183 │ 
+184 │ func (j *Jobs) insert(
+185 │ 	ctx context.Context, tx pgx.Tx, args river.JobArgs, at time.Time,
+186 │ ) (*rivertype.JobInsertResult, error) {
+187 │ 	var opts *river.InsertOpts
+188 │ 	if !at.IsZero() {
+189 │ 		opts = &river.InsertOpts{ScheduledAt: at}
+190 │ 	}
+191 │ 	result, err := j.client.InsertTx(ctx, tx, args, opts)
+192 │ 	if err != nil {
+193 │ 		return nil, fmt.Errorf("inserting job %s: %w", args.Kind(), err)
+194 │ 	}
+195 │ 	return result, nil
+196 │ }
+197 │ 
+198 │ // Current is the running job, passed to the transaction that completes it.
+199 │ type Current struct {
+200 │ 	ID      int64
+201 │ 	Attempt int
+202 │ }
+203 │ 
+204 │ // Complete finishes the job inside tx. It reports false when this run froze and another worker has
+205 │ // taken the job over: then the chain belongs to that worker.
+206 │ func (c Current) Complete(ctx context.Context, tx pgx.Tx) (isOurs bool, err error) {
+207 │ 	var attempt int
+208 │ 	err = tx.QueryRow(ctx,
+209 │ 		"SELECT attempt FROM river.river_job WHERE id = $1 AND state = 'running' FOR UPDATE", c.ID).Scan(&attempt)
+210 │ 	if errors.Is(err, pgx.ErrNoRows) {
+211 │ 		return false, nil
+212 │ 	}
+213 │ 	if err != nil {
+214 │ 		return false, fmt.Errorf("checking job attempt: %w", err)
+215 │ 	}
+216 │ 	if attempt != c.Attempt {
+217 │ 		return false, nil
+218 │ 	}
+219 │ 	job := &river.Job[SendArgs]{JobRow: &rivertype.JobRow{ID: c.ID, State: rivertype.JobStateRunning}}
+220 │ 	if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job); err != nil {
+221 │ 		return false, fmt.Errorf("completing job: %w", err)
+222 │ 	}
+223 │ 	return true, nil
+224 │ }
+225 │ 
+226 │ // AwaitReplacement keeps a run that froze and lost its job from returning while its replacement works.
+227 │ // River would book the return on the shared job row and end the replacement's job.
+228 │ func AwaitReplacement(ctx context.Context, job *rivertype.JobRow) {
+229 │ 	const longest = 2 * SendRescueAfter
+230 │ 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), longest)
+231 │ 	defer cancel()
+232 │ 	client := river.ClientFromContext[pgx.Tx](ctx)
+233 │ 	for {
+234 │ 		now, err := client.JobGet(ctx, job.ID)
+235 │ 		if err != nil || now.State != rivertype.JobStateRunning || now.Attempt == job.Attempt {
+236 │ 			return
+237 │ 		}
+238 │ 		select {
+239 │ 		case <-ctx.Done():
+240 │ 			return
+241 │ 		case <-time.After(time.Second):
+242 │ 		}
+243 │ 	}
+244 │ }

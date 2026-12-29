@@ -1,0 +1,746 @@
+  1 │ // Package telemetry builds the exporters and processors of traces, metrics and logs.
+  2 │ package telemetry
+  3 │ 
+  4 │ import (
+  5 │ 	"context"
+  6 │ 	"crypto/rand"
+  7 │ 	"errors"
+  8 │ 	"fmt"
+  9 │ 	"io"
+ 10 │ 	"net/http"
+ 11 │ 	"os"
+ 12 │ 	"strings"
+ 13 │ 	"time"
+ 14 │ 
+ 15 │ 	"github.com/prometheus/client_golang/prometheus"
+ 16 │ 	"github.com/prometheus/client_golang/prometheus/collectors"
+ 17 │ 	"github.com/prometheus/client_golang/prometheus/promhttp"
+ 18 │ 	"go.opentelemetry.io/contrib/bridges/otelzap"
+ 19 │ 	"go.opentelemetry.io/otel"
+ 20 │ 	"go.opentelemetry.io/otel/attribute"
+ 21 │ 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
+ 22 │ 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
+ 23 │ 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+ 24 │ 	otelprom "go.opentelemetry.io/otel/exporters/prometheus"
+ 25 │ 	"go.opentelemetry.io/otel/propagation"
+ 26 │ 	sdklog "go.opentelemetry.io/otel/sdk/log"
+ 27 │ 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+ 28 │ 	"go.opentelemetry.io/otel/sdk/resource"
+ 29 │ 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+ 30 │ 	"go.opentelemetry.io/otel/trace"
+ 31 │ 	"go.uber.org/zap"
+ 32 │ 	"go.uber.org/zap/zapcore"
+ 33 │ 
+ 34 │ 	"smart-campaign-composer/internal/obs"
+ 35 │ )
+ 36 │ 
+ 37 │ // Telemetry owns the providers of one process.
+ 38 │ type Telemetry struct {
+ 39 │ 	Log     *zap.Logger
+ 40 │ 	Metrics http.Handler
+ 41 │ 	stop    []func(context.Context) error
+ 42 │ }
+ 43 │ 
+ 44 │ // Setup installs the global providers. An empty endpoint exports nothing, but /metrics still works.
+ 45 │ func Setup(ctx context.Context, service, endpoint string, stdout io.Writer) (*Telemetry, error) {
+ 46 │ 	// Without an instance, the numbers of two workers would overwrite each other.
+ 47 │ 	host, err := os.Hostname()
+ 48 │ 	if err != nil {
+ 49 │ 		return nil, fmt.Errorf("reading the host name: %w", err)
+ 50 │ 	}
+ 51 │ 	res := resource.NewSchemaless(
+ 52 │ 		attribute.String("service.name", service), attribute.String("service.instance.id", host))
+ 53 │ 	registry := prometheus.NewRegistry()
+ 54 │ 	registry.MustRegister(collectors.NewGoCollector())
+ 55 │ 	promReader, err := otelprom.New(otelprom.WithRegisterer(registry), otelprom.WithoutScopeInfo())
+ 56 │ 	if err != nil {
+ 57 │ 		return nil, fmt.Errorf("creating prometheus exporter: %w", err)
+ 58 │ 	}
+ 59 │ 
+ 60 │ 	traces := TraceOptions(res)
+ 61 │ 	metrics := []sdkmetric.Option{sdkmetric.WithResource(res), sdkmetric.WithReader(promReader)}
+ 62 │ 	logs := []sdklog.LoggerProviderOption{sdklog.WithResource(res), sdklog.WithProcessor(logFields{})}
+ 63 │ 	if endpoint != "" {
+ 64 │ 		endpoint = strings.TrimRight(endpoint, "/")
+ 65 │ 		spanExporter, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(endpoint+"/v1/traces"))
+ 66 │ 		if err != nil {
+ 67 │ 			return nil, fmt.Errorf("creating trace exporter: %w", err)
+ 68 │ 		}
+ 69 │ 		metricExporter, err := otlpmetrichttp.New(ctx, otlpmetrichttp.WithEndpointURL(endpoint+"/v1/metrics"))
+ 70 │ 		if err != nil {
+ 71 │ 			return nil, fmt.Errorf("creating metric exporter: %w", err)
+ 72 │ 		}
+ 73 │ 		logExporter, err := otlploghttp.New(ctx, otlploghttp.WithEndpointURL(endpoint+"/v1/logs"))
+ 74 │ 		if err != nil {
+ 75 │ 			return nil, fmt.Errorf("creating log exporter: %w", err)
+ 76 │ 		}
+ 77 │ 		const metricInterval = 15 * time.Second
+ 78 │ 		traces = append(traces, sdktrace.WithBatcher(spanExporter, sdktrace.WithBatchTimeout(time.Second)))
+ 79 │ 		metrics = append(metrics, sdkmetric.WithReader(
+ 80 │ 			sdkmetric.NewPeriodicReader(metricExporter, sdkmetric.WithInterval(metricInterval))))
+ 81 │ 		logs = append(logs, sdklog.WithProcessor(sdklog.NewBatchProcessor(logExporter)))
+ 82 │ 	}
+ 83 │ 
+ 84 │ 	tracerProvider := sdktrace.NewTracerProvider(traces...)
+ 85 │ 	meterProvider := sdkmetric.NewMeterProvider(metrics...)
+ 86 │ 	loggerProvider := sdklog.NewLoggerProvider(logs...)
+ 87 │ 	otel.SetTracerProvider(tracerProvider)
+ 88 │ 	otel.SetMeterProvider(meterProvider)
+ 89 │ 	otel.SetTextMapPropagator(propagation.TraceContext{})
+ 90 │ 
+ 91 │ 	console := stdoutCore{consoleCore(stdout)}
+ 92 │ 	// Exporter failures go to stdout only: sending them to the broken exporter would loop.
+ 93 │ 	exporterLog := zap.New(zapcore.NewSamplerWithOptions(console, time.Minute, 1, 0))
+ 94 │ 	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
+ 95 │ 		exporterLog.Warn("telemetry export failed", zap.Error(err))
+ 96 │ 	}))
+ 97 │ 	core := zapcore.NewTee(console, &levelCore{
+ 98 │ 		Core: otelzap.NewCore(service, otelzap.WithLoggerProvider(loggerProvider)), level: zapcore.InfoLevel,
+ 99 │ 	})
+100 │ 	return &Telemetry{
+101 │ 		Log:     zap.New(core),
+102 │ 		Metrics: promhttp.HandlerFor(registry, promhttp.HandlerOpts{}),
+103 │ 		stop:    []func(context.Context) error{tracerProvider.Shutdown, meterProvider.Shutdown, loggerProvider.Shutdown},
+104 │ 	}, nil
+105 │ }
+106 │ 
+107 │ // Close flushes what is left. It gives up after a few seconds when the collector is down.
+108 │ func (t *Telemetry) Close(ctx context.Context) error {
+109 │ 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+110 │ 	defer cancel()
+111 │ 	problems := make([]error, 0, len(t.stop))
+112 │ 	for _, stop := range t.stop {
+113 │ 		problems = append(problems, stop(ctx))
+114 │ 	}
+115 │ 	return errors.Join(problems...)
+116 │ }
+117 │ 
+118 │ // TraceOptions are the trace rules of the application, shared with tests.
+119 │ func TraceOptions(res *resource.Resource) []sdktrace.TracerProviderOption {
+120 │ 	return []sdktrace.TracerProviderOption{
+121 │ 		sdktrace.WithResource(res),
+122 │ 		sdktrace.WithSampler(sdktrace.ParentBased(rootSampler{})),
+123 │ 		sdktrace.WithIDGenerator(idGenerator{}),
+124 │ 		sdktrace.WithSpanProcessor(spanFields{}),
+125 │ 	}
+126 │ }
+127 │ 
+128 │ // PeriodicPrefix marks the jobs that run on a timer. An empty run of them starts no trace.
+129 │ const PeriodicPrefix = "periodic."
+130 │ 
+131 │ // rootSampler lets only requests, real jobs and our own roots start a trace, so that ownerless SQL
+132 │ // and idle timers do not bury the traces somebody looks for.
+133 │ type rootSampler struct{}
+134 │ 
+135 │ func (rootSampler) ShouldSample(p sdktrace.SamplingParameters) sdktrace.SamplingResult {
+136 │ 	job, isJob := strings.CutPrefix(p.Name, "river.work/")
+137 │ 	_, isOurs := obs.RootRequest(p.ParentContext)
+138 │ 	isRealJob := isJob && !strings.HasPrefix(job, PeriodicPrefix)
+139 │ 	if p.Kind == trace.SpanKindServer || isRealJob || isOurs {
+140 │ 		return sdktrace.SamplingResult{Decision: sdktrace.RecordAndSample}
+141 │ 	}
+142 │ 	return sdktrace.SamplingResult{Decision: sdktrace.Drop}
+143 │ }
+144 │ 
+145 │ func (rootSampler) Description() string { return "requests, jobs and batches" }
+146 │ 
+147 │ // idGenerator uses the ID that obs.StartRoot asked for, which makes batch_id the trace ID.
+148 │ type idGenerator struct{}
+149 │ 
+150 │ func (g idGenerator) NewIDs(ctx context.Context) (trace.TraceID, trace.SpanID) {
+151 │ 	id, _ := obs.RootRequest(ctx)
+152 │ 	if !id.IsValid() {
+153 │ 		_, _ = rand.Read(id[:]) // crypto/rand never returns an error
+154 │ 	}
+155 │ 	return id, g.NewSpanID(ctx, id)
+156 │ }
+157 │ 
+158 │ func (idGenerator) NewSpanID(context.Context, trace.TraceID) trace.SpanID {
+159 │ 	var id trace.SpanID
+160 │ 	_, _ = rand.Read(id[:])
+161 │ 	return id
+162 │ }
+163 │ 
+164 │ // spanFields copies the shared fields of the context to every span, library spans included.
+165 │ type spanFields struct{}
+166 │ 
+167 │ func (spanFields) OnStart(ctx context.Context, s sdktrace.ReadWriteSpan) {
+168 │ 	s.SetAttributes(obs.Fields(ctx)...)
+169 │ }
+170 │ func (spanFields) OnEnd(sdktrace.ReadOnlySpan)      {}
+171 │ func (spanFields) Shutdown(context.Context) error   { return nil }
+172 │ func (spanFields) ForceFlush(context.Context) error { return nil }
+173 │ 
+174 │ // logFields does the same for exported logs.
+175 │ type logFields struct{}
+176 │ 
+177 │ func (logFields) OnEmit(ctx context.Context, r *sdklog.Record) error {
+178 │ 	r.AddAttributes(obs.Fields(ctx)...)
+179 │ 	return nil
+180 │ }
+181 │ func (logFields) Enabled(context.Context, sdklog.EnabledParameters) bool { return true }
+182 │ func (logFields) Shutdown(context.Context) error                         { return nil }
+183 │ func (logFields) ForceFlush(context.Context) error                       { return nil }
+184 │ 
+185 │ func consoleCore(w io.Writer) zapcore.Core {
+186 │ 	encoder := zapcore.NewJSONEncoder(zapcore.EncoderConfig{
+187 │ 		TimeKey: "time", LevelKey: "level", MessageKey: "msg", StacktraceKey: "stack",
+188 │ 		EncodeTime: zapcore.RFC3339NanoTimeEncoder, EncodeLevel: zapcore.LowercaseLevelEncoder,
+189 │ 		EncodeDuration: zapcore.StringDurationEncoder,
+190 │ 	})
+191 │ 	return zapcore.NewCore(encoder, zapcore.Lock(zapcore.AddSync(w)), zapcore.InfoLevel)
+192 │ }
+193 │ 
+194 │ // stdoutCore writes the trace and the shared fields of the context field, which the exporter gets
+195 │ // from its own processor.
+196 │ type stdoutCore struct{ zapcore.Core }
+197 │ 
+198 │ func (c stdoutCore) With(fields []zap.Field) zapcore.Core {
+199 │ 	return stdoutCore{c.Core.With(expand(fields))}
+200 │ }
+201 │ 
+202 │ func (c stdoutCore) Write(e zapcore.Entry, fields []zap.Field) error {
+203 │ 	return c.Core.Write(e, expand(fields))
+204 │ }
+205 │ 
+206 │ func (c stdoutCore) Check(e zapcore.Entry, checked *zapcore.CheckedEntry) *zapcore.CheckedEntry {
+207 │ 	if c.Enabled(e.Level) {
+208 │ 		return checked.AddCore(e, c)
+209 │ 	}
+210 │ 	return checked
+211 │ }
+212 │ 
+213 │ func expand(fields []zap.Field) []zap.Field {
+214 │ 	const extra = 6
+215 │ 	out := make([]zap.Field, 0, len(fields)+extra)
+216 │ 	for _, field := range fields {
+217 │ 		ctx, ok := field.Interface.(context.Context)
+218 │ 		if !ok {
+219 │ 			out = append(out, field)
+220 │ 			continue
+221 │ 		}
+222 │ 		if sc := trace.SpanContextFromContext(ctx); sc.IsSampled() {
+223 │ 			out = append(out, zap.Stringer("trace_id", sc.TraceID()), zap.Stringer("span_id", sc.SpanID()))
+224 │ 		}
+225 │ 		for _, attr := range obs.Fields(ctx) {
+226 │ 			out = append(out, zap.Any(string(attr.Key), attr.Value.AsInterface()))
+227 │ 		}
+228 │ 	}
+229 │ 	return out
+230 │ }
+231 │ 
+232 │ // levelCore limits a core that would otherwise accept every level.
+233 │ type levelCore struct {
+234 │ 	zapcore.Core
+235 │ 	level zapcore.Level
+236 │ }
+237 │ 
+238 │ func (c *levelCore) Enabled(level zapcore.Level) bool {
+239 │ 	return level >= c.level && c.Core.Enabled(level)
+240 │ }
+241 │ 
+242 │ func (c *levelCore) With(fields []zap.Field) zapcore.Core {
+243 │ 	return &levelCore{Core: c.Core.With(fields), level: c.level}
+244 │ }
+245 │ 
+246 │ func (c *levelCore) Check(e zapcore.Entry, checked *zapcore.CheckedEntry) *zapcore.CheckedEntry {
+247 │ 	if c.Enabled(e.Level) {
+248 │ 		return checked.AddCore(e, c)
+249 │ 	}
+250 │ 	return checked
+251 │ }
+ 1 │ package obs
+ 2 │ 
+ 3 │ import (
+ 4 │ 	"context"
+ 5 │ 
+ 6 │ 	"go.opentelemetry.io/otel"
+ 7 │ 	"go.opentelemetry.io/otel/attribute"
+ 8 │ 	"go.opentelemetry.io/otel/metric"
+ 9 │ )
+10 │ 
+11 │ // Counters of the application. They grow after the commit; exact numbers are in campaign_stats.
+12 │ var (
+13 │ 	Results            = counter("scc_delivery_results", "Results reported by the provider, by source and class")
+14 │ 	Webhooks           = counter("scc_webhook_requests", "Webhook requests by outcome")
+15 │ 	WebhookEvents      = counter("scc_webhook_events", "Webhook events: new, duplicate, broken or without a delivery")
+16 │ 	Expired            = counter("scc_deliveries_expired", "People not reached within a day after the launch")
+17 │ 	Cancellations      = counter("scc_channels_cancelled", "Channels stopped for good, by channel and reason")
+18 │ 	PossibleDuplicates = counter("scc_possible_duplicates", "People sent to again after an unclear answer; the first message may have arrived")
+19 │ 	InterruptedBatches = counter("scc_interrupted_batches", "Batches of a run that ended halfway, by receipt")
+20 │ 	LostReceipts       = counter("scc_receipts_lost", "Acceptance records that could not be written")
+21 │ 	ProviderLookups    = counter("scc_provider_lookups", "Questions to the provider about a batch, by outcome")
+22 │ 	Turns              = counter("scc_delivery_turns", "People of a batch, by their state after it: accepted, skipped, refused, unclear or back in the queue")
+23 │ 	Retries            = counter("scc_delivery_retries", "People put back into the queue, by cause")
+24 │ 	ClosedAddresses    = counter("scc_addresses_closed", "Addresses that get no messages any more, by reason")
+25 │ 	RescuedJobs        = counter("scc_jobs_rescued", "Jobs started again after the process that ran them died")
+26 │ 	RestartedChains    = counter("scc_chains_restarted", "Send chains the timer had to start")
+27 │ 	AICalls            = counter("scc_ai_calls", "AI calls by kind, model and outcome")
+28 │ 	AITokens           = counter("scc_ai_tokens", "Tokens by kind, model and direction")
+29 │ 	Recovered          = counter("scc_generations_recovered", "Generations continued after a crash: from a stored answer or with one more call")
+30 │ 	ValkeyErrors       = counter("scc_valkey_errors", "Failed Valkey operations")
+31 │ 
+32 │ 	AICost = must(otel.Meter(scope).Float64Counter("scc_ai_cost_usd", metric.WithDescription("Price of the AI calls in dollars")))
+33 │ 
+34 │ 	WebhookDelay     = histogram("scc_webhook_delay_seconds", "Time from the provider's event to its arrival", 0.1, 0.5, 1, 5, 15, 60, 300, 1800, 3600)
+35 │ 	ProviderDuration = histogram("scc_provider_duration_seconds", "Duration of provider requests by outcome", 0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10)
+36 │ 
+37 │ 	OpenDeliveries = must(otel.Meter(scope).Int64Gauge("scc_deliveries_open", metric.WithDescription("People without a final result, read from the database")))
+38 │ 	OldestJob      = must(otel.Meter(scope).Float64Gauge("scc_oldest_job_seconds", metric.WithDescription("Age of the oldest job that could run, read from the database")))
+39 │ )
+40 │ 
+41 │ var counters []metric.Int64Counter
+42 │ 
+43 │ func counter(name, description string) metric.Int64Counter {
+44 │ 	c := must(otel.Meter(scope).Int64Counter(name, metric.WithDescription(description)))
+45 │ 	counters = append(counters, c)
+46 │ 	return c
+47 │ }
+48 │ 
+49 │ // Announce makes every counter visible with zero, so that "never happened" differs from "not measured".
+50 │ func Announce(ctx context.Context) {
+51 │ 	for _, c := range counters {
+52 │ 		c.Add(ctx, 0)
+53 │ 	}
+54 │ 	AICost.Add(ctx, 0)
+55 │ }
+56 │ 
+57 │ func histogram(name, description string, bounds ...float64) metric.Float64Histogram {
+58 │ 	return must(otel.Meter(scope).Float64Histogram(name,
+59 │ 		metric.WithDescription(description), metric.WithExplicitBucketBoundaries(bounds...)))
+60 │ }
+61 │ 
+62 │ // must reports a wrong name, the only possible error. The instrument still works as a no-op.
+63 │ func must[T any](instrument T, err error) T {
+64 │ 	if err != nil {
+65 │ 		otel.Handle(err)
+66 │ 	}
+67 │ 	return instrument
+68 │ }
+69 │ 
+70 │ // Count adds n with labels given as name and value pairs. Labels must have few possible values.
+71 │ func Count(ctx context.Context, c metric.Int64Counter, n int, labels ...string) {
+72 │ 	if n == 0 {
+73 │ 		return
+74 │ 	}
+75 │ 	c.Add(ctx, int64(n), Labels(labels...))
+76 │ }
+77 │ 
+78 │ // Labels turns name and value pairs into the labels of a measurement.
+79 │ func Labels(pairs ...string) metric.MeasurementOption {
+80 │ 	attributes := make([]attribute.KeyValue, 0, len(pairs)/2)
+81 │ 	for i := 0; i+1 < len(pairs); i += 2 {
+82 │ 		attributes = append(attributes, attribute.String(pairs[i], pairs[i+1]))
+83 │ 	}
+84 │ 	return metric.WithAttributes(attributes...)
+85 │ }
+  1 │ // Package obs carries the shared fields of a unit of work to every span and log below it.
+  2 │ package obs
+  3 │ 
+  4 │ import (
+  5 │ 	"context"
+  6 │ 	"errors"
+  7 │ 	"fmt"
+  8 │ 
+  9 │ 	"go.opentelemetry.io/otel"
+ 10 │ 	"go.opentelemetry.io/otel/attribute"
+ 11 │ 	"go.opentelemetry.io/otel/codes"
+ 12 │ 	"go.opentelemetry.io/otel/trace"
+ 13 │ 	"go.uber.org/zap"
+ 14 │ 	"go.uber.org/zap/zapcore"
+ 15 │ )
+ 16 │ 
+ 17 │ const scope = "smart-campaign-composer"
+ 18 │ 
+ 19 │ type (
+ 20 │ 	fieldsKey struct{}
+ 21 │ 	rootKey   struct{}
+ 22 │ )
+ 23 │ 
+ 24 │ // Fields returns the shared fields of ctx. The telemetry processors read them.
+ 25 │ func Fields(ctx context.Context) []attribute.KeyValue {
+ 26 │ 	fields, _ := ctx.Value(fieldsKey{}).([]attribute.KeyValue)
+ 27 │ 	return fields
+ 28 │ }
+ 29 │ 
+ 30 │ // With adds fields to the current span, to all child spans and to all logs of ctx.
+ 31 │ func With(ctx context.Context, fields ...attribute.KeyValue) context.Context {
+ 32 │ 	trace.SpanFromContext(ctx).SetAttributes(fields...)
+ 33 │ 	old := Fields(ctx)
+ 34 │ 	merged := make([]attribute.KeyValue, 0, len(old)+len(fields))
+ 35 │ 	for _, f := range old {
+ 36 │ 		if !hasKey(fields, f.Key) {
+ 37 │ 			merged = append(merged, f)
+ 38 │ 		}
+ 39 │ 	}
+ 40 │ 	return context.WithValue(ctx, fieldsKey{}, append(merged, fields...))
+ 41 │ }
+ 42 │ 
+ 43 │ // Tag adds fields to the logs and new spans of ctx, but not to the current span. It is for work on one
+ 44 │ // of several campaigns.
+ 45 │ func Tag(ctx context.Context, fields ...attribute.KeyValue) context.Context {
+ 46 │ 	return context.WithValue(ctx, fieldsKey{}, Fields(With(withoutSpan(ctx), fields...)))
+ 47 │ }
+ 48 │ 
+ 49 │ // Event writes one line of a campaign's story, once the change is committed.
+ 50 │ func Event(ctx context.Context, log *zap.Logger, name string, fields ...zap.Field) {
+ 51 │ 	log.Info("campaign event", append([]zap.Field{Ctx(ctx), zap.String("event", name)}, fields...)...)
+ 52 │ }
+ 53 │ 
+ 54 │ func hasKey(fields []attribute.KeyValue, key attribute.Key) bool {
+ 55 │ 	for _, f := range fields {
+ 56 │ 		if f.Key == key {
+ 57 │ 			return true
+ 58 │ 		}
+ 59 │ 	}
+ 60 │ 	return false
+ 61 │ }
+ 62 │ 
+ 63 │ func Campaign(id fmt.Stringer) attribute.KeyValue   { return attribute.Stringer("campaign_id", id) }
+ 64 │ func Generation(id fmt.Stringer) attribute.KeyValue { return attribute.Stringer("generation_id", id) }
+ 65 │ func Batch(id fmt.Stringer) attribute.KeyValue      { return attribute.Stringer("batch_id", id) }
+ 66 │ func Job(id int64) attribute.KeyValue               { return attribute.Int64("job_id", id) }
+ 67 │ 
+ 68 │ func Channel[T ~string](channel T) attribute.KeyValue {
+ 69 │ 	return attribute.String("channel", string(channel))
+ 70 │ }
+ 71 │ 
+ 72 │ // Start opens a span whose fields also reach its children and logs.
+ 73 │ func Start(ctx context.Context, name string, fields ...attribute.KeyValue) (context.Context, trace.Span) {
+ 74 │ 	return otel.Tracer(scope).Start(Tag(ctx, fields...), name)
+ 75 │ }
+ 76 │ 
+ 77 │ // withoutSpan keeps With from writing the new span's fields to its parent.
+ 78 │ func withoutSpan(ctx context.Context) context.Context {
+ 79 │ 	return trace.ContextWithSpan(ctx, nil)
+ 80 │ }
+ 81 │ 
+ 82 │ // StartRoot opens a span in its own trace and links it to the span of ctx. A zero traceID means a
+ 83 │ // random one.
+ 84 │ func StartRoot(
+ 85 │ 	ctx context.Context, name string, traceID [16]byte, fields ...attribute.KeyValue,
+ 86 │ ) (context.Context, trace.Span) {
+ 87 │ 	options := []trace.SpanStartOption{trace.WithNewRoot()}
+ 88 │ 	if parent := trace.SpanContextFromContext(ctx); parent.IsSampled() {
+ 89 │ 		options = append(options, trace.WithLinks(trace.Link{SpanContext: parent}))
+ 90 │ 	}
+ 91 │ 	ctx = Tag(ctx, fields...)
+ 92 │ 	started, span := otel.Tracer(scope).Start(
+ 93 │ 		context.WithValue(ctx, rootKey{}, trace.TraceID(traceID)), name, options...)
+ 94 │ 	// Spans below belong to this trace; the request to start a root must not reach them.
+ 95 │ 	return context.WithValue(started, rootKey{}, nil), span
+ 96 │ }
+ 97 │ 
+ 98 │ // RootRequest tells the sampler and the ID generator that StartRoot is opening this span.
+ 99 │ func RootRequest(ctx context.Context) (traceID trace.TraceID, isRoot bool) {
+100 │ 	traceID, isRoot = ctx.Value(rootKey{}).(trace.TraceID)
+101 │ 	return traceID, isRoot
+102 │ }
+103 │ 
+104 │ // LinkToTrace links the current span to a trace known only by its ID, such as a batch.
+105 │ func LinkToTrace(ctx context.Context, traceID [16]byte) {
+106 │ 	trace.SpanFromContext(ctx).AddLink(trace.Link{SpanContext: trace.NewSpanContext(trace.SpanContextConfig{
+107 │ 		TraceID: traceID, SpanID: trace.SpanID(traceID[8:]), TraceFlags: trace.FlagsSampled,
+108 │ 	})})
+109 │ }
+110 │ 
+111 │ // expected is implemented by errors that are a normal answer, such as a conflict.
+112 │ type expected interface{ IsExpected() bool }
+113 │ 
+114 │ // End closes a span with its outcome. An expected error does not mark the span as failed.
+115 │ func End(span trace.Span, err error) {
+116 │ 	defer span.End()
+117 │ 	if err == nil {
+118 │ 		return
+119 │ 	}
+120 │ 	var known expected
+121 │ 	if errors.As(err, &known) && known.IsExpected() {
+122 │ 		span.SetAttributes(attribute.String("result", err.Error()))
+123 │ 		return
+124 │ 	}
+125 │ 	span.SetStatus(codes.Error, err.Error())
+126 │ }
+127 │ 
+128 │ // Fail marks a step that ended badly without a Go error, such as a refused AI call.
+129 │ func Fail(span trace.Span, code string) {
+130 │ 	span.SetAttributes(attribute.String("error_code", code))
+131 │ 	span.SetStatus(codes.Error, code)
+132 │ }
+133 │ 
+134 │ // Ctx is the log field that ties a log line to the trace and the shared fields of ctx.
+135 │ func Ctx(ctx context.Context) zap.Field {
+136 │ 	return zap.Field{Key: "ctx", Type: zapcore.SkipType, Interface: ctx}
+137 │ }
+138 │ 
+139 │ // Untraced returns a context whose database and Valkey calls open no spans. Fields stay for logs.
+140 │ func Untraced(ctx context.Context) context.Context { return withoutSpan(ctx) }
+ 1 │ package delivery
+ 2 │ 
+ 3 │ import (
+ 4 │ 	"context"
+ 5 │ 	"time"
+ 6 │ 
+ 7 │ 	"go.uber.org/zap"
+ 8 │ 
+ 9 │ 	"smart-campaign-composer/internal/domain"
+10 │ 	"smart-campaign-composer/internal/obs"
+11 │ )
+12 │ 
+13 │ // Backlog is the work that is not finished yet.
+14 │ type Backlog struct {
+15 │ 	// Open counts the people without a final result.
+16 │ 	Open map[domain.Channel]map[domain.DeliveryStatus]int64
+17 │ 	// OldestJob is how long the oldest job waits that could run.
+18 │ 	OldestJob time.Duration
+19 │ }
+20 │ 
+21 │ type BacklogStore interface {
+22 │ 	Backlog(ctx context.Context) (Backlog, error)
+23 │ }
+24 │ 
+25 │ // Monitor publishes the backlog. Only one process may run it, or the numbers would add up.
+26 │ type Monitor struct {
+27 │ 	store BacklogStore
+28 │ 	log   *zap.Logger
+29 │ }
+30 │ 
+31 │ func NewMonitor(store BacklogStore, log *zap.Logger) *Monitor {
+32 │ 	return &Monitor{store: store, log: log}
+33 │ }
+34 │ 
+35 │ // Run measures until ctx ends. A failed measurement keeps the last numbers.
+36 │ func (m *Monitor) Run(ctx context.Context) error {
+37 │ 	const interval = 15 * time.Second
+38 │ 	ticker := time.NewTicker(interval)
+39 │ 	defer ticker.Stop()
+40 │ 	for {
+41 │ 		if err := m.Measure(ctx); err != nil && ctx.Err() == nil {
+42 │ 			m.log.Warn("backlog not measured", zap.Error(err))
+43 │ 		}
+44 │ 		select {
+45 │ 		case <-ctx.Done():
+46 │ 			return nil
+47 │ 		case <-ticker.C:
+48 │ 		}
+49 │ 	}
+50 │ }
+51 │ 
+52 │ func (m *Monitor) Measure(ctx context.Context) error {
+53 │ 	const longest = 5 * time.Second
+54 │ 	ctx, cancel := context.WithTimeout(ctx, longest)
+55 │ 	defer cancel()
+56 │ 	b, err := m.store.Backlog(ctx)
+57 │ 	if err != nil {
+58 │ 		return err
+59 │ 	}
+60 │ 	for _, channel := range domain.Channels {
+61 │ 		for _, status := range domain.OpenStatuses {
+62 │ 			obs.OpenDeliveries.Record(ctx, b.Open[channel][status], obs.Labels("channel", string(channel), "status", string(status)))
+63 │ 		}
+64 │ 	}
+65 │ 	obs.OldestJob.Record(ctx, b.OldestJob.Seconds())
+66 │ 	return nil
+67 │ }
+module smart-campaign-composer
+
+go 1.27.4
+
+require (
+	github.com/exaring/otelpgx v0.14.0
+	github.com/go-viper/mapstructure/v2 v2.6.0
+	github.com/gofiber/contrib/v3/otel v1.4.1
+	github.com/gofiber/fiber/v3 v3.8.0
+	github.com/google/go-cmp v0.7.0
+	github.com/jackc/pgx/v5 v5.12.0
+	github.com/knadh/koanf/providers/env/v2 v2.0.2
+	github.com/knadh/koanf/v2 v2.4.1
+	github.com/maximhq/bifrost/core v1.21.0
+	github.com/pressly/goose/v3 v3.30.2
+	github.com/prometheus/client_golang v1.25.0
+	github.com/riverqueue/river v0.51.3
+	github.com/riverqueue/river/riverdriver/riverpgxv5 v0.51.3
+	github.com/riverqueue/river/rivertype v0.51.3
+	github.com/riverqueue/rivercontrib/otelriver v0.12.0
+	github.com/testcontainers/testcontainers-go v0.45.0
+	github.com/valkey-io/valkey-go v1.0.81
+	github.com/valkey-io/valkey-go/valkeyotel v1.0.81
+	go.opentelemetry.io/contrib/bridges/otelzap v0.21.1
+	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.73.0
+	go.opentelemetry.io/otel v1.48.0
+	go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp v0.24.0
+	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp v1.48.0
+	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.48.0
+	go.opentelemetry.io/otel/exporters/prometheus v0.70.0
+	go.opentelemetry.io/otel/metric v1.48.0
+	go.opentelemetry.io/otel/sdk v1.48.0
+	go.opentelemetry.io/otel/sdk/log v1.48.0
+	go.opentelemetry.io/otel/sdk/metric v1.48.0
+	go.opentelemetry.io/otel/trace v1.48.0
+	go.opentelemetry.io/proto/otlp v1.11.0
+	go.uber.org/zap v1.28.0
+	go.uber.org/zap/exp v0.3.0
+	google.golang.org/protobuf v1.36.12
+)
+
+require (
+	cloud.google.com/go v0.123.0 // indirect
+	cloud.google.com/go/compute/metadata v0.9.0 // indirect
+	dario.cat/mergo v1.0.2 // indirect
+	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.24.0 // indirect
+	github.com/Azure/azure-sdk-for-go/sdk/azidentity v1.15.0 // indirect
+	github.com/Azure/azure-sdk-for-go/sdk/internal v1.13.0 // indirect
+	github.com/Azure/go-ansiterm v0.0.0-20261006220739-8c912ac31dd4 // indirect
+	github.com/AzureAD/microsoft-authentication-library-for-go v1.10.1 // indirect
+	github.com/Microsoft/go-winio v0.6.4 // indirect
+	github.com/andybalholm/brotli v1.3.0 // indirect
+	github.com/aws/aws-sdk-go-v2 v1.42.0 // indirect
+	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.10 // indirect
+	github.com/aws/aws-sdk-go-v2/config v1.32.14 // indirect
+	github.com/aws/aws-sdk-go-v2/credentials v1.19.14 // indirect
+	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.18.21 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/configsources v1.4.29 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.7.29 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/ini v1.8.6 // indirect
+{
+  "name": "smart-campaign-composer-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "msw": {
+    "workerDirectory": [
+      "public"
+    ]
+  },
+  "dependencies": {
+    "@base-ui/react": "1.10.0",
+    "@fontsource-variable/geologica": "6.0.0",
+    "@tanstack/react-query": "5.108.10",
+    "@tanstack/react-router": "1.172.1",
+    "class-variance-authority": "^0.7.1",
+    "cn": "^0.5.2",
+    "lucide-react": "1.96.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tw-animate-css": "^1.5.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@mswjs/interceptors": "0.45.16",
+    "@tailwindcss/vite": "4.3.5",
+    "@tanstack/router-plugin": "1.170.3",
+    "@testing-library/dom": "10.4.2",
+    "@testing-library/jest-dom": "8.0.0",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.15",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.4.0",
+    "eventsource": "5.1.8",
+    "jsdom": "31.3.0",
+    "msw": "3.0.13",
+    "shadcn": "4.24.1",
+    "tailwindcss": "4.3.5",
+    "typescript": "7.1.2",
+    "vite": "8.4.6",
+    "vitest": "5.1.2"
+  }
+}
+web/Dockerfile
+web/Dockerfile.dockerignore
+web/components.json
+web/index.html
+web/nginx.conf
+web/package-lock.json
+web/package.json
+web/public/mockServiceWorker.js
+web/src/api/actions.ts
+web/src/api/client.ts
+web/src/api/contract.test.tsx
+web/src/api/queries.ts
+web/src/api/schema.ts
+web/src/app.test.tsx
+web/src/components/campaign/audience-bars.tsx
+web/src/components/campaign/audience.tsx
+web/src/components/campaign/card.tsx
+web/src/components/campaign/instruction.tsx
+web/src/components/campaign/launch-button.tsx
+web/src/components/campaign/live-writing.tsx
+web/src/components/campaign/message-card.tsx
+web/src/components/campaign/message-editor.tsx
+web/src/components/campaign/message-preview.tsx
+web/src/components/campaign/message-text.tsx
+web/src/components/campaign/notice.tsx
+web/src/components/campaign/preparation-context.ts
+web/src/components/campaign/preparation.tsx
+web/src/components/campaign/retry-notice.tsx
+web/src/components/campaign/review-step.tsx
+web/src/components/campaign/steps.tsx
+web/src/components/campaign/stopped.tsx
+web/src/components/campaign/unsaved-guard.tsx
+web/src/components/campaign/use-campaign-action.ts
+web/src/components/connection-notice.tsx
+web/src/components/home/history.tsx
+web/src/components/home/request-form.tsx
+web/src/components/page-message.tsx
+web/src/components/page-status.tsx
+web/src/components/text-meter.tsx
+web/src/components/tracking/delivery-card.tsx
+web/src/components/tracking/sent-messages.tsx
+web/src/components/tracking/status-mark.tsx
+web/src/components/tracking/tracking.tsx
+web/src/components/tracking/use-cancel-channel.tsx
+web/src/components/ui/alert-dialog.tsx
+web/src/components/ui/alert.tsx
+web/src/components/ui/badge.tsx
+web/src/components/ui/button.tsx
+web/src/components/ui/dialog.tsx
+web/src/components/ui/empty.tsx
+web/src/components/ui/input.tsx
+web/src/components/ui/marker.tsx
+web/src/components/ui/skeleton.tsx
+web/src/components/ui/spinner.tsx
+web/src/components/ui/switch.tsx
+web/src/components/ui/textarea.tsx
+web/src/flow.test.tsx
+web/src/index.css
+web/src/lib/delivery.ts
+web/src/lib/intent-key.ts
+web/src/lib/messages.ts
+web/src/lib/preparation.ts
+web/src/lib/status-names.ts
+web/src/lib/utils.ts
+web/src/live/connection.ts
+web/src/live/server-clock.ts
+web/src/live/use-campaign-live.test.tsx
+web/src/live/use-campaign-live.ts
+web/src/live/use-follow-writing.ts
+web/src/live/use-typed-draft.test.tsx
+web/src/live/use-typed-draft.ts
+web/src/main.tsx
+web/src/mocks/fixtures.ts
+web/src/mocks/respond.ts
+web/src/mocks/scenario-picker.tsx
+web/src/mocks/scenarios.test.ts
+web/src/mocks/scenarios.ts
+web/src/mocks/sending.ts
+web/src/mocks/server.ts
+web/src/mocks/start.tsx
+web/src/mocks/steps.ts
+web/src/preparation.test.tsx
+web/src/routeTree.gen.ts
+web/src/router.tsx
+web/src/routes/__root.tsx
+web/src/routes/campaigns/$id.tsx
+web/src/routes/index.tsx
+web/src/steps.test.tsx
+web/src/test/app.tsx
+web/src/test/server.ts
+web/src/test/setup.ts
+web/src/tracking.test.tsx
+web/tsconfig.json
+web/vite.config.ts

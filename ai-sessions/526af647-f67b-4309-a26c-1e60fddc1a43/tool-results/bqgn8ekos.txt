@@ -1,0 +1,1168 @@
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	bifrost "github.com/maximhq/bifrost/core"
+	"github.com/maximhq/bifrost/core/schemas"
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// model says where a model is served and what it costs in dollars per million tokens. Prices are those
+// for prompts below 100,000 tokens, which ours never reach.
+type model struct {
+	provider      schemas.ModelProvider
+	input, output float64
+}
+
+// models is the list of usable models. A model without a known price would look free, so it is refused.
+var models = map[string]model{
+	"claude-opus-5-6":   {schemas.Anthropic, 4, 20},
+	"claude-sonnet-5-6": {schemas.Anthropic, 2, 10},
+	"claude-haiku-5-5":  {schemas.Anthropic, 0.10, 0.50},
+}
+
+const (
+	// maxOutputTokens includes the thinking, which is billed as output. Answers need about 1,000.
+	maxOutputTokens = 8000
+	effort          = "medium"
+	// schemaOverhead covers what the provider adds to our text to describe the output format.
+	schemaOverhead = 3000
+	concurrency    = 10
+	perMillion     = 1e6
+)
+
+// LiveOptions configure the real AI.
+type LiveOptions struct {
+	Key    string
+	Model  string
+	Policy domain.ContentPolicy
+	// BaseURL replaces the provider's address in tests.
+	BaseURL string
+	Log     *zap.Logger
+}
+
+// Live calls the real AI through Bifrost. Bifrost's own retries are off: the use case decides about them.
+type Live struct {
+	client *bifrost.Bifrost
+	name   string
+	model  model
+	policy domain.ContentPolicy
+	log    *zap.Logger
+}
+
+// CheckModel refuses a model whose price is unknown.
+func CheckModel(name string) error {
+	if _, ok := models[name]; !ok {
+		return fmt.Errorf("the price of ai model %q is unknown", name)
+	}
+	return nil
+}
+
+// NewLive fails for a model whose price is unknown.
+func NewLive(ctx context.Context, o LiveOptions) (*Live, error) {
+	if err := CheckModel(o.Model); err != nil {
+		return nil, err
+	}
+	m := models[o.Model]
+	client, err := bifrost.Init(ctx, schemas.BifrostConfig{
+		Account: account{key: o.Key, baseURL: o.BaseURL, provider: m.provider}, Logger: silent{}, InitialPoolSize: concurrency,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("starting the ai client: %w", err)
+	}
+	return &Live{client: client, name: o.Model, model: m, policy: o.Policy, log: o.Log}, nil
+}
+
+func (l *Live) Close() { l.client.Shutdown() }
+
+func (l *Live) cost(inputTokens, outputTokens int) float64 {
+	return (float64(inputTokens)*l.model.input + float64(outputTokens)*l.model.output) / perMillion
+}
+
+// MostUSD assumes one token per byte, which no tokenizer exceeds, and the longest allowed answer.
+func (l *Live) MostUSD(call composer.Call) float64 {
+	p := l.prompt(call)
+	return l.cost(len(p.system)+len(p.user)+len(p.schema)+schemaOverhead, maxOutputTokens)
+}
+
+func (l *Live) Write(ctx context.Context, call composer.Call, onText func(string)) (composer.Answer, error) {
+	callCtx, cancel := schemas.NewBifrostContextWithCancel(ctx)
+	defer cancel()
+	stream, failure := l.client.ChatCompletionStreamRequest(callCtx, l.request(l.prompt(call)))
+	if failure != nil {
+		return l.refused(ctx, failure, l.MostUSD(call))
+	}
+	defer func() {
+		cancel()
+		for range stream { // the sender must never wait for a reader that has left
+		}
+	}()
+
+	// Until the final usage arrives, the call may have cost anything up to the most.
+	answer := composer.Answer{Usage: composer.Usage{Model: l.name, CostUSD: l.MostUSD(call)}}
+	var text strings.Builder
+	var finish string
+	for chunk := range stream {
+		if chunk.BifrostError != nil {
+			l.logFailure(ctx, chunk.BifrostError)
+			return answer, &composer.LLMError{Code: domain.AIUnavailable}
+		}
+		response := chunk.BifrostChatResponse
+		if response == nil {
+			continue
+		}
+		for _, choice := range response.Choices {
+			if choice.ChatStreamResponseChoice != nil && choice.Delta != nil && choice.Delta.Content != nil {
+				text.WriteString(*choice.Delta.Content)
+				onText(*choice.Delta.Content)
+			}
+			if choice.FinishReason != nil {
+				finish = *choice.FinishReason
+			}
+		}
+		if u := response.Usage; u != nil && finish != "" {
+			answer.InputTokens, answer.OutputTokens = int64(u.PromptTokens), int64(u.CompletionTokens)
+			answer.CostUSD = l.cost(u.PromptTokens, u.CompletionTokens)
+		}
+	}
+	answer.Finish = finish
+	if err := ctx.Err(); err != nil {
+		return answer, err
+	}
+	if code := finishError(finish); code != "" {
+		l.log.Warn("ai answer not usable", obs.Ctx(ctx), zap.String("finish_reason", finish))
+		return answer, &composer.LLMError{Code: code}
+	}
+	answer.Text = text.String()
+	return answer, nil
+}
+
+func finishError(reason string) domain.GenerationError {
+	switch reason {
+	case string(schemas.BifrostFinishReasonStop):
+		return ""
+	case string(schemas.BifrostFinishReasonLength), "model_context_window_exceeded":
+		return domain.AITruncated
+	case "refusal", "content_filter":
+		return domain.AIRefused
+	case "": // the connection broke before the end
+		return domain.AIUnavailable
+	default: // such as schema_enforcement_failed
+		return domain.AIInvalidOutput
+	}
+}
+
+// refused handles a call that ended before any text. Only an answer with an error status is certainly
+// free; after a timeout or a lost connection the provider may still have worked.
+func (l *Live) refused(ctx context.Context, failure *schemas.BifrostError, most float64) (composer.Answer, error) {
+	if err := ctx.Err(); err != nil {
+		return composer.Answer{Usage: composer.Usage{Model: l.name, CostUSD: most}}, err
+	}
+	l.logFailure(ctx, failure)
+	result := &composer.LLMError{Code: domain.AIUnavailable}
+	if !hasAnswered(failure) {
+		return composer.Answer{Usage: composer.Usage{Model: l.name, CostUSD: most}}, result
+	}
+	const tooMany, serverError = 429, 500
+	result.IsTemporary = *failure.StatusCode == tooMany || *failure.StatusCode >= serverError
+	result.RetryAfter = time.Duration(failure.ExtraFields.RetryAfter) * time.Millisecond
+	return composer.Answer{Usage: composer.Usage{Model: l.name}}, result
+}
+
+// hasAnswered tells a status sent by the provider from one that Bifrost made up for a dead connection.
+func hasAnswered(failure *schemas.BifrostError) bool {
+	return failure.StatusCode != nil && !failure.IsBifrostError && (failure.Error == nil || failure.Error.Error == nil) &&
+		errorType(failure) != schemas.RequestTimedOut
+}
+
+func errorType(failure *schemas.BifrostError) string {
+	if failure.Error == nil || failure.Error.Type == nil {
+		return ""
+	}
+	return *failure.Error.Type
+}
+
+// logFailure leaves the provider's message out, because it may repeat the prompt.
+func (l *Live) logFailure(ctx context.Context, failure *schemas.BifrostError) {
+	status := 0
+	if failure.StatusCode != nil {
+		status = *failure.StatusCode
+	}
+	l.log.Warn("ai call failed", obs.Ctx(ctx), zap.Int("status", status), zap.String("type", errorType(failure)))
+}
+
+func (l *Live) request(p prompt) *schemas.BifrostChatRequest {
+	message := func(role schemas.ChatMessageRole, text string) schemas.ChatMessage {
+		return schemas.ChatMessage{Role: role, Content: &schemas.ChatMessageContent{ContentStr: &text}}
+	}
+	var format any = json.RawMessage(`{"type":"json_schema","json_schema":{"name":"answer","strict":true,"schema":` + p.schema + `}}`)
+	return &schemas.BifrostChatRequest{
+		Provider: l.model.provider, Model: l.name,
+		Input: []schemas.ChatMessage{
+			message(schemas.ChatMessageRoleSystem, p.system), message(schemas.ChatMessageRoleUser, p.user),
+		},
+		Params: &schemas.ChatParameters{
+			MaxCompletionTokens: new(maxOutputTokens), ResponseFormat: &format,
+			Reasoning: &schemas.ChatReasoning{Effort: new(effort)},
+		},
+	}
+}
+
+// account hands Bifrost the one provider and key we use.
+type account struct {
+	key, baseURL string
+	provider     schemas.ModelProvider
+}
+
+func (a account) GetConfiguredProviders() ([]schemas.ModelProvider, error) {
+	return []schemas.ModelProvider{a.provider}, nil
+}
+
+func (a account) GetKeysForProvider(context.Context, schemas.ModelProvider) ([]schemas.Key, error) {
+	return []schemas.Key{{
+		ID: "default", Name: "default", Value: schemas.SecretVar{Val: a.key}, Models: schemas.WhiteList{"*"}, Weight: 1,
+	}}, nil
+}
+
+func (a account) GetConfigForProvider(schemas.ModelProvider) (*schemas.ProviderConfig, error) {
+	const timeoutSeconds = 120 // longer than the use case waits
+	return &schemas.ProviderConfig{
+		NetworkConfig: schemas.NetworkConfig{
+			BaseURL: a.baseURL, AllowPrivateNetwork: a.baseURL != "", MaxRetries: 0,
+			DefaultRequestTimeoutInSeconds: timeoutSeconds, StreamIdleTimeoutInSeconds: timeoutSeconds,
+		},
+		ConcurrencyAndBufferSize: schemas.ConcurrencyAndBufferSize{Concurrency: concurrency, BufferSize: concurrency},
+	}, nil
+}
+
+// silent drops Bifrost's own log lines: they may hold parts of the prompt.
+type silent struct{}
+
+func (silent) Debug(string, ...any)                   {}
+func (silent) Info(string, ...any)                    {}
+func (silent) Warn(string, ...any)                    {}
+func (silent) Error(string, ...any)                   {}
+func (silent) Fatal(string, ...any)                   {}
+func (silent) SetLevel(schemas.LogLevel)              {}
+func (silent) SetOutputType(schemas.LoggerOutputType) {}
+func (silent) LogHTTPRequest(schemas.LogLevel, string) schemas.LogEventBuilder {
+	return schemas.NoopLogEvent
+}
+// Package llm holds the two implementations of the AI: the real one and the one of test mode.
+package llm
+
+import (
+	"context"
+	"encoding/json/v2"
+	"fmt"
+	"slices"
+	"time"
+
+	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/domain"
+)
+
+// Mock answers only the ready-made examples. It looks at the same input as the real AI, so a content
+// call has to find its example through the brief.
+type Mock struct {
+	// Pace is the pause between two pieces, which makes the live text visible.
+	Pace time.Duration
+}
+
+func (Mock) MostUSD(composer.Call) float64 { return 0 }
+
+func (m Mock) Write(ctx context.Context, call composer.Call, onText func(string)) (composer.Answer, error) {
+	answer, err := mockAnswer(call)
+	if err != nil {
+		return composer.Answer{}, err
+	}
+	raw, err := json.Marshal(answer)
+	if err != nil {
+		return composer.Answer{}, fmt.Errorf("writing mock answer: %w", err)
+	}
+	const pieceLength = 24
+	for piece := range slices.Chunk([]rune(string(raw)), pieceLength) {
+		onText(string(piece))
+		select {
+		case <-ctx.Done():
+			return composer.Answer{}, ctx.Err()
+		case <-time.After(m.Pace):
+		}
+	}
+	return composer.Answer{Text: string(raw), Finish: "stop", Usage: composer.Usage{Model: "mock"}}, nil
+}
+
+func mockAnswer(call composer.Call) (any, error) {
+	i := slices.IndexFunc(composer.Examples, func(e composer.Example) bool {
+		if call.Kind.WritesRule() {
+			return e.Prompt == call.Prompt
+		}
+		return call.Brief != nil && e.Answer.Brief.Offer == call.Brief.Offer
+	})
+	if i < 0 {
+		return nil, &composer.LLMError{Code: domain.AIRefused}
+	}
+	example := composer.Examples[i]
+	switch call.Kind {
+	case domain.RuleGeneration:
+		return example.Answer, nil
+	case domain.AudienceRevision:
+		return revisedAudience(example.Answer, call)
+	case domain.SMSRevision:
+		return composer.ContentAnswer{SMSText: &example.SMS2}, nil
+	case domain.EmailRevision:
+		return composer.ContentAnswer{Email: &example.Email2}, nil
+	default:
+		var answer composer.ContentAnswer
+		if slices.Contains(call.Channels, domain.SMS) {
+			answer.SMSText = &example.SMS
+		}
+		if slices.Contains(call.Channels, domain.Email) {
+			answer.Email = &example.Email
+		}
+		return answer, nil
+	}
+}
+
+// revisedAudience adds the condition of the instruction to the current rule, unless it is there.
+func revisedAudience(answer composer.RuleAnswer, call composer.Call) (any, error) {
+	i := slices.IndexFunc(composer.AudienceInstructions, func(a composer.AudienceInstruction) bool {
+		return a.Text == call.Instruction
+	})
+	if i < 0 || call.Rule == nil {
+		return nil, &composer.LLMError{Code: domain.AIRefused}
+	}
+	added := domain.Rule{All: []domain.Group{{Any: []domain.Condition{composer.AudienceInstructions[i].Condition}}}}
+	groups := slices.Clone(call.Rule.All)
+	isThere := slices.ContainsFunc(groups, func(g domain.Group) bool {
+		return domain.Rule{All: []domain.Group{g}}.Describe() == added.Describe()
+	})
+	if !isThere {
+		groups = append(groups, added.All...)
+	}
+	answer.Everyone, answer.Rule = false, composer.RuleGroups{All: groups}
+	return answer, nil
+}
+// Package config reads settings from environment variables over defaults written in code.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/go-viper/mapstructure/v2"
+	"github.com/knadh/koanf/providers/env/v2"
+	"github.com/knadh/koanf/v2"
+)
+
+const (
+	prefix   = "SCC_"
+	aiKeyEnv = "AI_API_KEY"
+)
+
+// Secret prints as [redacted] everywhere. Reveal is the only way to read it.
+type Secret struct{ value string }
+
+const redacted = "[redacted]"
+
+func NewSecret(value string) Secret            { return Secret{value: value} }
+func (s Secret) Reveal() string                { return s.value }
+func (s Secret) IsSet() bool                   { return s.value != "" }
+func (Secret) String() string                  { return redacted }
+func (Secret) GoString() string                { return redacted }
+func (Secret) Format(f fmt.State, _ rune)      { _, _ = f.Write([]byte(redacted)) }
+func (Secret) MarshalText() ([]byte, error)    { return []byte(redacted), nil }
+func (s *Secret) UnmarshalText(b []byte) error { s.value = string(b); return nil }
+
+// Base holds what api and worker share.
+type Base struct {
+	DatabaseURL  Secret `koanf:"database_url"`
+	ValkeyAddr   string `koanf:"valkey_addr"`
+	OTLPEndpoint string `koanf:"otlp_endpoint"`
+	InternalAddr string `koanf:"internal_addr"`
+	// Content rules must be the same in both processes, since both check texts.
+	ButtonURL      string   `koanf:"button_url"`
+	AllowedDomains []string `koanf:"allowed_domains"`
+}
+
+func baseDefaults() Base {
+	return Base{
+		ValkeyAddr:     "valkey:6379",
+		InternalAddr:   ":9090",
+		ButtonURL:      "https://magaza.example/sepet",
+		AllowedDomains: []string{"magaza.example"},
+	}
+}
+
+func (b Base) validate() []error {
+	var problems []error
+	if !b.DatabaseURL.IsSet() {
+		problems = append(problems, errors.New("SCC_DATABASE_URL is required"))
+	}
+	if b.ValkeyAddr == "" {
+		problems = append(problems, errors.New("SCC_VALKEY_ADDR is required"))
+	}
+	if len(b.AllowedDomains) == 0 {
+		problems = append(problems, errors.New("SCC_ALLOWED_DOMAINS needs at least one domain"))
+	}
+	return problems
+}
+
+// API holds the settings of cmd/api.
+type API struct {
+	Base          `koanf:",squash"`
+	HTTPAddr      string `koanf:"http_addr"`
+	LiveMode      bool   `koanf:"live_mode"`
+	WebhookSecret Secret `koanf:"webhook_secret"`
+	// AI requests allowed per minute.
+	OwnerRateLimit int `koanf:"owner_rate_limit"`
+	IPRateLimit    int `koanf:"ip_rate_limit"`
+}
+
+func LoadAPI(environ []string) (API, error) {
+	c := API{Base: baseDefaults(), HTTPAddr: ":8080", OwnerRateLimit: 10, IPRateLimit: 30}
+	problems := load(environ, &c)
+	problems = append(problems, c.validate()...)
+	if !c.WebhookSecret.IsSet() {
+		problems = append(problems, errors.New("SCC_WEBHOOK_SECRET is required"))
+	}
+	problems = append(problems, positive("SCC_OWNER_RATE_LIMIT", c.OwnerRateLimit), positive("SCC_IP_RATE_LIMIT", c.IPRateLimit))
+	return c, errors.Join(problems...)
+}
+
+// Worker holds the settings of cmd/worker.
+type Worker struct {
+	Base           `koanf:",squash"`
+	AIKey          Secret          `koanf:"AI_API_KEY"`
+	AIModel        string          `koanf:"ai_model"`
+	AIDailyBudget  float64         `koanf:"ai_daily_budget_usd"`
+	ProviderURL    string          `koanf:"provider_url"`
+	ProviderKey    Secret          `koanf:"provider_key"`
+	RetryWaits     []time.Duration `koanf:"retry_waits"`
+	ConsentToggler bool            `koanf:"consent_toggler"`
+}
+
+func LoadWorker(environ []string) (Worker, error) {
+	c := Worker{
+		Base:           baseDefaults(),
+		AIModel:        "claude-opus-5-6",
+		AIDailyBudget:  5,
+		ProviderURL:    "http://mock-provider:8090",
+		RetryWaits:     []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute},
+		ConsentToggler: true,
+	}
+	problems := load(environ, &c)
+	problems = append(problems, c.validate()...)
+	if !c.ProviderKey.IsSet() {
+		problems = append(problems, errors.New("SCC_PROVIDER_KEY is required"))
+	}
+	if c.AIDailyBudget <= 0 {
+		problems = append(problems, errors.New("SCC_AI_DAILY_BUDGET_USD must be positive"))
+	}
+	if len(c.RetryWaits) == 0 || slices.ContainsFunc(c.RetryWaits, func(d time.Duration) bool { return d <= 0 }) {
+		problems = append(problems, errors.New("SCC_RETRY_WAITS needs positive durations"))
+	}
+	return c, errors.Join(problems...)
+}
+
+// MockProvider holds the settings of cmd/mock-provider. Rates are between 0 and 1.
+type MockProvider struct {
+	HTTPAddr      string        `koanf:"http_addr"`
+	InternalAddr  string        `koanf:"internal_addr"`
+	OTLPEndpoint  string        `koanf:"otlp_endpoint"`
+	WebhookURL    string        `koanf:"webhook_url"`
+	WebhookSecret Secret        `koanf:"webhook_secret"`
+	ProviderKey   Secret        `koanf:"provider_key"`
+	RequestErrors float64       `koanf:"request_error_rate"`
+	RateLimited   float64       `koanf:"rate_limited_rate"`
+	PersonErrors  float64       `koanf:"person_error_rate"`
+	WebhookFaults float64       `koanf:"webhook_fault_rate"`
+	WebhookDelay  time.Duration `koanf:"webhook_delay"`
+	// The same seed repeats the same faults.
+	RandomSeed uint64 `koanf:"random_seed"`
+}
+
+func LoadMockProvider(environ []string) (MockProvider, error) {
+	c := MockProvider{
+		HTTPAddr:      ":8090",
+		InternalAddr:  ":9090",
+		WebhookURL:    "http://api:8080/webhooks",
+		RequestErrors: 0.02,
+		RateLimited:   0.02,
+		PersonErrors:  0.08,
+		WebhookFaults: 0.05,
+		WebhookDelay:  2 * time.Second,
+	}
+	problems := load(environ, &c)
+	if !c.WebhookSecret.IsSet() {
+		problems = append(problems, errors.New("SCC_WEBHOOK_SECRET is required"))
+	}
+	if !c.ProviderKey.IsSet() {
+		problems = append(problems, errors.New("SCC_PROVIDER_KEY is required"))
+	}
+	for name, rate := range map[string]float64{
+		"SCC_REQUEST_ERROR_RATE": c.RequestErrors, "SCC_RATE_LIMITED_RATE": c.RateLimited,
+		"SCC_PERSON_ERROR_RATE": c.PersonErrors, "SCC_WEBHOOK_FAULT_RATE": c.WebhookFaults,
+	} {
+		if rate < 0 || rate > 1 {
+			problems = append(problems, fmt.Errorf("%s must be between 0 and 1", name))
+		}
+	}
+	return c, errors.Join(problems...)
+}
+
+func positive(name string, n int) error {
+	if n <= 0 {
+		return fmt.Errorf("%s must be positive", name)
+	}
+	return nil
+}
+
+// load writes the environment over the defaults already in target and returns every problem.
+func load(environ []string, target any) []error {
+	k := koanf.New(".")
+	provider := env.Provider(".", env.Opt{
+		EnvironFunc: func() []string { return environ },
+		TransformFunc: func(name, value string) (string, any) {
+			switch {
+			case value == "":
+				return "", nil // an empty value means "not set"
+			case name == aiKeyEnv:
+				return aiKeyEnv, value
+			case strings.HasPrefix(name, prefix):
+				return strings.ToLower(strings.TrimPrefix(name, prefix)), value
+			default:
+				return "", nil
+			}
+		},
+	})
+	if err := k.Load(provider, nil); err != nil {
+		return []error{fmt.Errorf("reading environment: %w", err)}
+	}
+
+	err := k.UnmarshalWithConf("", target, koanf.UnmarshalConf{DecoderConfig: &mapstructure.DecoderConfig{
+		Result:           target,
+		TagName:          "koanf",
+		WeaklyTypedInput: true,
+		MatchName:        func(key, field string) bool { return key == field },
+		DecodeHook: mapstructure.ComposeDecodeHookFunc(
+			trimmedList,
+			mapstructure.StringToTimeDurationHookFunc(),
+			mapstructure.TextUnmarshallerHookFunc(),
+		),
+	}})
+	var problems []error
+	if err != nil {
+		problems = append(problems, fmt.Errorf("wrong setting value: %w", err))
+	}
+	known := settingNames(reflect.TypeOf(target).Elem())
+	for _, key := range k.Keys() {
+		// Only the worker reads the AI key, but it may be exported in the shell of the others.
+		if key != aiKeyEnv && !slices.Contains(known, key) {
+			problems = append(problems, fmt.Errorf("unknown setting %s%s", prefix, strings.ToUpper(key)))
+		}
+	}
+	return problems
+}
+
+func settingNames(t reflect.Type) []string {
+	var names []string
+	for field := range t.Fields() {
+		if field.Anonymous {
+			names = append(names, settingNames(field.Type)...)
+			continue
+		}
+		names = append(names, field.Tag.Get("koanf"))
+	}
+	return names
+}
+
+func trimmedList(from, to reflect.Type, data any) (any, error) {
+	text, ok := data.(string)
+	if !ok || from.Kind() != reflect.String || to.Kind() != reflect.Slice {
+		return data, nil
+	}
+	parts := strings.Split(text, ",")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return parts, nil
+}
+package domain
+
+import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+const (
+	MaxGroups     = 10
+	MaxConditions = 10
+	MaxWithinDays = 365
+	maxListValues = 50
+	maxTextValue  = 100
+)
+
+const (
+	KindProfile  = "profile"
+	KindBehavior = "behavior"
+	MetricCount  = "count"
+	MetricSum    = "sum"
+)
+
+// Operator is one of the fixed comparison names the AI may use.
+type Operator string
+
+const (
+	OpEq  Operator = "eq"
+	OpNeq Operator = "neq"
+	OpGt  Operator = "gt"
+	OpGte Operator = "gte"
+	OpLt  Operator = "lt"
+	OpLte Operator = "lte"
+	OpIn  Operator = "in"
+)
+
+// Operators lists every operator for the prompt and the output schema.
+var Operators = []Operator{OpEq, OpNeq, OpGt, OpGte, OpLt, OpLte, OpIn}
+
+// Value is a text, a number or a list of texts. Exactly one is set.
+type Value struct {
+	Text   *string
+	Number *float64
+	List   []string
+}
+
+func Text(s string) Value        { return Value{Text: &s} }
+func Number(n float64) Value     { return Value{Number: &n} }
+func List(items ...string) Value { return Value{List: items} }
+
+func (v Value) MarshalJSONTo(enc *jsontext.Encoder) error {
+	switch {
+	case v.Text != nil:
+		return json.MarshalEncode(enc, *v.Text)
+	case v.Number != nil:
+		return json.MarshalEncode(enc, *v.Number)
+	default:
+		return json.MarshalEncode(enc, v.List)
+	}
+}
+
+func (v *Value) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	*v = Value{}
+	switch dec.PeekKind() {
+	case '"':
+		return json.UnmarshalDecode(dec, &v.Text)
+	case '0':
+		return json.UnmarshalDecode(dec, &v.Number)
+	case '[':
+		return json.UnmarshalDecode(dec, &v.List)
+	default:
+		return errors.New("value must be a text, a number or a list of texts")
+	}
+}
+
+// Filter restricts which events a behavior condition looks at.
+type Filter struct {
+	Property string   `json:"property"`
+	Op       Operator `json:"op"`
+	Value    Value    `json:"value"`
+}
+
+// Condition is one test about a customer's profile or behavior.
+type Condition struct {
+	Kind       string   `json:"kind"`
+	Field      string   `json:"field,omitzero"`
+	Type       string   `json:"type,omitzero"`
+	WithinDays int      `json:"within_days,omitzero"`
+	Where      []Filter `json:"where,omitzero"`
+	Metric     string   `json:"metric,omitzero"`
+	Property   string   `json:"property,omitzero"`
+	Op         Operator `json:"op"`
+	Value      Value    `json:"value"`
+	Negate     bool     `json:"negate"`
+}
+
+// Group matches when any of its conditions matches.
+type Group struct {
+	Any []Condition `json:"any"`
+}
+
+// Rule selects customers. All groups must match. Everyone is the only way to write a rule without
+// conditions, so an empty answer from the AI can never reach every customer by accident.
+type Rule struct {
+	Everyone bool    `json:"everyone,omitzero"`
+	All      []Group `json:"all"`
+}
+
+// Validate checks the rule against the catalog. The messages go back to the AI in the single
+// correction call, so they name positions and catalog terms, never the offending value.
+func (r Rule) Validate() error {
+	if r.Everyone {
+		if len(r.All) > 0 {
+			return errors.New("everyone cannot be combined with conditions")
+		}
+		return nil
+	}
+	if len(r.All) == 0 {
+		return errors.New("the rule has no conditions")
+	}
+	if len(r.All) > MaxGroups {
+		return fmt.Errorf("the rule has more than %d groups", MaxGroups)
+	}
+	for g, group := range r.All {
+		if len(group.Any) == 0 || len(group.Any) > MaxConditions {
+			return fmt.Errorf("all[%d]: a group needs 1 to %d conditions", g, MaxConditions)
+		}
+		for c, condition := range group.Any {
+			if err := condition.validate(); err != nil {
+				return fmt.Errorf("all[%d].any[%d]: %w", g, c, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (c Condition) validate() error {
+	switch c.Kind {
+	case KindProfile:
+		if c.Type != "" || c.Metric != "" || c.Property != "" || c.WithinDays != 0 || len(c.Where) > 0 {
+			return errors.New("a profile condition takes only field, op, value and negate")
+		}
+		property, ok := findProperty(ProfileFields, c.Field)
+		if !ok {
+			return errors.New("unknown profile field")
+		}
+		return checkComparison(property, c.Op, c.Value)
+	case KindBehavior:
+		return c.validateBehavior()
+	default:
+		return errors.New("kind must be profile or behavior")
+	}
+}
+
+func (c Condition) validateBehavior() error {
+	if c.Field != "" {
+		return errors.New("a behavior condition has no field")
+	}
+	behavior, ok := findBehavior(c.Type)
+	if !ok {
+		return errors.New("unknown behavior type")
+	}
+	if c.WithinDays < 1 || c.WithinDays > MaxWithinDays {
+		return fmt.Errorf("within_days must be between 1 and %d", MaxWithinDays)
+	}
+	if len(c.Where) > MaxConditions {
+		return fmt.Errorf("where has more than %d filters", MaxConditions)
+	}
+	for i, filter := range c.Where {
+		property, ok := findProperty(behavior.Properties, filter.Property)
+		if !ok {
+			return fmt.Errorf("where[%d]: unknown property", i)
+		}
+		if err := checkComparison(property, filter.Op, filter.Value); err != nil {
+			return fmt.Errorf("where[%d]: %w", i, err)
+		}
+	}
+	switch c.Metric {
+	case MetricCount:
+		if c.Property != "" {
+			return errors.New("count takes no property")
+		}
+	case MetricSum:
+		property, ok := findProperty(behavior.Properties, c.Property)
+		if !ok || property.Type != NumberValue {
+			return errors.New("sum needs a numeric property")
+		}
+	default:
+		return errors.New("metric must be count or sum")
+	}
+	return checkComparison(Property{Type: NumberValue}, c.Op, c.Value)
+}
+
+func checkComparison(p Property, op Operator, v Value) error {
+	if p.Type == NumberValue {
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// Names and operators of a rule become SQL only through these constants. Values are always parameters.
+var (
+	profileColumns = map[string]string{
+		"city":                "c.city",
+		"gender":              "c.gender",
+		"age":                 "extract(year FROM age(%s::date, c.birth_date))",
+		"registered_days_ago": "floor(extract(epoch FROM %s - c.registered_at) / 86400)",
+	}
+	eventColumns = map[string]string{
+		"category": "b.properties->>'category'",
+		"brand":    "b.properties->>'brand'",
+		"platform": "b.properties->>'platform'",
+		"price":    "(b.properties->>'price')::numeric",
+	}
+	operators = map[domain.Operator]string{
+		domain.OpEq: "=", domain.OpNeq: "<>", domain.OpGt: ">", domain.OpGte: ">=", domain.OpLt: "<", domain.OpLte: "<=",
+	}
+)
+
+type sqlArgs []any
+
+func (a *sqlArgs) add(value any) string {
+	*a = append(*a, value)
+	return "$" + strconv.Itoa(len(*a))
+}
+
+// segment is the only translation of a rule into SQL. Counting, preparing and the check before each
+// send use it, so they cannot disagree. The result continues "SELECT … FROM customers c". Events are
+// read once and counted per condition. at fixes where the time windows begin; their end stays open.
+// ids limits the search to some customers and is nil for everybody.
+func segment(rule domain.Rule, at time.Time, ids []domain.CustomerID, args *sqlArgs) (string, error) {
+	if err := rule.Validate(); err != nil {
+		return "", fmt.Errorf("stored rule: %w", err)
+	}
+	b := segmentBuilder{args: args, at: at, start: at}
+	groups := make([]string, 0, len(rule.All))
+	for _, group := range rule.All {
+		parts := make([]string, 0, len(group.Any))
+		for _, condition := range group.Any {
+			part, err := b.condition(condition)
+			if err != nil {
+				return "", err
+			}
+			parts = append(parts, part)
+		}
+		groups = append(groups, "("+strings.Join(parts, " OR ")+")")
+	}
+	where := groups
+	limit := ""
+	if ids != nil {
+		list := args.add(ids)
+		where = append(where, "c.id = ANY("+list+")")
+		limit = " AND b.customer_id = ANY(" + list + ")"
+	}
+	if len(where) == 0 {
+		where = []string{"true"} // everyone
+	}
+	join := ""
+	if len(b.metrics) > 0 {
+		join = "\nLEFT JOIN (SELECT b.customer_id, " + strings.Join(b.metrics, ", ") +
+			"\n FROM customer_behaviors b WHERE b.behavior_type = ANY(" + args.add(b.types) + ")" +
+			" AND b.occurred_at >= " + args.add(b.start) + limit + " GROUP BY b.customer_id) m ON m.customer_id = c.id"
+	}
+	return join + "\nWHERE " + strings.Join(where, " AND "), nil
+}
+
+type segmentBuilder struct {
+	args    *sqlArgs
+	at      time.Time
+	start   time.Time // the earliest event any condition looks at
+	types   []string
+	metrics []string
+}
+
+func (b *segmentBuilder) condition(c domain.Condition) (string, error) {
+	var test string
+	var err error
+	if c.Kind == domain.KindProfile {
+		column, ok := profileColumns[c.Field]
+		if !ok {
+			return "", errors.New("profile field without a column")
+		}
+		if strings.Contains(column, "%s") {
+			column = fmt.Sprintf(column, b.args.add(b.at)+"::timestamptz")
+		}
+		test, err = b.compare(column, c.Op, c.Value)
+	} else {
+		test, err = b.behavior(c)
+	}
+	if err != nil {
+		return "", err
+	}
+	if c.Negate {
+		return "NOT (" + test + ")", nil
+	}
+	return test, nil
+}
+
+// behavior adds one counted column. All filters look at the same row, that is at the same event.
+func (b *segmentBuilder) behavior(c domain.Condition) (string, error) {
+	const day = 24 * time.Hour
+	start := b.at.Add(-time.Duration(c.WithinDays) * day)
+	if start.Before(b.start) {
+		b.start = start
+	}
+	filter := "b.behavior_type = " + b.args.add(c.Type) + " AND b.occurred_at >= " + b.args.add(start)
+	for _, f := range c.Where {
+		column, ok := eventColumns[f.Property]
+		if !ok {
+			return "", errors.New("property without a column")
+		}
+		test, err := b.compare(column, f.Op, f.Value)
+		if err != nil {
+			return "", err
+		}
+		filter += " AND " + test
+	}
+	measure := "count(*)"
+	if c.Metric == domain.MetricSum {
+		column, ok := eventColumns[c.Property]
+		if !ok {
+			return "", errors.New("property without a column")
+		}
+		measure = "sum(" + column + ")"
+	}
+package test
+
+import (
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+const module = "smart-campaign-composer/"
+
+// external marks packages that may use any third-party library of their own.
+const external = "*"
+
+var telemetryAPI = []string{"go.opentelemetry.io/otel", "go.uber.org/zap"}
+
+// layers is the only copy of the import rule (D38). The first matching prefix decides.
+var layers = []struct {
+	path    string
+	allowed []string
+}{
+	{"internal/domain", nil},
+	{"internal/obs", telemetryAPI},
+	{"internal/application", append([]string{"internal/domain", "internal/obs"}, telemetryAPI...)},
+	{"internal/infrastructure/bootstrap", []string{
+		external, "internal/domain", "internal/application", "internal/obs", "internal/infrastructure/telemetry",
+		"internal/infrastructure/config", "internal/infrastructure/postgres", "internal/infrastructure/river",
+		"internal/infrastructure/valkey",
+	}},
+	{"internal/infrastructure/postgres", []string{
+		external, "internal/domain", "internal/application", "internal/obs", "internal/infrastructure/river",
+	}},
+	{"internal/infrastructure", []string{external, "internal/domain", "internal/application", "internal/obs"}},
+	{"internal/presentation/worker", []string{
+		external, "internal/domain", "internal/application", "internal/obs", "internal/infrastructure/river",
+	}},
+	{"internal/presentation/httpapi", []string{
+		external, "internal/domain", "internal/application", "internal/obs", "internal/infrastructure/provider",
+	}},
+	{"internal/mockprovider", []string{
+		external, "internal/obs", "internal/infrastructure/telemetry", "internal/infrastructure/config",
+	}},
+	{"internal/test", []string{external, "internal"}},
+	{"cmd", []string{external, "internal/application", "internal/domain", "internal/infrastructure",
+		"internal/mockprovider", "internal/obs", "internal/presentation"}},
+}
+
+func under(path, prefix string) bool { return path == prefix || strings.HasPrefix(path, prefix+"/") }
+
+// forbidden returns why file in dir may not import path, or "".
+func forbidden(dir, path string) string {
+	i := slices.IndexFunc(layers, func(l struct {
+		path    string
+		allowed []string
+	},
+	) bool {
+		return under(dir, l.path)
+	})
+	if i < 0 {
+		return "the package is not in the layer table"
+	}
+	local, isLocal := strings.CutPrefix(path, module)
+	if isLocal && local == dir {
+		return ""
+	}
+	if !isLocal && !strings.Contains(strings.Split(path, "/")[0], ".") {
+		return "" // standard library
+	}
+	for _, allowed := range layers[i].allowed {
+		if (allowed == external && !isLocal) || under(local, allowed) {
+			return ""
+		}
+	}
+	return "the layer does not allow it"
+}
+# Every setting is optional. An empty value means the default.
+
+# With a key the app answers free text with the real model. Without it only the examples work.
+# Only the worker receives it.
+AI_API_KEY=
+SCC_AI_MODEL=
+# The app stops calling the model when a day's spending reaches this amount. Default: 5
+SCC_AI_DAILY_BUDGET_USD=
+
+# Where the page and Grafana open. Defaults: 8080 and 3300
+WEB_PORT=
+GRAFANA_PORT=
+
+# The address behind the email button, and the domains a text may link to (comma separated).
+# Defaults: https://magaza.example/sepet and magaza.example
+SCC_BUTTON_URL=
+SCC_ALLOWED_DOMAINS=
+
+# Requests per minute that may start an AI call. Defaults: 10 per visitor, 30 per IP address
+SCC_OWNER_RATE_LIMIT=
+SCC_IP_RATE_LIMIT=
+
+# Waits before an SMS is sent again to an unreachable phone. Default: 1m,5m,15m
+SCC_RETRY_WAITS=
+# Changes random consents while campaigns run and reverts them after 2 minutes. Default: true
+SCC_CONSENT_TOGGLER=
+
+# Shared by the application and the mock provider. The defaults are fine on a local machine.
+SCC_WEBHOOK_SECRET=
+SCC_PROVIDER_KEY=
+
+# How often the mock provider misbehaves, from 0 to 1. Defaults: 0.02, 0.02, 0.08 and 0.05
+SCC_REQUEST_ERROR_RATE=
+SCC_RATE_LIMITED_RATE=
+SCC_PERSON_ERROR_RATE=
+SCC_WEBHOOK_FAULT_RATE=
+# How long the mock provider waits before it reports a result. Default: 2s
+SCC_WEBHOOK_DELAY=
+# The same number repeats the same faults. Default: 0
+SCC_RANDOM_SEED=
+name: smart-campaign-composer
+
+x-app: &app
+  build: .
+  image: smart-campaign-composer
+  restart: unless-stopped
+
+x-shared-env: &shared-env
+  SCC_DATABASE_URL: postgres://scc:scc@postgres:5432/scc?sslmode=disable
+  SCC_VALKEY_ADDR: valkey:6379
+  SCC_OTLP_ENDPOINT: http://otel-lgtm:4318
+  SCC_BUTTON_URL: ${SCC_BUTTON_URL:-}
+  SCC_ALLOWED_DOMAINS: ${SCC_ALLOWED_DOMAINS:-}
+
+services:
+  web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+    restart: unless-stopped
+    ports: ["127.0.0.1:${WEB_PORT:-8080}:80"]
+    healthcheck:
+      test: wget -qO- http://127.0.0.1/
+      interval: 2s
+      retries: 30
+
+  api:
+    <<: *app
+    command: api
+    environment:
+      <<: *shared-env
+      # Only tells whether the key exists. The key itself never reaches this container.
+      SCC_LIVE_MODE: ${AI_API_KEY:+true}
+      SCC_WEBHOOK_SECRET: ${SCC_WEBHOOK_SECRET:-local-webhook-secret}
+      SCC_OWNER_RATE_LIMIT: ${SCC_OWNER_RATE_LIMIT:-}
+      SCC_IP_RATE_LIMIT: ${SCC_IP_RATE_LIMIT:-}
+    stop_grace_period: 15s
+    depends_on: &stores
+      postgres: { condition: service_healthy }
+      valkey: { condition: service_started }
+
+  worker:
+    <<: *app
+    command: worker
+    environment:
+      <<: *shared-env
+      AI_API_KEY: ${AI_API_KEY:-}
+      SCC_AI_MODEL: ${SCC_AI_MODEL:-}
+      SCC_AI_DAILY_BUDGET_USD: ${SCC_AI_DAILY_BUDGET_USD:-}
+      SCC_PROVIDER_KEY: ${SCC_PROVIDER_KEY:-local-provider-key}
+      SCC_RETRY_WAITS: ${SCC_RETRY_WAITS:-}
+      SCC_CONSENT_TOGGLER: ${SCC_CONSENT_TOGGLER:-}
+    # An AI generation may take two minutes, and the worker finishes it before leaving.
+    stop_grace_period: 150s
+    deploy: { replicas: 2 }
+    depends_on: *stores
+
+  mock-provider:
+    <<: *app
+    command: mock-provider
+    environment:
+      SCC_OTLP_ENDPOINT: http://otel-lgtm:4318
+      SCC_WEBHOOK_SECRET: ${SCC_WEBHOOK_SECRET:-local-webhook-secret}
+      SCC_PROVIDER_KEY: ${SCC_PROVIDER_KEY:-local-provider-key}
+      SCC_REQUEST_ERROR_RATE: ${SCC_REQUEST_ERROR_RATE:-}
+      SCC_RATE_LIMITED_RATE: ${SCC_RATE_LIMITED_RATE:-}
+      SCC_PERSON_ERROR_RATE: ${SCC_PERSON_ERROR_RATE:-}
+      SCC_WEBHOOK_FAULT_RATE: ${SCC_WEBHOOK_FAULT_RATE:-}
+      SCC_WEBHOOK_DELAY: ${SCC_WEBHOOK_DELAY:-}
+      SCC_RANDOM_SEED: ${SCC_RANDOM_SEED:-}
+
+  postgres:
+    image: postgres:18.7-alpine
+    restart: unless-stopped
+    environment: { POSTGRES_USER: scc, POSTGRES_PASSWORD: scc, POSTGRES_DB: scc }
+    volumes: ["postgres:/var/lib/postgresql"]
+    healthcheck:
+      # Over TCP: the first start answers on the socket before it is ready.
+      test: pg_isready -h 127.0.0.1 -U scc
+      interval: 1s
+      retries: 60
+
+  valkey:
+    image: valkey/valkey:9.2.2
+    restart: unless-stopped
+    command: valkey-server --appendonly yes --appendfsync everysec --maxmemory 256mb --maxmemory-policy noeviction
+    volumes: ["valkey:/data"]
+    healthcheck:
+      test: valkey-cli ping
+      interval: 2s
+      retries: 30
+
+  otel-lgtm:
+    image: grafana/otel-lgtm:0.44.0
+    restart: unless-stopped
+    ports: ["127.0.0.1:${GRAFANA_PORT:-3300}:3000"]
+    environment:
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /otel-lgtm/scc-dashboards/system.json
+    volumes:
+      - ./deploy/grafana/provider.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/scc.yaml:ro
+      - ./deploy/grafana/dashboards:/otel-lgtm/scc-dashboards:ro
+
+volumes:
+  postgres:
+  valkey:

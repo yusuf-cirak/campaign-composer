@@ -1,0 +1,162 @@
+internal\application\campaign\edit.go:80:		return c.Launch(time.Now(), s.policy)
+internal\application\campaign\live.go:90:		shared = &watched{stop: stop, watchers: map[*Watcher]struct{}{}, latest: first, readAt: time.Now()}
+internal\application\campaign\live.go:109:	if shared == nil || time.Since(shared.readAt) > l.timings.Every {
+internal\application\campaign\live.go:143:		if time.Since(shared.readAt) < l.timings.GiveUp {
+internal\application\campaign\live.go:155:	shared.latest, shared.readAt = snapshot, time.Now()
+internal\application\composer\draft.go:46:	if time.Since(w.flushed) >= draftInterval {
+internal\application\composer\draft.go:61:	w.pending, w.flushed = nil, time.Now()
+internal\application\composer\generate.go:84:	job := &generation{Generator: w, campaign: c, row: g, deadline: time.Now().Add(callTime)}
+internal\application\composer\generate.go:243:	if time.Until(j.deadline) <= wait {
+internal\application\composer\generate.go:260:	began, firstText := time.Now(), time.Duration(0)
+internal\application\composer\generate.go:263:			firstText = time.Since(began)
+internal\application\composer\repeat_test.go:49:				begin, ai := time.Now(), &stubLLM{write: tt.write}
+internal\application\composer\repeat_test.go:53:				if ai.calls != tt.calls || time.Since(begin) != tt.took || errors.As(err, &refused) != tt.fails {
+internal\application\composer\repeat_test.go:54:					t.Errorf("%d calls in %v, %v", ai.calls, time.Since(begin), err)
+internal\application\composer\service.go:160:		c.AcknowledgeUnsupported(time.Now())
+internal\application\delivery\cleanup.go:29:	before := time.Now().Add(-keepFor)
+internal\application\delivery\inbox.go:49:		obs.WebhookDelay.Record(ctx, max(0, time.Since(e.OccurredAt).Seconds()))
+internal\application\delivery\recover.go:69:	now := time.Now()
+internal\application\delivery\results.go:59:		taken, missing, err := r.store.ProcessEvents(ctx, step, r.decide(&changes, time.Now()))
+internal\application\delivery\results.go:77:	expired, err := r.store.Expire(ctx, time.Now().Add(-domain.ExpireAfter))
+internal\application\delivery\results.go:92:	for end := time.Now().Add(longest); time.Now().Before(end); {
+internal\application\delivery\results.go:98:			if time.Now().After(end) {
+internal\application\delivery\results.go:117:	for end := time.Now().Add(longest); len(batches) > 0 && time.Now().Before(end); batches = batches[1:] {
+internal\application\delivery\results.go:130:	now := time.Now()
+internal\application\delivery\results.go:156:	began := time.Now()
+internal\application\delivery\results.go:163:	obs.ProviderDuration.Record(ctx, time.Since(began).Seconds(),
+internal\application\delivery\send.go:107:	if time.Now().Before(latest) {
+internal\application\delivery\send.go:118:	began := time.Now()
+internal\application\delivery\send.go:120:	took := time.Since(began)
+internal\application\delivery\send.go:164:	asked := time.Now()
+internal\application\delivery\send.go:211:	now := time.Now()
+internal\domain\result_test.go:17:		s.FinishedAt = new(time.Now())
+internal\domain\result_test.go:28:	now := time.Now()
+internal\domain\result_test.go:104:	now, batch := time.Now(), NewBatchID()
+internal\domain\result_test.go:121:		sent := time.Now()
+internal\domain\turn_test.go:78:		got := CloseTurn(channelIn(t, SMS, ChannelSending), rows, tt.outcome, time.Now())
+internal\infrastructure\postgres\audience.go:187:	return countAudience(ctx, db.pool, rule, selected, includeBlocked, time.Now())
+internal\infrastructure\postgres\audience_test.go:43:		testkit.Exec(t, db, `INSERT INTO customers VALUES ($1, 'Ad', 'Soyad', $2, $3, $4, now() - make_interval(years => $5, days => 1), $6, now() - interval '10 days 1 hour')`,
+internal\infrastructure\postgres\audience_test.go:45:		testkit.Exec(t, db, `INSERT INTO customer_consents SELECT $1, unnest(ARRAY['sms', 'email']), true, now()`, p.id)
+internal\infrastructure\postgres\audience_test.go:49:				eventID, p.id, e.kind, time.Now().Add(-time.Duration(e.daysAgo)*day), e.properties)
+internal\infrastructure\postgres\audience_test.go:143:		AND EXISTS (SELECT 1 FROM customer_behaviors b WHERE b.customer_id = c.id AND b.behavior_type = 'cart_add' AND b.occurred_at >= now() - interval '30 days')
+internal\infrastructure\postgres\audience_test.go:144:		AND NOT EXISTS (SELECT 1 FROM customer_behaviors b WHERE b.customer_id = c.id AND b.behavior_type = 'purchase' AND b.occurred_at >= now() - interval '30 days')`
+internal\infrastructure\postgres\audience_test.go:198:		begin := time.Now()
+internal\infrastructure\postgres\audience_test.go:202:		took = append(took, time.Since(begin).Round(time.Millisecond).String())
+internal\infrastructure\postgres\audience_test.go:203:		if elapsed := time.Since(begin); elapsed > 5*time.Second {
+internal\infrastructure\postgres\backlog.go:35:	if err := db.pool.QueryRow(ctx, `SELECT coalesce(extract(epoch FROM now() - min(scheduled_at)), 0)::float8 FROM river.river_job
+internal\infrastructure\postgres\backlog.go:36:		WHERE state IN ('available', 'retryable', 'scheduled') AND scheduled_at <= now()`).Scan(&seconds); err != nil {
+internal\infrastructure\postgres\consent.go:28:			UPDATE customer_consents k SET allowed = NOT k.allowed, updated_at = clock_timestamp()
+internal\infrastructure\postgres\consent.go:38:		return db.jobs.InsertAt(ctx, tx, river.RevertConsentsArgs{Changes: changes}, time.Now().Add(revertAfter))
+internal\infrastructure\postgres\consent.go:54:		UPDATE customer_consents k SET allowed = NOT k.allowed, updated_at = clock_timestamp()
+internal\infrastructure\postgres\export_test.go:15:	matching, err := segment(rule, time.Now(), nil, &args)
+internal\infrastructure\postgres\generations.go:69:		// clock_timestamp keeps the order of a generation that follows another one in the same second.
+internal\infrastructure\postgres\generations.go:71:			VALUES ($1, $2, $3, nullif($4, ''), $5, clock_timestamp()) ON CONFLICT (id) DO NOTHING`,
+internal\infrastructure\postgres\generations.go:118:		SELECT (now() AT TIME ZONE 'UTC')::date, $1::float8 WHERE $1::float8 <= $2::float8
+internal\infrastructure\postgres\migrate_test.go:119:		"time without retry":          "INSERT INTO deliveries (campaign_id, customer_id, channel, status, next_attempt_at) VALUES ($1, 1, 'sms', 'pending', now())",
+internal\infrastructure\postgres\prepare.go:43:		now := time.Now()
+internal\infrastructure\postgres\results.go:86:		if _, err := tx.Exec(ctx, "UPDATE webhook_events SET processed_at = now() WHERE event_id = ANY($1)", ids); err != nil {
+internal\infrastructure\postgres\results.go:199:				UPDATE address_blocks a SET lifted_at = now() FROM locked WHERE a.id = locked.id`, c.effects.Reached, s.Channel)
+internal\infrastructure\postgres\results.go:211:						AND a.address_hash = `+currentAddress+` AND a.lifted_at IS NULL) THEN now() END
+internal\infrastructure\postgres\results.go:242:		UPDATE customer_consents k SET allowed = false, updated_at = clock_timestamp()
+internal\infrastructure\postgres\results.go:309:	if ended := c.channel; ended.Close(counts, time.Now()) {
+internal\infrastructure\postgres\seed.go:82:		now: time.Now().Truncate(time.Second),
+internal\infrastructure\postgres\seed_test.go:45:		for _, at := range []time.Time{time.Now(), time.Now().Add(7 * 24 * time.Hour)} {
+internal\infrastructure\postgres\send.go:103:		SET next_send_at = greatest(next_send_at, clock_timestamp()) + interval '1.05 seconds', turn_no = turn_no + 1
+internal\infrastructure\postgres\send.go:104:		WHERE channel = $1 RETURNING next_send_at - interval '1.05 seconds' - clock_timestamp()`, channel).Scan(&wait)
+internal\infrastructure\postgres\send.go:128:		if _, err := tx.Exec(ctx, `UPDATE campaign_channels SET last_served_at = clock_timestamp()
+internal\infrastructure\postgres\send.go:240:	tag, err := tx.Exec(ctx, `UPDATE channel_state SET pause_reason = $2, paused_until = clock_timestamp() + $3::interval
+internal\infrastructure\postgres\send.go:241:		WHERE channel = $1 AND (paused_until IS NULL OR paused_until < clock_timestamp() + $3::interval)`,
+internal\infrastructure\postgres\settle.go:158:	now := time.Now()
+internal\infrastructure\provider\client.go:127:		return domain.Outcome{Kind: domain.RateLimited, RetryAfter: retryAfter(r.Header.Get("Retry-After"), time.Now())}
+internal\infrastructure\provider\client.go:129:		return domain.Outcome{Kind: domain.Unavailable, RetryAfter: retryAfter(r.Header.Get("Retry-After"), time.Now())}
+internal\infrastructure\river\client.go:102:	return time.Now().Add(wait)
+internal\infrastructure\river\river_test.go:119:	in(func(tx pgx.Tx) error { return jobs.InsertAt(t.Context(), tx, args, time.Now().Add(time.Hour)) })
+internal\infrastructure\river\river_test.go:121:		if err := jobs.Follow(t.Context(), tx, args, time.Now()); err == nil {
+internal\infrastructure\river\river_test.go:136:	testkit.Exec(t, db, "UPDATE river.river_job SET state = 'retryable', scheduled_at = now() + interval '1 minute'")
+internal\mockprovider\server.go:39:		cfg: cfg, log: log, startedAt: time.Now().Truncate(time.Millisecond),
+internal\mockprovider\server.go:106:	now := time.Now()
+internal\mockprovider\server_test.go:60:		h := hook{at: time.Now(), channel: strings.TrimPrefix(r.URL.Path, "/webhooks/"), body: body,
+internal\mockprovider\server_test.go:119:	for deadline := time.Now().Add(10 * time.Second); len(f.seen()) < n; time.Sleep(5 * time.Millisecond) {
+internal\mockprovider\server_test.go:120:		if time.Now().After(deadline) {
+internal\mockprovider\server_test.go:219:	begin := time.Now()
+internal\mockprovider\server_test.go:236:	time.Sleep(time.Until(begin.Add(1100 * time.Millisecond))) // the window itself is under test
+internal\mockprovider\server_test.go:244:	c, now := newChannel("sms", 1), time.Now()
+internal\mockprovider\server_test.go:395:			begin := time.Now()
+internal\mockprovider\webhook.go:53:	e := event{EventID: uuid.New().String(), OccurredAt: time.Now().UTC(), Status: o.status, To: m.Address, Tags: m.Tags}
+internal\mockprovider\webhook.go:101:	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
+internal\presentation\httpapi\server.go:106:	begin := time.Now()
+internal\presentation\httpapi\server.go:114:		zap.Int("status", c.Response().StatusCode()), zap.Duration("took", time.Since(begin)),
+internal\presentation\httpapi\webhooks.go:20:	err := provider.CheckSignature(s.WebhookSecret, c.Get(provider.TimestampHeader), c.Get(provider.SignatureHeader), body, time.Now())
+internal\presentation\httpapi\webhooks_test.go:47:		timestamp := strconv.FormatInt(time.Now().Unix(), 10)
+internal\test\ai_test.go:59:	begin := time.Now()
+internal\test\ai_test.go:64:	if took := time.Since(begin); len(server.Requests()) != 3 || took < 2*time.Second {
+internal\test\ai_test.go:120:	testkit.Exec(t, s.db, "INSERT INTO ai_budget (day, spent_usd) VALUES ((now() AT TIME ZONE 'UTC')::date, $1)", testBudget-affordable*0.001)
+internal\test\blocks_test.go:86:	row := testkit.Query[string](t, s.db, `SELECT concat_ws(' ', reason, provider_code, campaign_id = $1, now() - blocked_at < interval '1 minute', octet_length(address_hash))
+internal\test\blocks_test.go:120:	testkit.Exec(t, s.db, "UPDATE customer_consents SET allowed = false, updated_at = now() WHERE channel = 'sms' AND customer_id = (SELECT id FROM customers WHERE phone = $1)", phones[2])
+internal\test\cancel_test.go:46:	answered := time.Now()
+internal\test\cancel_test.go:52:	if took := time.Since(answered); took > 2*time.Second {
+internal\test\cancel_test.go:249:	begin := time.Now()
+internal\test\cancel_test.go:253:	t.Logf("%d people were left after the kill, skipped in %v", left, time.Since(begin))
+internal\test\compose_test.go:68:		AND c.id IN (SELECT customer_id FROM customer_behaviors WHERE behavior_type = 'cart_add' AND occurred_at >= now() - interval '30 days')
+internal\test\compose_test.go:69:		AND c.id NOT IN (SELECT customer_id FROM customer_behaviors WHERE behavior_type = 'purchase' AND occurred_at >= now() - interval '30 days')`
+internal\test\consent_test.go:25:	testkit.Exec(t, s.db, "UPDATE customer_consents SET allowed = false, updated_at = now() WHERE customer_id = ANY($1) AND channel = 'sms'", both[:2])
+internal\test\consent_test.go:26:	testkit.Exec(t, s.db, "UPDATE deliveries SET reason = 'retry', attempts = 1, next_attempt_at = now() WHERE customer_id = $1 AND channel = 'sms'", both[1])
+internal\test\consent_test.go:30:		SELECT max(id) + 1, $1, 'purchase', now(), '{"category": "giyim", "brand": "Mavi", "price": 100}' FROM customer_behaviors`, both[2])
+internal\test\consent_test.go:70:	begin := time.Now()
+internal\test\consent_test.go:80:	if n, most := rounds(), int(time.Since(begin)/every)+atStart; n > most {
+internal\test\consent_test.go:81:		t.Errorf("%d rounds in %v, want at most %d", n, time.Since(begin), most)
+internal\test\consent_test.go:86:	if !testkit.Query[bool](t, s.db, "SELECT bool_and(scheduled_at BETWEEN now() + interval '1 minute' AND now() + interval '2 minutes') FROM river.river_job WHERE kind = 'consent.revert'") {
+internal\test\consent_test.go:90:	testkit.Exec(t, s.db, "UPDATE river.river_job SET scheduled_at = now(), state = 'available' WHERE kind = 'consent.revert'")
+internal\test\consent_test.go:108:	const closed = "SELECT count(*) FROM customer_consents WHERE NOT allowed AND customer_id = ANY($1) AND updated_at > now() - interval '1 minute'"
+internal\test\consent_test.go:109:	stopped := testkit.Query[[]int64](t, s.db, "SELECT array_agg(customer_id) FROM (SELECT customer_id FROM customer_consents WHERE NOT allowed AND updated_at > now() - interval '1 minute' LIMIT 5) k")
+internal\test\consent_test.go:110:	testkit.Exec(t, s.db, "UPDATE customer_consents SET updated_at = clock_timestamp() WHERE NOT allowed AND customer_id = ANY($1) AND updated_at > now() - interval '1 minute'", stopped) // STOP
+internal\test\crash_test.go:27:	testkit.Exec(s, s.db, "UPDATE river.river_job SET state = 'available', scheduled_at = now() WHERE state = 'running'")
+internal\test\crash_test.go:181:	testkit.Exec(t, s.db, "UPDATE river.river_job SET state = 'available', finalized_at = NULL, scheduled_at = now() WHERE id = (SELECT max(id) FROM river.river_job WHERE kind = 'delivery.send')")
+internal\test\crash_test.go:203:	testkit.Exec(t, s.db, "UPDATE deliveries SET status = 'pending', reason = 'retry', next_check_at = NULL, next_attempt_at = now()")
+internal\test\crash_test.go:263:	testkit.Exec(s, s.db, "UPDATE deliveries SET next_check_at = now() WHERE status = 'unknown'")
+internal\test\crash_test.go:276:	if n := s.count("next_check_at > now() + interval '8 seconds'"); n != 100 {
+internal\test\crash_test.go:283:			return s.count("status = 'unknown' AND not_found_answers = 0 AND next_check_at > now()") == 100
+internal\test\crash_test.go:329:	s.webhook(domain.SMS, toJSON(t, []fields{resultEvent("a", rows[0], "delivered", ""), resultEvent("b", rows[1], "undelivered", "30006")}), time.Now())
+internal\test\crash_test.go:358:	s.webhook(domain.Email, toJSON(t, []fields{resultEvent("a", s.rows("true")[0], "delivered", "")}), time.Now())
+internal\test\crash_test.go:374:		testkit.Eventually(t, testWait, "its note", func() bool { return s.count("status = 'unknown' AND next_check_at > now()") == 5 })
+internal\test\crash_test.go:452:	begin := time.Now()
+internal\test\crash_test.go:454:	if took := time.Since(begin); err == nil || took > 10*time.Second {
+internal\test\e2e\crash_test.go:75:		for end := time.Now().Add(within); ; time.Sleep(250 * time.Millisecond) {
+internal\test\e2e\crash_test.go:80:			if time.Now().After(end) {
+internal\test\e2e\crash_test.go:104:	killed, before := time.Now(), call(http.MethodGet, path, "")
+internal\test\e2e\crash_test.go:111:		waitFor(2*time.Minute-time.Since(killed), channel+" to go on", func(p progress) bool {
+internal\test\e2e\crash_test.go:114:		t.Logf("%s went on after %v", channel, time.Since(killed).Round(time.Second))
+internal\test\e2e\dashboard_test.go:150:		for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+internal\test\e2e\dashboard_test.go:184:		for end := time.Now().Add(4 * time.Minute); !isEqual && time.Now().Before(end); time.Sleep(2 * time.Second) {
+internal\test\e2e\e2e_test.go:79:	begin := time.Now()
+internal\test\e2e\e2e_test.go:90:			if seen[name]++; name == "state" && seen[name] == 1 && time.Since(begin) > 5*time.Second {
+internal\test\e2e\e2e_test.go:91:				t.Errorf("the first state took %v", time.Since(begin))
+internal\test\e2e\e2e_test.go:96:		t.Errorf("events after %v: %v, %v", time.Since(begin), seen, lines.Err())
+internal\test\edit_test.go:142:		SELECT id, 'sms', sha256(convert_to(phone, 'UTF8')), 'landline', 'x', $1, now() FROM customers`, was.ID)
+internal\test\edit_test.go:321:	testkit.Exec(t, s.db, "UPDATE river.river_job SET state = 'cancelled', finalized_at = now() WHERE kind = 'ai.generate' AND finalized_at IS NULL")
+internal\test\edit_test.go:367:		"the launch":       {"status = 'queued', launched_at = now()", "already_launched"},
+internal\test\edit_test.go:368:		"launch and edits": {"status = 'queued', launched_at = now(), version = version + 5", "already_launched"},
+internal\test\errors_test.go:30:		return testkit.Query[bool](s, s.db, "SELECT coalesce(paused_until > now(), false) FROM channel_state WHERE channel = $1", channel)
+internal\test\errors_test.go:33:		testkit.Query[time.Duration](s, s.db, "SELECT paused_until - now() FROM channel_state WHERE channel = $1", channel)
+internal\test\errors_test.go:39:	testkit.Exec(s, s.db, "UPDATE channel_state SET paused_until = now() WHERE channel = $1", channel)
+internal\test\errors_test.go:57:	at := time.Now().Add(12 * time.Second).UTC().Truncate(time.Second)
+internal\test\errors_test.go:142:		if n := s.count("channel = 'sms' AND next_attempt_at BETWEEN now() + $1::interval - interval '10 seconds' AND now() + $1::interval", wait); n != 3 {
+internal\test\errors_test.go:148:		testkit.Exec(t, s.db, "UPDATE deliveries SET next_attempt_at = now() WHERE channel = 'sms'")
+internal\test\errors_test.go:209:	testkit.Exec(t, s.db, "UPDATE deliveries SET reason = 'retry', attempts = 1, next_attempt_at = now()")
+internal\test\errors_test.go:271:	if n := testkit.Query[int](t, s.db, "SELECT count(*) FROM customer_consents WHERE NOT allowed AND updated_at > now() - interval '5 minutes'"); n != 2 {
+internal\test\errors_test.go:293:	s.webhook(domain.SMS, toJSON(t, []fields{resultEvent("stop", sms, "failed", "21610")}), time.Now())
+internal\test\errors_test.go:294:	s.webhook(domain.Email, toJSON(t, []fields{resultEvent("read", email, "delivered", ""), resultEvent("spam", email, "spamreport", "")}), time.Now())
+internal\test\errors_test.go:382:	testkit.Exec(t, s.db, "UPDATE campaign_channels SET last_served_at = now() + interval '1 hour' WHERE campaign_id = $1", other)
+internal\test\errors_test.go:442:	if len(seen) != len(ids) || s.count("status = 'unknown' AND attempts = 0 AND next_check_at > now()") != 10 {
+internal\test\errors_test.go:452:	testkit.Exec(t, s.db, "UPDATE campaigns SET launched_at = now() - CASE WHEN id = $1 THEN interval '24 hours 1 minute' ELSE interval '23 hours' END", old)
+internal\test\errors_test.go:509:	if first == nil || first.Reason != "auth" || !first.Until.After(time.Now()) {
+internal\test\launch_test.go:142:		SELECT c.id, 'sms', sha256(convert_to(c.phone, 'UTF8')), 'landline', '30006', $1, now() FROM customers c`, draft.ID)
+internal\test\launch_test.go:242:	testkit.Exec(t, s.db, "UPDATE river.river_job SET attempted_at = now() - interval '5 minutes 1 second' WHERE state = 'running'")
+internal\test\launch_test.go:289:		"killed while working": "state = 'running', attempt = 5, attempted_at = now() - interval '10 minutes', attempted_by = '{gone}'",
+internal\test\launch_test.go:363:		"sending":   "status = 'sending', expanded_at = now()",
+internal\test\launch_test.go:364:		"completed": "status = 'completed', expanded_at = now()",
+internal\test\launch_test.go:405:	begin := time.Now()
+internal\test\launch_test.go:407:	took := time.Since(begin)
+internal\test\process_test.go:65:			begin := time.Now()
+
+[Showing results with pagination = limit: 160]

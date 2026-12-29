@@ -1,0 +1,988 @@
+import { useId, useRef } from 'react'
+import { saveContent, sendChange } from '@/api/actions'
+import { hasCode } from '@/api/client'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
+import {
+  busyWith,
+  type Channel,
+  findChannel,
+  type MessageText,
+  sameText,
+  textOf,
+  toContent,
+} from '@/lib/preparation'
+import { ActionError, focusCard } from './card'
+import { FinalText, SmsMeter, SubjectMeter } from './message-text'
+import { Notice } from './notice'
+import { type Edit, usePreparation } from './preparation-context'
+import { useCampaignAction } from './use-campaign-action'
+
+const emailFields = [
+  ['subject', 'Konu'],
+  ['heading', 'Başlık'],
+  ['body', 'Metin'],
+  ['button_text', 'Düğme yazısı'],
+] as const
+
+export function MessageEditor({ channel, edit }: { channel: Channel; edit: Edit }) {
+  const { campaign, setEdit } = usePreparation()
+  const name = channel.channel
+  const form = useRef<HTMLFormElement>(null)
+  const id = useId()
+  const onScreen = textOf(channel)
+
+  function close() {
+    focusCard(form.current)
+    setEdit(name, null)
+  }
+  const save = useCampaignAction<MessageText>(
+    campaign.id,
+    (mine) =>
+      sendChange(
+        campaign,
+        (c) => textOf(findChannel(c, name)),
+        (c) => saveContent(c, name, toContent(mine)),
+      ),
+    close,
+  )
+
+  const { seen, mine } = edit
+  const conflict = !save.isPending && !sameText(onScreen, seen) && !sameText(onScreen, mine)
+  const busy = busyWith(campaign)
+  const empty = Object.values(mine).some((text) => !text.trim())
+  const write = (field: string, text: string) =>
+    setEdit(name, { seen, mine: { ...mine, [field]: text } })
+  const field = (key: string) => ({
+    id: `${id}-${key}`,
+    name: key,
+    autoComplete: 'off',
+    value: mine[key] ?? '',
+    readOnly: save.isPending,
+    onChange: (event: { target: { value: string } }) => write(key, event.target.value),
+  })
+
+  return (
+    <form
+      ref={form}
+      className="flex flex-col gap-3"
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (busy || empty) return
+        if (sameText(mine, onScreen)) close()
+        else save.run(mine)
+      }}
+    >
+      {conflict ? (
+        <div role="alert">
+          <Notice tone="warning" title="Bu metin sen yazarken değişti">
+            <p>Yeni hali aşağıda. Yazdığın metin de duruyor; birini seç.</p>
+            <div className="w-full">
+              <FinalText channel={channel} />
+            </div>
+            <Button type="button" variant="outline" onClick={close}>
+              Yenisini al
+            </Button>
+          </Notice>
+        </div>
+      ) : null}
+      {name === 'sms' ? (
+        <>
+          <label htmlFor={`${id}-text`} className="text-sm font-medium">
+            SMS metni
+          </label>
+          <Textarea {...field('text')} autoFocus aria-describedby={`${id}-size`} />
+          <p className="text-sm text-muted-foreground">
+            Sonuna eklenir: {channel.content?.opt_out_text}
+          </p>
+          <SmsMeter
+            id={`${id}-size`}
+            text={mine.text ?? ''}
+            optOut={channel.content?.opt_out_text ?? ''}
+          />
+        </>
+      ) : (
+        <>
+          {emailFields.map(([key, label]) => (
+            <div key={key} className="grid gap-1 sm:grid-cols-[6.5rem_minmax(0,1fr)] sm:items-center">
+              <label htmlFor={`${id}-${key}`} className="text-sm font-medium">
+                {label}
+              </label>
+              {key === 'body' ? (
+                <Textarea {...field(key)} className="max-h-60" />
+              ) : (
+                <Input
+                  {...field(key)}
+                  autoFocus={key === 'subject'}
+                  aria-describedby={key === 'subject' ? `${id}-size` : undefined}
+                />
+              )}
+            </div>
+          ))}
+          <SubjectMeter id={`${id}-size`} subject={mine.subject ?? ''} />
+        </>
+      )}
+      {conflict && hasCode(save.error, 'stale_version') ? null : <ActionError error={save.error} />}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="submit" disabled={!!busy || empty || save.isPending}>
+          {save.isPending ? 'Kaydediliyor…' : conflict ? 'Benimkini kaydet' : 'Kaydet'}
+        </Button>
+        {conflict ? null : (
+          <Button type="button" variant="outline" disabled={save.isPending} onClick={close}>
+            Vazgeç
+          </Button>
+        )}
+        {busy || empty ? (
+          <p className="text-sm text-muted-foreground">
+            {busy ? `${busy}, bitince kaydedebilirsin.` : 'Boş alan bırakma.'}
+          </p>
+        ) : null}
+      </div>
+    </form>
+  )
+}
+import { type ReactNode, useLayoutEffect, useRef } from 'react'
+
+const SAMPLE_NAMES: Record<string, string> = { first_name: 'Elif', last_name: 'Yılmaz' }
+
+/** Shows variables with sample values. Everything stays text; nothing is parsed as HTML. */
+function withSampleNames(text: string): ReactNode[] {
+  return text.split(/(\{\{(?:first|last)_name\}\})/).map((part, index) => {
+    const sample = SAMPLE_NAMES[part.slice(2, -2)]
+    return part.startsWith('{{') && sample ? (
+      <span key={index} className="border-b-[1.5px] border-dashed border-muted-foreground">
+        {sample}
+      </span>
+    ) : (
+      part
+    )
+  })
+}
+
+const Caret = () => (
+  <span data-caret aria-hidden="true" className="ml-0.5 inline-block h-[1.05em] w-0.5 bg-foreground align-[-.15em]" />
+)
+
+type SmsProps = { text: string; optOut?: string; writing?: boolean }
+
+export function SmsPreview({ text, optOut, writing = false }: SmsProps) {
+  return (
+    <div className="rounded-xl border bg-background px-4 py-3.5 whitespace-pre-line wrap-anywhere">
+      {text}
+      {writing ? <Caret /> : null}
+      {optOut ? <span className="text-muted-foreground">{optOut}</span> : null}
+    </div>
+  )
+}
+
+export type EmailText = {
+  subject: string
+  heading: string
+  paragraphs: string[]
+  button_text: string
+  /** Known once the text is final. The marketer checks where the button leads before launching. */
+  button_url?: string
+}
+
+/** Without `optOut` the text is still being written. */
+export function EmailPreview({ email, optOut }: { email: EmailText; optOut?: string }) {
+  const writing = optOut === undefined
+  const box = useRef<HTMLDivElement>(null)
+  const atEnd = useRef(true)
+
+  // The box scrolls by itself on large screens: stay at the end unless the reader moved away.
+  useLayoutEffect(() => {
+    if (writing && atEnd.current && box.current) box.current.scrollTop = box.current.scrollHeight
+  })
+
+  const { subject, heading, paragraphs, button_text, button_url } = email
+  const last = button_text ? 'button' : paragraphs.length ? 'text' : heading ? 'heading' : 'subject'
+  return (
+    <div
+      ref={box}
+      onScroll={({ currentTarget: el }) => {
+        atEnd.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8
+      }}
+      tabIndex={writing ? undefined : 0}
+      role="group"
+      aria-label="Email önizlemesi"
+      className="min-h-0 overflow-auto rounded-xl border bg-background wrap-anywhere"
+    >
+      <div className="sticky top-0 grid gap-0.5 border-b bg-background px-4 py-2">
+        <span className="text-sm text-muted-foreground">Konu</span>
+        <strong className="font-semibold">
+          {subject}
+          {writing && last === 'subject' ? <Caret /> : null}
+        </strong>
+      </div>
+      <div className="grid justify-items-start gap-2.5 px-4 py-3">
+        {heading ? (
+          <h3 className="text-xl leading-tight font-semibold text-balance">
+            {heading}
+            {writing && last === 'heading' ? <Caret /> : null}
+          </h3>
+        ) : null}
+        {paragraphs.map((paragraph, index) => (
+          <p key={index} className="whitespace-pre-line">
+            {withSampleNames(paragraph)}
+            {writing && last === 'text' && index === paragraphs.length - 1 ? <Caret /> : null}
+          </p>
+        ))}
+        {button_text ? (
+          <span className="rounded-md bg-primary px-4 py-2 font-medium text-primary-foreground">
+            {button_text}
+          </span>
+        ) : null}
+        {button_url ? (
+          <p className="text-sm text-muted-foreground">Düğme şu adresi açar: {button_url}</p>
+        ) : null}
+      </div>
+      {writing ? null : (
+        <p className="border-t px-4 py-2 text-sm text-muted-foreground">{optOut}</p>
+      )}
+    </div>
+  )
+}
+import { type Channel, smsSize, subjectSize } from '@/lib/preparation'
+import { cn } from '@/lib/utils'
+import { EmailPreview, SmsPreview } from './message-preview'
+
+export function FinalText({ channel }: { channel: Channel }) {
+  if (!channel.content) return null
+  return channel.channel === 'sms' ? (
+    <SmsPreview text={channel.content.text} optOut={channel.content.opt_out_text} />
+  ) : (
+    <EmailPreview email={channel.content} optOut={channel.content.opt_out_text} />
+  )
+}
+
+const over = (size: { characters: number; limit: number }) =>
+  cn(size.characters > size.limit && 'font-medium text-destructive')
+
+type SmsMeterProps = { text: string; optOut: string; id?: string }
+
+export function SmsMeter({ text, optOut, id }: SmsMeterProps) {
+  const size = smsSize(text, optOut)
+  return (
+    <p id={id} className="flex flex-wrap gap-x-3.5 text-sm text-muted-foreground">
+      <span className={over(size)}>
+        {size.characters}/{size.limit} karakter, ret metni dahil
+      </span>
+      <span>{size.parts} SMS olarak ücretlendirilir</span>
+    </p>
+  )
+}
+
+export function SubjectMeter({ subject, id }: { subject: string; id?: string }) {
+  const size = subjectSize(subject)
+  return (
+    <p id={id} className="flex flex-wrap gap-x-3.5 text-sm text-muted-foreground">
+      <span className={over(size)}>
+        Konu {size.characters}/{size.limit} karakter
+      </span>
+      <span>Örnek ad: Elif</span>
+    </p>
+  )
+}
+import { OctagonXIcon, TriangleAlertIcon } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { cn } from '@/lib/utils'
+
+type Props = { tone: 'warning' | 'error'; title: string; children: ReactNode }
+
+export function Notice({ tone, title, children }: Props) {
+  const Icon = tone === 'error' ? OctagonXIcon : TriangleAlertIcon
+  return (
+    <div
+      className={cn(
+        'grid grid-cols-[1.25rem_minmax(0,1fr)] gap-2.5 rounded-lg border-[1.5px] bg-background p-3',
+        tone === 'error' ? 'border-destructive' : 'border-foreground',
+      )}
+    >
+      <Icon aria-hidden="true" className={cn('mt-0.5 size-5', tone === 'error' && 'text-destructive')} />
+      <div className="grid min-w-0 justify-items-start gap-2.5 wrap-anywhere">
+        <p className="font-semibold">{title}</p>
+        {children}
+      </div>
+    </div>
+  )
+}
+
+export function Placeholder({ children }: { children: ReactNode }) {
+  return (
+    <div className="grid justify-items-start gap-3 rounded-xl border-[1.5px] border-dashed border-input px-4 py-5 text-muted-foreground">
+      {children}
+    </div>
+  )
+}
+import { useEffect, useRef, useState } from 'react'
+import type { Campaign } from '@/api/schema'
+import { Button } from '@/components/ui/button'
+import { Spinner } from '@/components/ui/spinner'
+import {
+  audienceBlockers,
+  type ChannelName,
+  isRunning,
+  launchBlockers,
+  missingTexts,
+  type Part,
+  sameText,
+} from '@/lib/preparation'
+import type { CampaignDraft } from '@/live/use-campaign-live'
+import { useTypedDraft } from '@/live/use-typed-draft'
+import { AudienceStep } from './audience'
+import { LaunchButton } from './launch-button'
+import { channelBeingWritten, LiveWriting, milestone } from './live-writing'
+import { ChannelSwitch, MessageCard } from './message-card'
+import { type Edit, type Instruction, PreparationContext } from './preparation-context'
+import { ReviewStep } from './review-step'
+import { type Step, Steps } from './steps'
+import { UnsavedGuard } from './unsaved-guard'
+
+const closed: Instruction = { open: false, text: '' }
+const stepNames = ['Canlı yazım', '1. adım', '2. adım', '3. adım']
+const nextLabels = ['Kitleyi kontrol et', 'Mesajlara geç', 'Kontrole geç']
+
+type Props = { campaign: Campaign; draft: CampaignDraft | null }
+
+/** Live writing first, then three steps. Which steps are open is derived, never stored (D50). */
+export function Preparation({ campaign, draft }: Props) {
+  const [step, setStep] = useState<Step>(() =>
+    campaign.status === 'generating' || missingTexts(campaign).length > 0 ? 0 : 1,
+  )
+  const [instructions, setInstructions] = useState<Record<Part, Instruction>>({
+    audience: closed,
+    sms: closed,
+    email: closed,
+  })
+  const [edits, setEdits] = useState<Partial<Record<ChannelName, Edit>>>({})
+  const typed = useTypedDraft(draft)
+  const writing = channelBeingWritten(campaign, typed)
+  const footer = useRef<HTMLDivElement>(null)
+  const stage = useRef<HTMLDivElement>(null)
+  const shown = useRef(step)
+
+  // The keyboard and the reader start at the top of the new step.
+  useEffect(() => {
+    if (shown.current === step) return
+    shown.current = step
+    stage.current?.focus({ preventScroll: true })
+    scrollTo({ top: 0, behavior: 'instant' })
+  }, [step])
+
+  const value = {
+    campaign,
+    typed,
+    writing,
+    instructions,
+    setInstruction: (part: Part, change: Partial<Instruction>) =>
+      setInstructions((all) => ({ ...all, [part]: { ...all[part], ...change } })),
+    edits,
+    setEdit: (channel: ChannelName, edit: Edit | null) =>
+      setEdits(({ [channel]: _, ...others }) => (edit ? { ...others, [channel]: edit } : others)),
+    showLive: () => setStep(0),
+  }
+
+  const running = isRunning(campaign)
+  const toLaunch = launchBlockers(campaign, Object.keys(edits) as ChannelName[])
+  const blockers = step <= 1 ? audienceBlockers(campaign) : toLaunch
+  const blocked = blockers.length > 0 || (step === 0 && running)
+
+  let status = blockers[0] ?? ''
+  if (step === 0) status = milestone(campaign, writing)
+  else if (blockers.length > 1) status += ` Ve ${blockers.length - 1} neden daha.`
+  else if (!status && step === 1 && running) status = 'Metinler arka planda yazılıyor.'
+  else if (!status && step === 3) status = 'Göndermeden önce onayın sorulacak.'
+
+  return (
+    <PreparationContext value={value}>
+      <div data-fit className="flex min-h-0 flex-1 flex-col">
+        <h1 className="sr-only">Kampanya hazırlığı</h1>
+        <UnsavedGuard
+          unsaved={Object.values(edits).some(({ mine, seen }) => !sameText(mine, seen))}
+        />
+        <Steps step={step} onStep={setStep} />
+        <div
+          ref={stage}
+          role="group"
+          aria-label={stepNames[step]}
+          tabIndex={-1}
+          className="mx-auto grid w-full max-w-310 flex-1 px-4 py-3 outline-none sm:px-5 fit:min-h-0 fit:grid-rows-[minmax(0,1fr)]"
+        >
+          {step === 0 ? <LiveWriting footer={footer} /> : null}
+          {step === 1 ? <AudienceStep /> : null}
+          {step === 2 ? (
+            <div className="grid content-start gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,8fr)] fit:min-h-0 fit:grid-rows-[minmax(0,1fr)] fit:content-stretch">
+              <MessageCard name="sms" action={<ChannelSwitch name="sms" />} />
+              <MessageCard name="email" action={<ChannelSwitch name="email" />} />
+            </div>
+          ) : null}
+          {step === 3 ? <ReviewStep /> : null}
+        </div>
+        <div ref={footer} className="sticky bottom-0 border-t border-foreground bg-background">
+          <div className="mx-auto flex min-h-16 max-w-310 flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2 sm:px-5">
+            {step > 1 ? (
+              <Button variant="outline" onClick={() => setStep((step - 1) as Step)}>
+                Geri
+              </Button>
+            ) : null}
+            <div className="flex items-center gap-2 max-sm:order-first max-sm:basis-full sm:min-w-0 sm:flex-1">
+              {running ? <Spinner aria-hidden="true" role="presentation" /> : null}
+              <p id="step-status" role="status" className="text-sm font-medium">
+                {status}
+              </p>
+            </div>
+            {step === 3 ? (
+              <LaunchButton blocked={blocked} describedBy="step-status" />
+            ) : (
+              <Button
+                className="max-sm:flex-1"
+                disabled={blocked}
+                aria-describedby="step-status"
+                onClick={() => setStep((step + 1) as Step)}
+              >
+                {nextLabels[step]}
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+    </PreparationContext>
+  )
+}
+import { retryGeneration } from '@/api/actions'
+import type { Campaign } from '@/api/schema'
+import { Button } from '@/components/ui/button'
+import { generationError } from '@/lib/messages'
+import { ActionError } from './card'
+import { Notice } from './notice'
+import { useCampaignAction } from './use-campaign-action'
+
+type Props = {
+  campaignId: string
+  generation: NonNullable<Campaign['generation']>
+  title: string
+  /** What the failure did not touch. */
+  kept: string
+}
+
+export function RetryNotice({ campaignId, generation, title, kept }: Props) {
+  const retry = useCampaignAction(campaignId, () => retryGeneration(campaignId, generation))
+  return (
+    <Notice tone="error" title={title}>
+      <p>
+        {generationError(generation.error)} {kept}
+      </p>
+      <ActionError error={retry.error} />
+      <Button variant="outline" disabled={retry.isPending} onClick={() => retry.run()}>
+        Tekrar dene
+      </Button>
+    </Notice>
+  )
+}
+import { channelNames, formatNumber } from '@/lib/messages'
+import { launchWarnings, messageCounts } from '@/lib/preparation'
+import { cn } from '@/lib/utils'
+import { FinalText } from './message-text'
+import { Notice } from './notice'
+import { usePreparation } from './preparation-context'
+
+export function ReviewStep() {
+  const { campaign } = usePreparation()
+  const enabled = campaign.channels.filter((c) => c.enabled)
+  const warnings = launchWarnings(campaign)
+  return (
+    <section
+      aria-label="Kontrol"
+      tabIndex={-1}
+      className={cn(
+        'grid gap-x-7 gap-y-6 rounded-2xl bg-card p-5 outline-none fit:min-h-0 fit:grid-rows-[minmax(0,1fr)]',
+        enabled.length === 2
+          ? 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.5fr)]'
+          : 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]',
+      )}
+    >
+      <div className="flex min-w-0 flex-col gap-3 fit:min-h-0 fit:overflow-auto">
+        <h2 className="text-2xl leading-tight font-semibold">{messageCounts(campaign)}</h2>
+        <p className="font-medium">
+          {formatNumber(campaign.audience?.unique_recipients ?? 0)} farklı kişi
+        </p>
+        <p className="wrap-anywhere">{campaign.audience?.description}</p>
+        {warnings.length > 0 ? (
+          <Notice tone="warning" title="Göndermeden önce bil">
+            <ul className="grid list-disc gap-1.5 pl-4 text-sm">
+              {warnings.map((warning) => (
+                <li key={warning}>{warning}</li>
+              ))}
+            </ul>
+          </Notice>
+        ) : null}
+        <p className="text-sm text-muted-foreground">
+          Metin ve kural başlattıktan sonra değişmez. Bu arada izni kapanan kişiye mesaj gitmez.
+        </p>
+      </div>
+      {enabled.map((channel) => (
+        <div key={channel.channel} className="flex min-w-0 flex-col gap-3 fit:min-h-0 fit:overflow-auto">
+          <h2 className="text-lg font-semibold">{channelNames[channel.channel]}</h2>
+          <FinalText channel={channel} />
+        </div>
+      ))}
+    </section>
+  )
+}
+import { channelNames, formatNumber, needsAcknowledgement } from '@/lib/messages'
+import {
+  audienceBlockers,
+  type ChannelName,
+  isRunning,
+  issueTexts,
+  launchBlockers,
+  missingTexts,
+} from '@/lib/preparation'
+import type { Campaign } from '@/api/schema'
+import { cn } from '@/lib/utils'
+import { usePreparation } from './preparation-context'
+
+/** 0 is the live writing screen; 1 to 3 are the numbered steps (D50). */
+export type Step = 0 | 1 | 2 | 3
+type Status = { text: string; tone?: 'attention' | 'error' }
+
+function audienceStatus(campaign: Campaign): Status {
+  if (!campaign.audience) return { text: 'İstek okunuyor' }
+  if (needsAcknowledgement(campaign)) return { text: 'Onayın gerekiyor', tone: 'attention' }
+  if (campaign.generation?.kind === 'audience_revision' && isRunning(campaign))
+    return { text: 'Yeniden sayılıyor' }
+  return { text: `${formatNumber(campaign.audience.unique_recipients)} farklı kişi` }
+}
+
+function messagesStatus(campaign: Campaign, editing: readonly ChannelName[]): Status {
+  const enabled = campaign.channels.filter((c) => c.enabled)
+  if (audienceBlockers(campaign).length > 0) return { text: 'Önce kitle' }
+  if (isRunning(campaign)) return { text: 'AI yazıyor' }
+  if (enabled.length === 0) return { text: 'İki kanal da kapalı', tone: 'attention' }
+  if (enabled.some((c) => editing.includes(c.channel)))
+    return { text: 'Kaydedilmedi', tone: 'attention' }
+  const nobody = enabled.find((c) => c.recipients === 0)
+  if (nobody) return { text: `${channelNames[nobody.channel]} için 0 kişi`, tone: 'attention' }
+  if (missingTexts(campaign).length > 0)
+    return campaign.generation?.kind === 'content' && campaign.generation.status === 'failed'
+      ? { text: 'Yazılamadı', tone: 'error' }
+      : { text: 'Metin eksik', tone: 'attention' }
+  const invalid = enabled.find((c) => issueTexts(c, 'error').length > 0)
+  if (invalid) return { text: `${channelNames[invalid.channel]} düzeltilmeli`, tone: 'error' }
+  return { text: `${enabled.map((c) => channelNames[c.channel]).join(' ve ')} yazıldı` }
+}
+
+type Props = { step: Step; onStep: (step: Step) => void }
+
+export function Steps({ step, onStep }: Props) {
+  const { campaign, edits } = usePreparation()
+  const editing = Object.keys(edits) as ChannelName[]
+  const canReview = launchBlockers(campaign, editing).length === 0
+  const steps = [
+    { name: 'Kitle', open: !!campaign.audience, status: audienceStatus(campaign) },
+    {
+      name: 'Mesajlar',
+      open: audienceBlockers(campaign).length === 0,
+      status: messagesStatus(campaign, editing),
+    },
+    {
+      name: 'Kontrol',
+      open: canReview,
+      status: { text: canReview ? 'Başlatmaya hazır' : 'Önce diğerleri bitmeli' } as Status,
+    },
+  ]
+  return (
+    <ol
+      aria-label="Adımlar"
+      className="mx-auto grid w-full max-w-310 grid-cols-3 gap-1.5 px-4 pt-1 sm:gap-2 sm:px-5"
+    >
+      {steps.map(({ name, open, status }, index) => {
+        const number = (index + 1) as Step
+        const current = step === number
+        return (
+          <li key={name}>
+            <button
+              type="button"
+              aria-current={current ? 'step' : undefined}
+              disabled={!open && !current}
+              onClick={() => onStep(number)}
+              className="flex h-full min-h-13 w-full cursor-pointer items-center gap-3 rounded-lg border bg-background px-2.5 py-1.5 text-start leading-tight transition-colors hover:not-disabled:bg-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:text-muted-foreground aria-[current=step]:border-foreground aria-[current=step]:ring-1 aria-[current=step]:ring-foreground motion-reduce:transition-none sm:px-3.5"
+            >
+              <span
+                className={cn(
+                  'hidden size-7 shrink-0 place-items-center rounded-full border-[1.5px] border-current text-sm font-semibold sm:grid',
+                  current && 'bg-primary text-primary-foreground',
+                )}
+              >
+                {number}
+              </span>
+              <span className="min-w-0">
+                <b className="block font-semibold">{name}</b>
+                <span
+                  className={cn(
+                    'block text-sm wrap-anywhere text-muted-foreground',
+                    status.tone === 'attention' && 'font-medium text-foreground',
+                    status.tone === 'error' && 'font-medium text-destructive',
+                  )}
+                >
+                  {status.text}
+                </span>
+              </span>
+            </button>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+import { Link } from '@tanstack/react-router'
+import { retryGeneration } from '@/api/actions'
+import type { Campaign } from '@/api/schema'
+import { PageMessage } from '@/components/page-message'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { generationError, requestError } from '@/lib/messages'
+import { useCampaignAction } from './use-campaign-action'
+
+/** Rejected and failed campaigns: what happened, what the marketer wrote, and the next step. */
+export function Stopped({ campaign }: { campaign: Campaign }) {
+  if (campaign.status === 'rejected') {
+    return (
+      <PageMessage
+        title="Bu istekten kampanya çıkmadı"
+        description={campaign.rejection_reason ?? 'İstek bir pazarlama kampanyası değil.'}
+      >
+        <Prompt text={campaign.prompt} />
+        <NewCampaign id={campaign.id}>İsteği düzenle</NewCampaign>
+      </PageMessage>
+    )
+  }
+  if (campaign.failure?.stage === 'expansion') {
+    return (
+      <PageMessage
+        title="Gönderim başlatılamadı"
+        description="Alıcı listesi hazırlanamadı. Hiç mesaj gitmedi."
+      >
+        <Prompt text={campaign.prompt} />
+        <NewCampaign id={campaign.id}>Bu istekle yeni kampanya</NewCampaign>
+      </PageMessage>
+    )
+  }
+  return <RuleFailed campaign={campaign} />
+}
+
+function RuleFailed({ campaign }: { campaign: Campaign }) {
+  const { id, generation, failure } = campaign
+  const retry = useCampaignAction(id, async () => {
+    if (generation) await retryGeneration(id, generation)
+  })
+  return (
+    <PageMessage
+      title="Kitle hazırlanamadı"
+      description={`${generationError(failure?.code)} Yazdığın istek duruyor.`}
+    >
+      <Prompt text={campaign.prompt} />
+      {retry.error ? (
+        <p role="alert" className="text-destructive">
+          {requestError(retry.error)}
+        </p>
+      ) : null}
+      <Button disabled={retry.isPending || !generation} onClick={() => retry.run()}>
+        Tekrar dene
+      </Button>
+    </PageMessage>
+  )
+}
+
+const Prompt = ({ text }: { text: string }) => (
+  <blockquote className="w-full rounded-xl bg-card p-4 text-start text-base wrap-anywhere">
+    {text}
+  </blockquote>
+)
+
+function NewCampaign({ id, children }: { id: string; children: string }) {
+  return (
+    <Link to="/" search={{ from: id }} className={buttonVariants()}>
+      {children}
+    </Link>
+  )
+}
+import { useBlocker } from '@tanstack/react-router'
+import { useRef } from 'react'
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { Button } from '@/components/ui/button'
+
+/** Text corrected by hand lives only on this page: leaving it, or closing the tab, asks first. */
+export function UnsavedGuard({ unsaved }: { unsaved: boolean }) {
+  const stay = useRef<HTMLButtonElement>(null)
+  const { status, proceed, reset } = useBlocker({
+    shouldBlockFn: () => unsaved,
+    enableBeforeUnload: () => unsaved,
+    withResolver: true,
+  })
+  return (
+    <AlertDialog
+      open={status === 'blocked'}
+      onOpenChange={(open) => {
+        if (!open) reset?.()
+      }}
+    >
+      <AlertDialogContent initialFocus={stay}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Kaydedilmemiş metin silinsin mi?</AlertDialogTitle>
+          <AlertDialogDescription>
+            Elle düzelttiğin metin kaydedilmedi. Bu sayfadan çıkarsan kaybolur.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel ref={stay}>Sayfada kal</AlertDialogCancel>
+          <Button onClick={() => proceed?.()}>Sil ve çık</Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+import { Alert, AlertDescription, AlertTitle } from './ui/alert'
+
+const time = new Intl.DateTimeFormat('tr-TR', { timeStyle: 'medium' })
+
+type Props = { lost: boolean; contractBroken: boolean; updatedAt: number; sending: boolean }
+
+export function ConnectionNotice({ lost, contractBroken, updatedAt, sending }: Props) {
+  if (!lost && !contractBroken) return null
+  const lastUpdate = `Ekrandaki bilgiler ${time.format(updatedAt)} itibarıyla.`
+  return (
+    <Alert role={undefined} className="mx-auto w-[calc(100%-2rem)] max-w-300">
+      {/* Only this is read aloud: the time below changes with every poll. */}
+      <AlertTitle role="status">
+        {lost ? 'Bağlantı koptu, yeniden bağlanılıyor' : 'Yeni bilgiler okunamadı'}
+      </AlertTitle>
+      <AlertDescription>
+        {sending ? 'Gönderim bu ekrandan bağımsız sürer. ' : null}
+        {lost ? lastUpdate : `Sunucudan beklenmeyen bir yanıt geldi. ${lastUpdate}`}
+      </AlertDescription>
+    </Alert>
+  )
+}
+import type { ReactNode } from 'react'
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from './ui/empty'
+
+type Props = { title: string; description: string; children?: ReactNode }
+
+export function PageMessage({ title, description, children }: Props) {
+  return (
+    <Empty>
+      <EmptyHeader>
+        <EmptyTitle className="text-2xl font-semibold text-balance">
+          <h1>{title}</h1>
+        </EmptyTitle>
+        <EmptyDescription className="text-base">{description}</EmptyDescription>
+      </EmptyHeader>
+      <EmptyContent>{children}</EmptyContent>
+    </Empty>
+  )
+}
+import { type ErrorComponentProps, useRouter } from '@tanstack/react-router'
+import { ContractError } from '@/api/client'
+import { PageMessage } from './page-message'
+import { Button } from './ui/button'
+import { Spinner } from './ui/spinner'
+
+export function PageLoading() {
+  return (
+    <p role="status" className="mx-auto flex w-full max-w-310 items-center gap-2 px-4 py-4 text-muted-foreground sm:px-5">
+      <Spinner aria-hidden="true" role="presentation" />
+      Yükleniyor…
+    </p>
+  )
+}
+
+export function LoadError({ error }: ErrorComponentProps) {
+  const router = useRouter()
+  return (
+    <PageMessage
+      title="Sayfa açılamadı"
+      description={
+        error instanceof ContractError
+          ? 'Sunucudan beklenmeyen bir yanıt geldi. Sorun sürerse sayfayı yenile.'
+          : 'Sunucuya ulaşılamadı. Bağlantını kontrol edip tekrar dene.'
+      }
+    >
+      <Button onClick={() => void router.invalidate()}>Tekrar dene</Button>
+    </PageMessage>
+  )
+}
+import { formatNumber } from '@/lib/messages'
+import { cn } from '@/lib/utils'
+
+/** Counted as the server does: letters, not UTF-16 units, so an emoji is not two. */
+const lengthOf = (text: string) => [...text.trim()].length
+
+export const textFits = (text: string, limit: number) => {
+  const length = lengthOf(text)
+  return length > 0 && length <= limit
+}
+
+type Props = { id: string; text: string; limit: number; className?: string }
+
+export function TextMeter({ id, text, limit, className }: Props) {
+  const length = lengthOf(text)
+  const over = length - limit
+  return (
+    <p
+      id={id}
+      className={cn(
+        'text-sm text-muted-foreground',
+        over > 0 && 'font-medium text-destructive',
+        className,
+      )}
+    >
+      {formatNumber(length)}/{formatNumber(limit)} karakter
+      {over > 0 ? `. ${formatNumber(over)} karakter kısalt.` : null}
+    </p>
+  )
+}
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geologica";
+
+/* Light theme only (D49). Without this, Tailwind's dark: classes would follow the OS setting. */
+@custom-variant dark (&:is(.dark *));
+
+/* The preparation screen fits the window here; anything smaller scrolls the page (D50). */
+@custom-variant fit (@media (min-width: 1280px) and (min-height: 642px));
+
+@theme inline {
+  --font-sans: "Geologica Variable", sans-serif;
+  --font-heading: var(--font-sans);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-disabled: var(--disabled);
+  --color-fill: var(--fill);
+  --color-delivered: var(--delivered);
+  --color-failed: var(--failed);
+  --color-unconfirmed: var(--unconfirmed);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+}
+
+:root {
+  --background: #ffffff;
+  --foreground: #16211f;
+  --card: #eef2ee;
+  --card-foreground: var(--foreground);
+  --popover: var(--background);
+  --popover-foreground: var(--foreground);
+  --primary: var(--foreground);
+  --primary-foreground: var(--background);
+  --secondary: var(--card);
+  --secondary-foreground: var(--foreground);
+  --muted: var(--card);
+  --muted-foreground: #535b59;
+  --accent: var(--card);
+  --accent-foreground: var(--foreground);
+  --destructive: #b3261e;
+  --border: #d3dad4;
+  --input: #7d8683;
+  --ring: var(--foreground);
+  --disabled: #dbe2dc;
+  /* People in the audience bar, before anything is sent. */
+  --fill: #b4c0b8;
+  --radius: 0.625rem;
+
+  /* Each status colour has one meaning (D49). */
+  --delivered: #0b5a5e;
+  --failed: var(--destructive);
+  --unconfirmed: #8a5a00;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply font-sans;
+  }
+  body {
+    @apply bg-background text-foreground tabular-nums;
+  }
+  a,
+  button,
+  label {
+    touch-action: manipulation;
+  }
+  /* Movement stops, the end state shows at once. Nothing is told by movement alone. */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* One fill per delivery status. The patterns, not the colours, tell them apart (D49). */
+@layer components {
+  [data-status-fill] {
+    background: var(--status-fill);
+    forced-color-adjust: none;
+  }
+  [data-status-fill="delivered"] {
+    --status-fill: var(--delivered);
+  }
+  [data-status-fill="awaiting"] {
+    --status-fill: repeating-linear-gradient(135deg, var(--delivered) 0 3px, var(--background) 3px 8px);
+  }
+  [data-status-fill="pending"] {
+    --status-fill: var(--disabled);
+  }
+  [data-status-fill="retry"] {
+    --status-fill: repeating-linear-gradient(0deg, var(--muted-foreground) 0 2px, var(--background) 2px 6px);
+  }
+  [data-status-fill="skipped"] {
+    --status-fill: var(--background);
+  }
+  [data-status-fill="failed"] {
+    --status-fill: repeating-linear-gradient(90deg, var(--failed) 0 4px, var(--background) 4px 6px);
+  }
+  [data-status-fill="unconfirmed"] {
+    --status-fill: radial-gradient(var(--unconfirmed) 34%, var(--background) 38%) 0 0 / 7px 7px;
+  }
+}
+
+/* Nothing that is scrolled to or focused ends up under the sticky channel row. */
+@media (width < 64rem) {
+  html:has([data-channel-nav]) {
+    scroll-padding-top: 5.5rem;
+  }
+}

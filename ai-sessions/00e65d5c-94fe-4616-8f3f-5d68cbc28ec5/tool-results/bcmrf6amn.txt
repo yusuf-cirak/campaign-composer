@@ -1,0 +1,783 @@
+import { type QueryClient, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useState } from 'react'
+import { ApiError, ContractError, parse } from '@/api/client'
+import { campaignPath, campaignQuery } from '@/api/queries'
+import { Campaign, Draft, DraftReset } from '@/api/schema'
+import { LIVE_TIMINGS, type LiveStatus, openLiveConnection } from './connection'
+
+export type CampaignDraft = {
+  run: number
+  /** Text per field, in the order the AI writes them. */
+  fields: Record<string, string>
+  /** How many characters were already written when the connection opened. */
+  replayed: number
+}
+
+export const draftLength = (fields: Record<string, string>) =>
+  Object.values(fields).reduce((sum, text) => sum + [...text].length, 0)
+
+export function isFinal(campaign: Campaign): boolean {
+  if (campaign.status === 'rejected') return true
+  if (campaign.status === 'failed') return campaign.failure?.stage === 'expansion'
+  return (
+    campaign.status === 'completed' &&
+    campaign.channels.every((c) => !c.delivery || c.delivery.counts.awaiting === 0)
+  )
+}
+
+/**
+ * Returns a writer that keeps the newest streamed state in the cache. A request already on its
+ * way is cancelled first: its older answer, or its rollback, would otherwise replace the new state.
+ * A state read before the one on screen is dropped: it would undo what the marketer just did.
+ */
+function cacheWriter(client: QueryClient, id: string) {
+  const { queryKey } = campaignQuery(id)
+  let latest: Campaign | undefined
+  return async (campaign: Campaign) => {
+    latest = campaign
+    if (client.isFetching({ queryKey, exact: true })) {
+      await client.cancelQueries({ queryKey, exact: true })
+      if (latest !== campaign) return
+    }
+    const shown = client.getQueryData<Campaign>(queryKey)
+    if (shown && Date.parse(shown.server_time) > Date.parse(campaign.server_time)) return
+    client.setQueryData(queryKey, campaign)
+  }
+}
+
+export function useCampaignLive(id: string, timings = LIVE_TIMINGS) {
+  const client = useQueryClient()
+  const [status, setStatus] = useState<LiveStatus>('connecting')
+  const [draft, setDraft] = useState<CampaignDraft | null>(null)
+  const [contractBroken, setContractBroken] = useState(false)
+
+  useEffect(() => {
+    const write = cacheWriter(client, id)
+
+    function handle(name: 'state' | 'draft' | 'draft_reset', data: string): boolean {
+      const json: unknown = JSON.parse(data)
+      if (name === 'state') {
+        const campaign = parse(Campaign, json, 'state event')
+        void write(campaign)
+        const { generation } = campaign
+        if (generation?.status !== 'running' && generation?.status !== 'queued') setDraft(null)
+        setContractBroken(false)
+        return isFinal(campaign)
+      }
+      if (name === 'draft_reset') {
+        setDraft({ run: parse(DraftReset, json, 'draft_reset event').run, fields: {}, replayed: 0 })
+        return false
+      }
+      const { run, field, delta, replay } = parse(Draft, json, 'draft event')
+      setDraft((previous) => {
+        const known = previous?.run === run ? previous : { fields: {}, replayed: 0 }
+        const fields: Record<string, string> = { ...known.fields }
+        fields[field] = (fields[field] ?? '') + delta
+        return { run, fields, replayed: replay ? draftLength(fields) : known.replayed }
+      })
+      return false
+    }
+
+    const close = openLiveConnection({
+      url: `${campaignPath(id)}/events`,
+      timings,
+      onStatus: setStatus,
+      onEvent(name, data) {
+        try {
+          return handle(name, data)
+        } catch (error) {
+          console.error(error)
+          setContractBroken(true)
+          return false
+        }
+      },
+      async poll() {
+        try {
+          const campaign = await client.query({ ...campaignQuery(id), staleTime: 0 })
+          setContractBroken(false)
+          return isFinal(campaign) ? 'final' : 'ok'
+        } catch (error) {
+          if (error instanceof ContractError) setContractBroken(true)
+          return error instanceof ApiError && error.status === 404 ? 'gone' : 'ok'
+        }
+      },
+    })
+    return () => {
+      close()
+      setDraft(null)
+      setContractBroken(false)
+    }
+  }, [client, id, timings])
+
+  return { status, draft, contractBroken }
+}
+import { useQuery } from '@tanstack/react-query'
+import { createFileRoute, Link, notFound } from '@tanstack/react-router'
+import { ApiError } from '@/api/client'
+import { campaignQuery } from '@/api/queries'
+import type { Campaign } from '@/api/schema'
+import { Preparation } from '@/components/campaign/preparation'
+import { Stopped } from '@/components/campaign/stopped'
+import { ConnectionNotice } from '@/components/connection-notice'
+import { Tracking } from '@/components/tracking/tracking'
+import { PageMessage } from '@/components/page-message'
+import { buttonVariants } from '@/components/ui/button'
+import { trackingTitle } from '@/lib/delivery'
+import { campaignStatusNames } from '@/lib/status-names'
+import { ServerClock } from '@/live/server-clock'
+import { type CampaignDraft, useCampaignLive } from '@/live/use-campaign-live'
+
+export const Route = createFileRoute('/campaigns/$id')({
+  loader: async ({ context: { queryClient }, params }) => {
+    try {
+      await queryClient.query({ ...campaignQuery(params.id), staleTime: 'static' })
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) throw notFound()
+      throw error
+    }
+  },
+  component: CampaignPage,
+  notFoundComponent: CampaignNotFound,
+})
+
+function CampaignNotFound() {
+  return (
+    <PageMessage
+      title="Kampanya bulunamadı"
+      description="Bu kampanya yok veya başka bir tarayıcıda oluşturulmuş."
+    >
+      <Link to="/" className={buttonVariants()}>
+        Kampanyalara dön
+      </Link>
+    </PageMessage>
+  )
+}
+
+function CampaignPage() {
+  const { id } = Route.useParams()
+  // The failed background read is reported by the notice; the last good data stays on screen.
+  const { data: campaign, dataUpdatedAt } = useQuery({ ...campaignQuery(id), throwOnError: false })
+  const live = useCampaignLive(id)
+
+  if (live.status === 'gone') return <CampaignNotFound />
+  if (!campaign) return null
+  const launched = isLaunched(campaign)
+  return (
+    <ServerClock value={Date.parse(campaign.server_time) - dataUpdatedAt}>
+      <title>{launched ? trackingTitle(campaign) : campaignStatusNames[campaign.status]}</title>
+      <ConnectionNotice
+        lost={live.status === 'lost'}
+        contractBroken={live.contractBroken}
+        updatedAt={dataUpdatedAt}
+        sending={launched && campaign.status !== 'completed'}
+      />
+      <Screen campaign={campaign} draft={live.draft} />
+    </ServerClock>
+  )
+}
+
+const isLaunched = ({ status }: Campaign) =>
+  status === 'queued' || status === 'sending' || status === 'completed'
+
+function Screen({ campaign, draft }: { campaign: Campaign; draft: CampaignDraft | null }) {
+  switch (campaign.status) {
+    case 'generating':
+    case 'ready':
+      return <Preparation campaign={campaign} draft={draft} />
+    case 'rejected':
+    case 'failed':
+      return <Stopped campaign={campaign} />
+    case 'queued':
+    case 'sending':
+    case 'completed':
+      return <Tracking campaign={campaign} />
+  }
+}
+import { ApiError } from '@/api/client'
+import type { Campaign } from '@/api/schema'
+
+export const channelNames = { sms: 'SMS', email: 'Email' } as const
+
+const generationErrors: Record<string, string> = {
+  provider_unavailable: 'AI servisi yanıt vermedi.',
+  truncated: 'AI yanıtı yarıda kesildi.',
+  refused: 'AI bu metni yazmayı reddetti.',
+  invalid_output: 'AI yanıtı kurallara uymadı.',
+  budget_exhausted: 'Günlük AI bütçesi doldu. Yarın tekrar dene.',
+  interrupted: 'AI yazarken işlem yarıda kaldı.',
+}
+
+export const generationError = (code: string | null | undefined) =>
+  generationErrors[code ?? ''] ?? 'Beklenmeyen bir hata oldu.'
+
+/** The server may have acted even though its answer never came. */
+export const answerLost = (error: Error) => !(error instanceof ApiError) || error.status >= 500
+
+export function requestError(error: Error): string {
+  if (answerLost(error)) return 'Sunucudan yanıt alınamadı. Tekrar deneyebilirsin, işlem iki kez yapılmaz.'
+  if (error instanceof ApiError && error.status === 429)
+    return 'Kısa sürede çok fazla istek gönderdin. Bir dakika sonra tekrar dene.'
+  if (error instanceof ApiError && error.code === 'generation_in_progress')
+    return 'AI başka bir sekmede yazmaya başladı. Bitince tekrar dene.'
+  if (error instanceof ApiError && error.code === 'test_mode_example_only')
+    return 'Test modunda yalnızca örnekler çalışır. Yazdığın metin duruyor; aşağıdaki örneklerden birini seçebilirsin.'
+  if (error instanceof ApiError && error.code === 'not_editable')
+    return 'Bu kampanya artık değiştirilemez. Aynı istekle yeni bir kampanya hazırlayabilirsin.'
+  if (error instanceof ApiError && error.code === 'not_launchable')
+    return 'Kampanya bu haliyle başlatılamaz. Kitleyi ve metinleri yeniden kontrol et.'
+  if (error instanceof ApiError && error.status === 409)
+    return 'Kampanya bu arada değişti. Güncel hali ekranda.'
+  return 'İşlem yapılamadı. Sayfayı yenileyip tekrar dene.'
+}
+
+const blockReasons: Record<string, string> = {
+  landline: 'Sabit hat, SMS alamaz',
+  invalid_format: 'Geçersiz numara biçimi',
+  unknown_number: 'Numara bilinmiyor, iki kampanyada ulaşılamadı',
+  mailbox_not_found: 'Var olmayan email adresi',
+}
+export const blockReason = (code: string) => blockReasons[code] ?? 'Ulaşılamayan adres'
+
+const number = new Intl.NumberFormat('tr-TR')
+export const formatNumber = (n: number) => number.format(n)
+
+const date = new Intl.DateTimeFormat('tr-TR', {
+  day: 'numeric',
+  month: 'long',
+  hour: '2-digit',
+  minute: '2-digit',
+})
+export const formatDate = (iso: string) => date.format(new Date(iso))
+
+export const needsAcknowledgement = ({ audience }: Campaign) =>
+  !!audience && audience.unsupported.length > 0 && !audience.unsupported_acknowledged
+import type { Campaign } from '@/api/schema'
+import { channelNames, formatNumber } from './messages'
+import type { Channel } from './preparation'
+
+export type Delivery = NonNullable<Channel['delivery']>
+export type DeliveryStatus = keyof Delivery['counts']
+type ReasonStatus = Delivery['reasons'][number]['status']
+
+/** In the order of the bar and the list (D49). */
+export const deliveryStatuses = [
+  'delivered',
+  'awaiting',
+  'pending',
+  'retry',
+  'skipped',
+  'failed',
+  'unconfirmed',
+] as const satisfies readonly DeliveryStatus[]
+
+export const deliveryStatusNames: Record<DeliveryStatus, string> = {
+  delivered: 'Teslim edildi',
+  awaiting: 'Sonuç bekleniyor',
+  pending: 'Gönderilecek',
+  retry: 'Tekrar denenecek',
+  skipped: 'Atlandı',
+  failed: 'Başarısız',
+  unconfirmed: 'Doğrulanamadı',
+}
+
+export const deliveryStatusHelp: Partial<Record<DeliveryStatus, string>> = {
+  awaiting: 'Yola çıktı, ulaştığı henüz belli değil.',
+  unconfirmed: 'Ulaşmış olabilir. Çift mesaj gitmesin diye yeniden gönderilmez.',
+}
+
+const reasonNames: Record<ReasonStatus, Record<string, string>> = {
+  skipped: {
+    consent_revoked: 'İzni kapandı',
+    rule_mismatch: 'Kurala artık uymuyor',
+    address_blocked: 'Adresi kapandı',
+    cancelled: 'Gönderim iptal edildi',
+  },
+  failed: {
+    landline: 'Sabit hat',
+    invalid_format: 'Geçersiz numara',
+    unknown_number: 'Numara bilinmiyor',
+    mailbox_not_found: 'Var olmayan email adresi',
+    mailbox_full: 'Posta kutusu dolu',
+    unreachable: 'Telefona ulaşılamadı',
+    content_rejected: 'Spam filtresi reddetti',
+    recipient_rejected: 'Gönderim servisi bu kişiyi reddetti',
+    unrecognized_error: 'Gönderim servisi tanınmayan bir hata verdi',
+    unresolved_variable: 'Kişiye özel alan doldurulamadı',
+    unknown_outcome: 'Gönderilip gönderilmediği anlaşılamadı',
+    expired: 'Gönderim süresi doldu',
+  },
+  unconfirmed: { no_result: 'Sonuç hiç gelmedi' },
+}
+
+export type ReasonLine = { text: string; count: number }
+
+/** Reasons of one status. Codes this screen does not know are added up, so no person is lost. */
+export function reasonLines({ reasons }: Delivery, status: DeliveryStatus): ReasonLine[] {
+  const lines: ReasonLine[] = []
+  let other = 0
+  for (const { status: of, reason, count } of reasons) {
+    if (of !== status || count === 0) continue
+    const text = Object.hasOwn(reasonNames[of], reason) ? reasonNames[of][reason] : undefined
+    if (text) lines.push({ text, count })
+    else other += count
+  }
+  lines.sort((a, b) => b.count - a.count)
+  if (other > 0) lines.push({ text: 'Diğer nedenler', count: other })
+  return lines
+}
+
+/** People this channel has not tried yet or will try again. The cancel dialog counts them. */
+export const remaining = ({ counts }: Delivery) => counts.pending + counts.retry
+
+export const enabledChannels = ({ channels }: Campaign) => channels.filter((c) => c.enabled)
+export const isCancelled = ({ delivery }: Channel) =>
+  delivery?.status === 'cancelling' || delivery?.status === 'cancelled'
+
+const RETRIES_LEFT = 'Ana gönderim bitti, hata alanlar tekrar denenecek'
+
+/** Everybody was tried once. Only results and retries are left, which can take minutes. */
+export const firstAttemptsDone = (campaign: Campaign) =>
+  enabledChannels(campaign).every(({ delivery }) => delivery?.counts.pending === 0)
+
+export function channelStatus({ delivery }: Channel): string {
+  if (!delivery) return 'Hazırlanıyor'
+  switch (delivery.status) {
+    case 'cancelling':
+      return 'İptal ediliyor'
+    case 'cancelled':
+      return 'İptal edildi'
+    case 'completed':
+      return delivery.counts.awaiting > 0 ? 'Sonuç bekleniyor' : 'Tamamlandı'
+    case 'sending':
+      if (delivery.wait) return delivery.wait.reason === 'auth' ? 'Gönderilemiyor' : 'Bekliyor'
+      if (delivery.counts.pending > 0) return 'Gönderiliyor'
+      return delivery.counts.retry > 0 ? RETRIES_LEFT : 'Sonuç bekleniyor'
+  }
+}
+
+export function trackingTitle(campaign: Campaign): string {
+  if (campaign.status === 'queued') return 'Alıcılar hazırlanıyor'
+  if (campaign.status === 'completed') return 'Kampanya tamamlandı'
+  if (!firstAttemptsDone(campaign)) return 'Gönderiliyor'
+  return enabledChannels(campaign).some(({ delivery }) => delivery && delivery.counts.retry > 0)
+    ? RETRIES_LEFT
+    : 'Ana gönderim bitti, sonuç bekleniyor'
+}
+
+/** The only moments read aloud (D52). */
+export function trackingMilestone(campaign: Campaign): string {
+  if (campaign.status === 'completed') return 'Kampanya tamamlandı.'
+  return campaign.channels
+    .filter(isCancelled)
+    .map((c) => `${channelNames[c.channel]} iptal edildi.`)
+    .join(' ')
+}
+
+/** "3.000 SMS, 5.000 email, 6.200 farklı kişi" */
+export function targetText(campaign: Campaign): string {
+  const channels = enabledChannels(campaign)
+  const parts = channels.map(
+    (c) =>
+      `${formatNumber(c.delivery?.target ?? c.recipients)} ${c.channel === 'sms' ? 'SMS' : 'email'}`,
+  )
+  if (channels.length > 1 && campaign.audience)
+    parts.push(`${formatNumber(campaign.audience.unique_recipients)} farklı kişi`)
+  return parts.join(', ')
+}
+
+/** A finished campaign whose results still arrive: "743 email için sonuç bekleniyor." */
+export function awaitedText(campaign: Campaign): string | null {
+  if (campaign.status !== 'completed') return null
+  const awaited = enabledChannels(campaign)
+    .filter((c) => (c.delivery?.counts.awaiting ?? 0) > 0)
+    .map(
+      (c) =>
+        `${formatNumber(c.delivery?.counts.awaiting ?? 0)} ${c.channel === 'sms' ? 'SMS' : 'email'}`,
+    )
+  return awaited.length > 0
+    ? `${awaited.join(' ve ')} için sonuç bekleniyor. Sayılar geldikçe güncellenir, en geç 72 saatte biter.`
+    : null
+}
+
+/** "23 sa 41 dk", "2 dk 5 sn", "28 sn" */
+export function formatDuration(ms: number): string {
+  const seconds = Math.max(0, Math.ceil(ms / 1000))
+  const minutes = Math.floor(seconds / 60)
+  const hours = Math.floor(minutes / 60)
+  if (hours > 0) return `${hours} sa ${minutes % 60} dk`
+  if (minutes > 0) return `${minutes} dk ${seconds % 60} sn`
+  return `${seconds} sn`
+}
+import type { ReactNode } from 'react'
+import type { DeliveryStatus } from '@/lib/delivery'
+import { cn } from '@/lib/utils'
+
+/** Each status has its own shape and fill, so they stay apart without colour (D49). */
+const marks: Record<DeliveryStatus, { color: string; shape: ReactNode }> = {
+  delivered: {
+    color: 'text-delivered',
+    shape: (
+      <>
+        <circle cx="10" cy="10" r="8.5" fill="currentColor" />
+        <path stroke="white" d="m4.8 10.3 2.5 2.5 4.5-5m-2 4.7.5.3 4.7-5" />
+      </>
+    ),
+  },
+  awaiting: {
+    color: 'text-delivered',
+    shape: (
+      <>
+        <circle cx="10" cy="10" r="8" />
+        <path d="m6.5 10.3 2.5 2.5 4.5-5" />
+      </>
+    ),
+  },
+  pending: { color: 'text-muted-foreground', shape: <circle cx="10" cy="10" r="8" /> },
+  retry: {
+    color: 'text-muted-foreground',
+    shape: <path d="M16.5 10a6.5 6.5 0 1 1-2-4.7m2-2.8V6H13" />,
+  },
+  skipped: {
+    color: 'text-muted-foreground',
+    shape: (
+      <>
+        <circle cx="10" cy="10" r="8" strokeDasharray="3 3" />
+        <path d="M6.5 10h7" />
+      </>
+    ),
+  },
+  failed: {
+    color: 'text-failed',
+    shape: (
+      <>
+        <path fill="currentColor" d="M6.7 2h6.6L18 6.7v6.6L13.3 18H6.7L2 13.3V6.7z" />
+        <path stroke="white" d="m7.3 7.3 5.4 5.4m0-5.4-5.4 5.4" />
+      </>
+    ),
+  },
+  unconfirmed: {
+    color: 'text-unconfirmed',
+    shape: (
+      <>
+        <path d="M10 1.5 18.5 10 10 18.5 1.5 10z" />
+        <path d="M8.2 8.2c.2-2.2 3.8-2 3.6.1-.1 1.2-1.7 1.3-1.7 2.7m-.1 2.6v.1" />
+      </>
+    ),
+  },
+}
+
+export function StatusMark({ status }: { status: DeliveryStatus }) {
+  const { color, shape } = marks[status]
+  return (
+    <svg
+      aria-hidden="true"
+      data-mark={status}
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={cn('size-5 shrink-0', color)}
+    >
+      {shape}
+    </svg>
+  )
+}
+
+/** The bar's fill for this status, repeated in the list as its legend. */
+export const StatusKey = ({ status }: { status: DeliveryStatus }) => (
+  <span
+    aria-hidden="true"
+    data-status-fill={status}
+    className="h-3.5 w-5.5 shrink-0 rounded-xs border border-foreground"
+  />
+)
+import { type ErrorComponentProps, useRouter } from '@tanstack/react-router'
+import { ContractError } from '@/api/client'
+import { PageMessage } from './page-message'
+import { Button } from './ui/button'
+import { Spinner } from './ui/spinner'
+
+export function PageLoading() {
+  return (
+    <p role="status" className="mx-auto flex w-full max-w-310 items-center gap-2 px-4 py-4 text-muted-foreground sm:px-5">
+      <Spinner aria-hidden="true" role="presentation" />
+      Yükleniyor…
+    </p>
+  )
+}
+
+export function LoadError({ error }: ErrorComponentProps) {
+  const router = useRouter()
+  return (
+    <PageMessage
+      title="Sayfa açılamadı"
+      description={
+        error instanceof ContractError
+          ? 'Sunucudan beklenmeyen bir yanıt geldi. Sorun sürerse sayfayı yenile.'
+          : 'Sunucuya ulaşılamadı. Bağlantını kontrol edip tekrar dene.'
+      }
+    >
+      <Button onClick={() => void router.invalidate()}>Tekrar dene</Button>
+    </PageMessage>
+  )
+}
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { createRouter, type RouterHistory } from '@tanstack/react-router'
+import { ApiError, ContractError } from './api/client'
+import { LoadError, PageLoading } from './components/page-status'
+import { routeTree } from './routeTree.gen'
+
+const permanent = (error: Error) =>
+  error instanceof ContractError || (error instanceof ApiError && error.status < 500)
+
+export function createAppRouter(history?: RouterHistory) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: (tries, error) => tries < 2 && !permanent(error) } },
+  })
+  return createRouter({
+    routeTree,
+    history,
+    context: { queryClient },
+    defaultPreloadStaleTime: 0,
+    defaultPendingComponent: PageLoading,
+    defaultPendingMs: 300,
+    defaultErrorComponent: LoadError,
+    Wrap: ({ children }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  })
+}
+
+declare module '@tanstack/react-router' {
+  interface Register {
+    router: ReturnType<typeof createAppRouter>
+  }
+}
+import { fileURLToPath } from 'node:url'
+import tailwindcss from '@tailwindcss/vite'
+import { tanstackRouter } from '@tanstack/router-plugin/vite'
+import react from '@vitejs/plugin-react'
+import { defineConfig } from 'vitest/config'
+
+export default defineConfig({
+  plugins: [tanstackRouter({ target: 'react', autoCodeSplitting: true }), react(), tailwindcss()],
+  resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
+  // public/ only holds the MSW worker, which must never ship to production.
+  build: { copyPublicDir: false },
+  server: { proxy: { '/api': 'http://localhost:8080' } },
+  test: {
+    environment: 'jsdom',
+    setupFiles: './src/test/setup.ts',
+    // Some scenarios play for more than ten seconds in real time.
+    testTimeout: 30_000,
+  },
+})
+## 14. Senaryo modu
+
+Kararlar D63-D67'dedir. Bu bölüm ne yapılacağını, [ADR 0036](adr/0036-senaryo-modu.md) neyin elendiğini anlatır.
+
+### Arızalar ve sözleri
+
+Süre sözleri son arıza bitince başlar. "Hiç durmaz" sözleri yalnızca arıza tek başınayken aranır.
+
+| Arıza | Söz |
+|---|---|
+| 429 | Kimse bu yüzden `failed` olmaz, kanal provider'ın istediği süre kadar bekler |
+| 503, 500, ulaşılamama | Kimse bu yüzden `failed` olmaz. Kesinti bitince gönderim en geç 100 saniyede sürer |
+| 401, anlaşılmayan ret | Kimse `failed` olmaz, kanal iptal edilmez. Ekran nedenini yazar, düzelince en geç 100 saniyede sürer |
+| Alıp yanıt vermeme | Mesaj provider'a sorularak bulunur, yeniden gönderilmez |
+| Çok geç işleme | Bilinen sınır: kişi en fazla 3 mesaj alır |
+| Bazı kişileri reddetme | Yalnızca o kişiler `failed` olur |
+| Kampanyayı reddetme, metnin herkeste reddi | Yalnızca o kanal iptal olur, ekran nedenini yazar, diğer kanal sürer |
+| Telefon kapalı | En fazla 3 tekrar, aralıklarına uyulur, diğerleri beklemez |
+| Sabit hat | Tekrar yok, adres kapatılır |
+| STOP, spam şikâyeti | O kanalın izni kapanır, kişiye yeni mesaj gitmez |
+| Tanınmayan hata | Bütün batch'te görülürse kanal bir dakika bekler |
+| Webhook geç, çift, sırasız | Her sonuç bir kez sayılır |
+| Webhook hiç gelmiyor | Sonuç provider'a sorularak bulunur, yeniden gönderilmez |
+| `worker` ölümü (1-3) | İki kanal da son ölümden veya dönüşten sonra en geç 2,5 dakikada sürer; yarım batch kaybolmaz, yinelenmez |
+| `api` ölümü | Gönderim hiç durmaz, kaçan webhook'ların sonucu bulunur, ekran kendisi bağlanır |
+| Valkey ölümü | Gönderim hiç durmaz |
+| Postgres ölümü | Dönünce en geç 2,5 dakikada gönderim sürer |
+| İptal | Yoldaki istek dışında yeni mesaj gitmez, bekleyenler `skipped` olur |
+| İzin kapanması | Son kontrolden önce kapanan izin mesajı durdurur |
+| AI hatası | Bir kez kendiliğinden denenir, sonra hata görünür, **Tekrar dene** ile tamamlanır |
+| AI yanıt vermiyor | 105 saniyede hata görünür, çağrı kendiliğinden tekrarlanmaz, **Tekrar dene** ile tamamlanır |
+| AI bozuk yanıt | Tek düzeltme çağrısıyla kendiliğinden düzelir |
+| AI yazarken `worker` ölümü | Üretim en geç 3 dakikada yeniden başlar, AI en fazla bir kez daha çağrılır |
+
+**Ortak sözler** D63'tedir. AI koşusu mesaj göndermez, kampanya hazır olunca biter; ortak sözler yerine "Kampanya hazır hale gelir" ve "Gereksiz ücretli çağrı yapılmaz" denetlenir.
+
+**Süreler:** Süreç ölümü ve provider arızası 30 saniye, 1 veya 5 dakika sürer. Kişi arızası süreye değil sayıya bağlıdır: sabit hat, STOP ve spam 10, telefon kapalı 100 kişi (50'si ilk tekrarda açılır). Kişi başına tek arıza verilir.
+
+**Birlikte seçilemeyenler:**
+- Aynı kanalda ve anda "ulaşılamama" ile bir provider yanıtı.
+- Aynı kanalda, kanalı kapatan iki arıza.
+- Aynı kanalda "webhook hiç gelmiyor" ile diğer webhook arızaları. "Sırasız" yalnızca email'dedir.
+- AI arızası ile gönderim arızası. AI arızası süreç ölümleriyle birleşebilir.
+- Aynı kanalda, kabulü engelleyen arıza sürerken 3. veya 4. ölüm anı.
+- Postgres kapalıyken, işi yapanı hedefleyen `worker` ölümü. Üçünü birden öldürmek serbesttir.
+- Aynı anda süren iki `worker` ölümü, AI yazarken `worker` ölümü ile başka bir `worker` ölümü, iki AI arızası.
+
+İzin verilmeyen seçim 422 ve şu kodlardan birini alır: `too_many_faults`, `unknown_fault`, `fault_not_on_channel`, `duration_not_allowed`, `start_not_allowed`, `moment_not_allowed`, `count_not_allowed`, `same_fault_twice`, `unreachable_with_answer`, `channel_closed_twice`, `webhook_lost_with_other`, `workers_killed_twice`, `moment_needs_acceptance`, `moment_needs_postgres`, `ai_faults_twice`, `ai_with_sending`.
+
+### Koşular
+
+AI koşuları dışında her koşu 3.000 SMS ve 5.000 email gönderir. "Hepsini çalıştır" aşağıdaki 18 koşudur; kısa olanlar önce gelir, ✗ veya "denenmedi" çıkınca sıradakine geçilir. Durdurmak kalanları da iptal eder. Ölen `runner` kaldığı koşudan sürdürür. Başka kampanya sürüyorsa sıra bekler.
+
+| Koşu | Arızalar |
+|---|---|
+| AI hatası; AI yanıt vermiyor; AI bozuk yanıt; AI yazarken `worker` ölümü | Dört ayrı koşu |
+| Yarım iş, kayıt da yok | Önce Valkey, sonra 4. anda `worker` |
+| Kesintide ölen worker | SMS'te 503 sürerken, email gönderen `worker` (3. an) ve bir `worker` daha |
+| Sonuçları kaçıran `api` | `api` 5 dakika yok |
+| Her şey kapandı | Postgres ve 3 `worker` |
+| Kararsız provider | 429, 503 ve 500 sırayla |
+| Yarıda kalan iptal | İptal sürerken `worker` |
+| Kötü gün | 429, çift ve sırasız webhook, 2 `worker`, Valkey |
+| Zor alıcılar | Telefon kapalı, sabit hat, STOP, spam, bazı kişileri reddetme, tanınmayan hata, izin kapanması |
+| Kapalı kapı | Sırayla ulaşılamama, 401, anlaşılmayan ret |
+| Sessiz provider | Alıp yanıt vermeme; SMS'te webhook hiç gelmez, email'de geç gelir |
+| Reddedilen kampanya | Yalnızca SMS'te kampanyayı reddetme |
+| Reddedilen metin | Yalnızca email'de metnin herkeste reddi |
+| Geç kalan istek | Çok geç işleme |
+| Valkey ölümü | Tek başına |
+
+Hiçbir koşuda yer almayan arıza `make test`'i düşürür. 30 saniyelik `api` ölümü yalnızca `make test-e2e` içindir, ekranda görünmez.
+
+### Koşunun akışı
+
+1. **Kontrol:** Hazırlanan, gönderilen veya AI'ı çalışan başka kampanya varsa koşu başlamaz. Tamamlanmış ama sonuç bekleyen kampanya engel değildir.
+2. **Kampanya** normal API ile, koşuyu başlatan tarayıcının kimliğiyle açılır ve başlatılır. `runner` kimliği kaydetmez ve loglamaz; yeniden açılınca `campaigns.owner_id`'den okur.
+3. **Arızalar** planlanan anda verilir. Her adımdan önce "yapılacak", sonra "yapıldı" yazılır. Yarım kalan adım gerçek duruma bakılarak tamamlanır: süreç ölümünde Docker'daki son ölüm saati, provider arızasında planın kimliği. Anlaşılamayan durum "denenmedi" olur.
+4. **Bitiş:** Bütün gönderimler son durumdadır, provider'da bekleyen istek ve webhook, `webhook_events` içinde işlenmemiş olay yoktur. Bu, son arızadan (yakalanamadıysa vazgeçilen andan) 8 dakika sonra hâlâ sağlanmadıysa kanıt okunur, eksik sözler ✗ olur, plan silinir, servisler açılır, kampanya iptal edilir.
+5. **Durdurma:** Plan silinir, kapalı servisler açılır, kampanya iptal edilir. Söz denetlenmez.
+
+Provider koşu sürerken yeniden başlarsa (açılış kimliği değişir) koşu durur, kanıtı kaybolan sözler "denenmedi" olur.
+
+### `worker`'ın ölüm anı
+
+| An | Nasıl tutulur | Ölümden sonraki izi |
+|---|---|---|
+| 1. Kişiler seçildi, istek çıkmadı | `runner` kendi `campaign_channels` satırını kilitler | Bu turdan `sending` satırı ve provider'a gelen istek yok |
+| 2. İstek yolda, kabul edilmedi | Provider kabul etmeden bekletir | Satırlar `sending`, provider isteği aldı, kabul etmedi |
+| 3. Kabul edildi, yanıt gelmedi (varsayılan) | Provider kabul edip bekletir | Satırlar `sending`, mesaj provider'da |
+| 4. Yanıt geldi, yazılmadı | Önce provider bekletir, sonra satır kilitlenir, sonra yanıt bırakılır | Satırlar `sending`, mesaj provider'da, kabul kaydı Valkey'de (açıksa) |
+
+- İptal sürerken ölüm 1. andaki kilidi kullanır. Kilidi Postgres en geç 5 saniyede keser; provider bekletmesi istemcinin 10 saniyesinden kısadır.
+- **İsabet:** River işi `running` kalmıştır, `attempted_by`'ın son elemanı ölen `worker`'dır ve tablodaki iz vardır. 1. anda ayrıca `runner`'ın kilidini bekleyen bir bağlantı aranır. An bir dakikada yakalanamazsa kimse öldürülmez, söz "denenmedi" (`moment_missed`) olur.
+- Önce işi yapan ölür. İki `worker` seçildiyse ikincisi River lideridir; lider zaten işi yapansa kalan herhangi biri.
+
+### Provider planı
+
+`PUT /admin/plan` bütün arızaları tek seferde alır: plan kimliği, son saat ve her arıza için kimlik, kanal, tür, başlangıç ve bitiş. Son planla aynı kimliği taşıyan plan, o plan bitmiş veya silinmiş olsa da hiçbir şeyi değiştirmez. Başka kimlikli plan eskisinin yerine geçer.
+
+- Plan varken iki kanalda da rastgele hatalar kapalıdır, saniyede 100 sınırı açıktır. Son saat gelince veya plan silinince rastgele akışa dönülür.
+- Aynı anda süren yanıt arızaları istek istek sırayla döner.
+- **Ulaşılamama:** Süreç ve `/admin` portu açık kalır, `/v1` bağlantıları reddedilir. İki kanal aynı porttadır, bu yüzden arıza kanal almaz ve ikisini birden keser. Webhook gitmez: SMS'in sonucu kaybolur, email'inki yeniden denenir.
+- **Bekletme:** Kabul edilmeden bekletilen istek yalnızca "bırak" ile kabul edilir. Bağlantı koparsa veya süre dolarsa kaydedilmez.
+- **Yanıtsız kabul** (alıp yanıt vermeme ve 3. anın bekletmesi) webhook da yollamaz; mesajı yalnızca sormak bulur.
+- **Çok geç işleme:** İstek yanıtsız kalır, aynı `delivery_id` yeniden gelince eskisi de kabul edilir; gelmezse arıza biterken kabul edilir.
+- **Bütün batch'i etkileyenler:** Tanınmayan hata, hiç arızası olmayan tek bir batch'e verilir ve sonucu olağandan 10 kat erken gelir; metnin reddi süresince herkese.
+- **Bazı kişileri reddetme:** Bir istekte en fazla 10 kişi reddedilir, sonra biter.
+- **Geç webhook** olağan gecikmenin 15 katı sonra gelir (30 saniye).
+- Biten veya silinen planın durumu okunabilir kalır.
+- `GET /admin/plan` şunları verir: açılış kimliği, her arızanın başladığı ve bittiği an, ilk 429, 503 ve 500, sorulan sorular, bekleyen istek ve `batch_id`'si, yollanacak webhook sayısı, her arızanın etkilediği istekler (`requests`) ve kişiler (`people`).
+
+### Denetim
+
+- **Kişi kişi:** Provider'ın son durumu `deliveries` satırıyla `delivery_id` üzerinden eşleşir; `failed` nedeni hata koduna uyar.
+- **Sayılar:** `campaign_stats` = `deliveries` sayımı = `api`'nin döndürdüğü.
+- **Çift mesaj:** Aynı adres ve kanalda ikinci kabul, yalnızca önceki "telefona ulaşılamadı" ile bittiyse geçerlidir.
+- **İzin:** İzin değiştirici açık kalır. `runner` değişen izinleri saniyede bir okuyup saklar; okuma 2 dakikadan uzun kesilirse söz "denenmedi" olur. Sınır `batch_id` içindeki saattir, 1 saniyelik commit payıyla (D66).
+- **Süre:** "Sürdü" anı, provider'ın o kanalda sonradan kabul ettiği ilk mesajdır; başka kampanyanın mesajı da sayılır. Kanalda gönderilecek kimse kalmadıysa "denenmedi" olur.
+- **İlk soru:** `runner`, sistemin yazdığı saati kanıt olarak saklar, sonra kendi `provider_sent` satırlarında `next_check_at`'i 20 saniyeye çeker. Kurala uymayan gerçek süre ✗ olur.
+- **AI çağrıları:** Tanık sahte AI'dır. Her çağrı yanıtlanmadan önce koşu dosyasına yazılır. Yazmaya başlanan veya askıda kalan çağrı "ücretli" sayılır, 529 sayılmaz. AI koşusunda süreler kampanyanın açılışından başlar.
+- **Sonuç** `kept`, `known_limit`, `untested` veya `broken` olur. Hüküm temizlikten önce bir kez verilir ve koşu dosyasına yazılır.
+- Söz başına en fazla 20 örnek `delivery` kimliği ve toplam sayı saklanır.
+
+### Sahte AI
+
+`runner` içinde, Claude'un akış biçimini konuşur. AI yazarken ölüp yeniden açılan `runner`, düşen üretimi normal API ile tekrar dener. `worker` yalnızca koşunun sabit metninden açılan kampanyayı ona yollar: ayrı `llm.Live` istemcisi, uydurma anahtar, sıfır fiyat. Adresini Compose verir. Diğer kampanyalar etkilenmez.
+
+### `gate`
+
+Yalnızca `runner` ile ortak özel ağdadır, dışarı port açmaz. Üç işi vardır: öldür (servis, sayı veya `worker`'ın container'ı, süre), hepsini aç, durum ver (ayakta mı, sağlıklı mı, son ölüm ve açılış saati). Servis adı ve süre sabit listedendir. Hedef `worker`, River'daki adıyla verilir ve `gate` onu kendi Compose projesinin `worker` container'ları arasında arar; bulamazsa reddeder. `docker compose down` sırasında önce kapanması için `depends_on` ile diğer servislere bağlıdır.
+
+| Yöntem | Yol | İş |
+|---|---|---|
+| POST | `/kill` | `service`, `seconds` ve `count` veya `worker` (River'daki ad) alır. Kapanan container'ları ve açılacakları saati döner. Listede yoksa 422, yeterli çalışan container yoksa 409, Docker'a ulaşılamıyorsa 503 |
+| POST | `/open` | Kapalı olan her şeyi hemen açar |
+| GET | `/status` | Docker'a erişim var mı; her container'ın durumu, son açılış ve ölüm saati. Soket yoksa da 200 döner |
+
+- Yanıt, Docker container'ı kapalı gösterince döner. `kill` yanıtı bundan biraz önce gelir ve o arada aynı container ikinci kez seçilebilir.
+- Yalnızca `gate` adıyla gelen istek kabul edilir, başka `Host` 403 alır (DNS rebinding).
+- Açılacağı saat öldürmeden önce not edilir; Docker'ın yanıtı kaybolsa da container geri açılır.
+- Özel ağın dışarı çıkışı yoktur, bu yüzden `gate` telemetri yollamaz, yalnızca konsola yazar. `scc_service_up` metriğini ve olayları `runner` yazar.
+
+### HTTP API
+
+nginx `/api/scenario/` yolunu `runner`'a verir (`events` için buffering kapalıdır). `Host` ve `Origin` kontrolü D64'tedir; hata biçimi §8'dedir.
+
+| Yöntem | Yol | İş |
+|---|---|---|
+| GET | `/api/scenario/meta` | Arızalar (süreleri, ölüm mü, AI'ın mı), ölüm anları, `worker` sayısı, sözler, AI koşusunun sözleri, hazır senaryolar, Docker'ın kullanılabilirliği, başlamayı engelleyen neden, Grafana portu |
+| GET | `/api/scenario/runs` | Son 100 koşu |
+| POST | `/api/scenario/runs` | Hazır senaryonun kimliği (`preset`), kendi arızaları (`faults`) veya "hepsi" ile koşu başlatır. Koşunun kimliğini ekran üretir (UUIDv7); aynı kimlik ikinci koşu açmaz |
+| GET | `/api/scenario/runs/:id` | Tam durum: arızalar, servisler, sayılar, olaylar, sözler ve kanıt |
+| GET | `/api/scenario/runs/:id/events` | SSE: her bağlantıda ve her değişiklikte `state`, 15 saniyede bir `ping` |
+| POST | `/api/scenario/runs/:id/stop` | Durdurur |
+
+- Başka koşu (`run_active`) veya kampanya (`campaign_active`) sürüyorsa 409, Docker'a erişim yokken süreç ölümü seçilmişse 409 (`docker_unavailable`), bitmiş koşuyu durdurmak 409 (`run_not_active`), izin verilmeyen arıza, süre veya birleşim 422 döner.
+- Bütün koşuları her tarayıcı görür; kampanya bağlantısı yalnızca koşuyu başlatan kimliğe döner.
+
+### Olaylar
+
+| Kaynak | Olaylar |
+|---|---|
+| `runner` | Koşu başladı, arıza verildi, tekrar denendi, söz denetlendi, koşu bitti |
+| `gate` | Servis öldü, container açıldı, servis hazır |
+| Provider | Arıza başladı ve bitti, ilk 429, 503 ve 500, provider'a soruldu |
+| Postgres (saniyede bir) | İş yarım kaldı, lider değişti, iş kurtarıldı, kanal bekliyor, gönderim yeniden başladı, kanal bitti |
+
+### Ekran
+
+`/scenario` adresindedir. Ayrıntısı ve elenen taslaklar: [Senaryo ekranı](wayfinder/senaryo/issues/10-senaryo-ekrani.md).
+
+### Gözlem
+
+- `runner` her arızayı Grafana'nın `/api/annotations` adresine aralık, "gönderim yeniden başladı"yı nokta olarak yazar; `run_id` ve arıza kimliğiyle etiketler. API tekrarı önlemediği için yazmadan önce koşunun işaretlerini arar.
+- `scc_service_up{service}` ayakta olan container sayısıdır; soket yoksa verilmez. Sistem sayfasında "Servisler" panelindedir.
+- Koşunun olayları `campaign_id` ve `run_id` ile loglanır; kampanya sayfasının zaman çizelgesi onları da gösterir. İkisi de metrik etiketi olmaz.
+- Veritabanından okunan panellerin açıklamasında "`api` veya Postgres kapalıyken yenilenmez" yazar.
+testdata/
+acknowledge-unsupported.json  19B
+audience-revise.json  69B
+audience.json  46B
+cancel.json  3B
+channels.json  52B
+content-email.json  258B
+content-generate.json  19B
+content-revise.json  54B
+content-sms.json  75B
+create.json  141B
+launch.json  19B
+retry.json  15B
+campaign-completed.json  2.9K
+campaign-failed.json  589B
+campaign-generating.json  530B
+campaign-ready.json  2.3K
+campaign-rejected.json  560B
+campaign-sending.json  3.0K
+campaign-unsupported.json  1.2K
+campaign-writing.json  1.2K
+campaigns.json  838B
+error-conflict.json  30B
+error-internal.json  75B
+meta-live.json  1.5K
+meta-test.json  1.5K
+ Container smart-campaign-composer-e2e-gate-1 Starting 
+ Container smart-campaign-composer-e2e-gate-1 Started 
+ Container smart-campaign-composer-e2e-runner-1 Starting 

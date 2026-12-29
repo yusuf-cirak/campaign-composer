@@ -1,0 +1,603 @@
+8b1f1fb feat: find out what became of unclear and interrupted sends
+package campaign
+
+import (
+	"context"
+	"reflect"
+	"sync"
+	"time"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// LiveTimings are the values tests change.
+type LiveTimings struct {
+	Every  time.Duration // one shared read per campaign
+	GiveUp time.Duration // unreadable for this long ends the streams, so the screens notice
+}
+
+var DefaultLiveTimings = LiveTimings{Every: time.Second, GiveUp: 10 * time.Second}
+
+const maxStreamsPerOwner = 20
+
+// Live reads every watched campaign once per second, no matter how many screens show it. Campaigns
+// that nobody watches are not read.
+type Live struct {
+	store   Store
+	log     *zap.Logger
+	timings LiveTimings
+
+	mu       sync.Mutex
+	watched  map[domain.CampaignID]*watched
+	perOwner map[domain.OwnerID]int
+}
+
+func NewLive(store Store, log *zap.Logger, timings LiveTimings) *Live {
+	return &Live{
+		store: store, log: log, timings: timings,
+		watched: map[domain.CampaignID]*watched{}, perOwner: map[domain.OwnerID]int{},
+	}
+}
+
+type watched struct {
+	stop     context.CancelFunc
+	watchers map[*Watcher]struct{} // guarded by Live.mu
+	latest   Snapshot              // guarded by Live.mu
+	readAt   time.Time             // our clock; guarded by Live.mu
+}
+
+// Watcher is one open screen.
+type Watcher struct {
+	live    *Live
+	shared  *watched
+	owner   domain.OwnerID
+	id      domain.CampaignID
+	latest  Snapshot
+	changed chan struct{}
+	lost    chan struct{}
+	close   sync.Once
+}
+
+// Watch starts watching a campaign of this owner. The caller must call Close.
+func (l *Live) Watch(ctx context.Context, owner domain.OwnerID, id domain.CampaignID) (_ *Watcher, err error) {
+	ctx, span := obs.Start(ctx, "campaign.watch", obs.Campaign(id))
+	defer func() { obs.End(span, err) }()
+
+	first, isFresh := l.recent(id)
+	if !isFresh {
+		readCtx, cancel := context.WithTimeout(ctx, l.timings.GiveUp)
+		first, err = l.store.Snapshot(readCtx, id)
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if first.Campaign.OwnerID() != owner {
+		return nil, domain.ErrNotFound
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.perOwner[owner] >= maxStreamsPerOwner {
+		return nil, domain.ErrTooManyStreams
+	}
+	l.perOwner[owner]++
+	shared := l.watched[id]
+	if shared == nil {
+		pollCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
+		shared = &watched{stop: stop, watchers: map[*Watcher]struct{}{}, latest: first, readAt: time.Now()}
+		l.watched[id] = shared
+		go l.poll(obs.Untraced(pollCtx), id, shared)
+	}
+	if shared.latest.ReadAt.After(first.ReadAt) {
+		first = shared.latest
+	}
+	w := &Watcher{
+		live: l, shared: shared, owner: owner, id: id, latest: first,
+		changed: make(chan struct{}, 1), lost: make(chan struct{}),
+	}
+	shared.watchers[w] = struct{}{}
+	return w, nil
+}
+
+func (l *Live) recent(id domain.CampaignID) (Snapshot, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	shared := l.watched[id]
+	if shared == nil || time.Since(shared.readAt) > l.timings.Every {
+		return Snapshot{}, false
+	}
+	return shared.latest, true
+}
+
+func (l *Live) poll(ctx context.Context, id domain.CampaignID, shared *watched) {
+	ticker := time.NewTicker(l.timings.Every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		readCtx, cancel := context.WithTimeout(ctx, l.timings.GiveUp)
+		snapshot, err := l.store.Snapshot(readCtx, id)
+		cancel()
+		if ctx.Err() != nil {
+			return
+		}
+		if l.publish(id, shared, snapshot, err) {
+			l.log.Warn("campaign not readable, streams closed", obs.Ctx(ctx), zap.Error(err))
+			return
+		}
+	}
+}
+
+// publish hands a read to all watchers without waiting for any of them. It reports that the campaign
+// has been unreadable for too long.
+func (l *Live) publish(id domain.CampaignID, shared *watched, snapshot Snapshot, err error) (isLost bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err != nil {
+		if time.Since(shared.readAt) < l.timings.GiveUp {
+			return false
+		}
+		for w := range shared.watchers {
+			close(w.lost)
+		}
+		if l.watched[id] == shared {
+			delete(l.watched, id)
+		}
+		return true
+	}
+	isChanged := !isSame(shared.latest, snapshot)
+	shared.latest, shared.readAt = snapshot, time.Now()
+	if !isChanged {
+		return false
+	}
+	for w := range shared.watchers {
+		w.latest = snapshot
+		select {
+		case w.changed <- struct{}{}:
+		default: // it has not taken the previous change yet and will find the newest one
+		}
+	}
+	return false
+}
+
+// isSame ignores the time of the read, which is different every time.
+func isSame(a, b Snapshot) bool {
+	a.ReadAt = b.ReadAt
+	return reflect.DeepEqual(a, b)
+}
+
+// Latest is the newest known state.
+func (w *Watcher) Latest() Snapshot {
+	w.live.mu.Lock()
+	defer w.live.mu.Unlock()
+	return w.latest
+}
+
+// Changed delivers after Latest has changed. Several changes may arrive as one.
+func (w *Watcher) Changed() <-chan struct{} { return w.changed }
+
+// Lost closes when the campaign has been unreadable for too long.
+func (w *Watcher) Lost() <-chan struct{} { return w.lost }
+
+// Close stops watching. The last watcher also stops the reads.
+func (w *Watcher) Close() {
+	w.close.Do(func() {
+		l := w.live
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.perOwner[w.owner]--; l.perOwner[w.owner] == 0 {
+			delete(l.perOwner, w.owner)
+		}
+		delete(w.shared.watchers, w)
+		if len(w.shared.watchers) > 0 {
+			return
+		}
+		w.shared.stop()
+		if l.watched[w.id] == w.shared {
+			delete(l.watched, w.id)
+		}
+	})
+}
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"smart-campaign-composer/internal/application/campaign"
+	"smart-campaign-composer/internal/domain"
+)
+
+// Snapshot reads all parts in one transaction that sees a single moment. Separate reads could show
+// counts that do not add up to the target.
+func (db *DB) Snapshot(ctx context.Context, id domain.CampaignID) (campaign.Snapshot, error) {
+	var s campaign.Snapshot
+	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	err := pgx.BeginTxFunc(ctx, db.pool, options, func(tx pgx.Tx) (err error) {
+		s.Campaign, err = scanCampaign(tx.QueryRow(ctx,
+			"SELECT "+campaignColumns+", statement_timestamp() FROM campaigns WHERE id = $1", id), &s.ReadAt)
+		if err != nil {
+			return err
+		}
+		g, err := latestGeneration(ctx, tx, id)
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil
+		}
+		s.Generation = &g
+		if err != nil || s.Campaign.State().ExpandedAt == nil {
+			return err
+		}
+		s.Channels, err = channelProgress(ctx, tx, id)
+		return err
+	})
+	return s, err
+}
+
+// channelProgress reads the counters, never the deliveries. A pause belongs to the whole channel and
+// matters only to a campaign that still has somebody waiting.
+func channelProgress(ctx context.Context, tx pgx.Tx, id domain.CampaignID) ([]campaign.ChannelProgress, error) {
+	rows, err := tx.Query(ctx, `SELECT c.channel, c.status, c.target_count, c.cancel_reason, c.finished_at,
+		p.pause_reason, p.paused_until, coalesce(s.status, ''), coalesce(s.reason, ''), coalesce(s.count, 0)
+		FROM campaign_channels c
+		LEFT JOIN channel_state p ON p.channel = c.channel AND p.paused_until > statement_timestamp()
+		LEFT JOIN campaign_stats s ON s.campaign_id = c.campaign_id AND s.channel = c.channel AND s.count > 0
+		WHERE c.campaign_id = $1 ORDER BY c.channel DESC, s.status, s.reason`, id)
+	if err != nil {
+		return nil, fmt.Errorf("reading progress: %w", err)
+	}
+	var list []campaign.ChannelProgress
+	state := domain.CampaignChannelState{CampaignID: id}
+	var pause *domain.PauseReason
+	var until *time.Time
+	var count domain.StatusCount
+	_, err = pgx.ForEachRow(rows, []any{
+		&state.Channel, &state.Status, &state.Target, &state.CancelReason, &state.FinishedAt,
+		&pause, &until, &count.Status, &count.Reason, &count.Count,
+	}, func() error {
+		if len(list) == 0 || list[len(list)-1].Channel.State().Channel != state.Channel {
+			channel, err := domain.RestoreCampaignChannel(state)
+			if err != nil {
+				return err
+			}
+			list = append(list, campaign.ChannelProgress{Channel: channel})
+			if pause != nil && until != nil {
+				list[len(list)-1].Pause = &domain.Pause{Reason: *pause, Until: *until}
+			}
+		}
+		if count.Count > 0 {
+			last := &list[len(list)-1]
+			last.Counts = append(last.Counts, count)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reading progress: %w", err)
+	}
+	return list, nil
+}
+
+// Summaries runs no audience query: a draft has no target yet.
+func (db *DB) Summaries(ctx context.Context, owner domain.OwnerID, limit int) ([]campaign.Summary, error) {
+	rows, err := db.pool.Query(ctx, `SELECT c.id, c.prompt, c.status, c.created_at, c.channels,
+		(SELECT target_count FROM campaign_channels WHERE campaign_id = c.id AND channel = 'sms'),
+		(SELECT target_count FROM campaign_channels WHERE campaign_id = c.id AND channel = 'email')
+		FROM campaigns c WHERE c.owner_id = $1 ORDER BY c.created_at DESC, c.id DESC LIMIT $2`, owner, limit)
+	if err != nil {
+		return nil, fmt.Errorf("listing campaigns: %w", err)
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (campaign.Summary, error) {
+		var s campaign.Summary
+		var channels []domain.Channel
+		var sms, email *int64
+		if err := row.Scan(&s.ID, &s.Prompt, &s.Status, &s.CreatedAt, &channels, &sms, &email); err != nil {
+			return s, err
+		}
+		for _, channel := range channels {
+			target := sms
+			if channel == domain.Email {
+				target = email
+			}
+			s.Channels = append(s.Channels, campaign.ChannelTarget{Channel: channel, Target: target})
+		}
+		return s, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("listing campaigns: %w", err)
+	}
+	return list, nil
+}
+internal/application/campaign:
+edit.go
+live.go
+read.go
+
+internal/infrastructure/postgres:
+audience.go
+audience_test.go
+campaigns.go
+cleanup.go
+consent.go
+db.go
+export_test.go
+generations.go
+migrate.go
+migrate_test.go
+migrations/
+prepare.go
+results.go
+seed.go
+seed_test.go
+send.go
+settle.go
+views.go
+
+internal/presentation/httpapi:
+campaigns.go
+contract_test.go
+edit.go
+events.go
+limit.go
+server.go
+server_test.go
+view.go
+webhooks.go
+webhooks_test.go
+
+internal/test:
+ai_test.go
+architecture_test.go
+compose_test.go
+consent_test.go
+crash_test.go
+e2e/
+edit_test.go
+errors_test.go
+launch_test.go
+live_test.go
+process_test.go
+provider_test.go
+results_test.go
+send_test.go
+stack_test.go
+testkit/
+## 7. Canlı takip
+
+- `api`, ekranı açık olan her kampanyanın durumunu ve `campaign_stats` sayılarını saniyede bir okur ve değiştiyse SSE ile yollar.
+- Aynı kampanyayı izleyen bütün sekmeler tek okumayı paylaşır. İzleyen yoksa okuma yapılmaz.
+- Üstte kanal başına hedef ve farklı kişi sayısı durur: "3.000 SMS, 5.000 email, 6.200 farklı kişi". Farklı kişi sayısı sabittir, sonuçlarla değişmez.
+- SMS ve email ayrı izlenir. Her kanal için ekran: hedef, teslim edilen, sonuç bekleyen, tekrar denenecek, bekleyen, atlanan, başarısız ve doğrulanamayan sayıları; nedenler; kanalın bekleme nedeni ve bitiş anı.
+- Sonuç bekleyen sayısı `provider_sent`, `sending` ve `unknown` satırların toplamıdır. Tekrar denenecek sayısı `reason = 'retry'` olan `pending` satırlar, bekleyen sayısı diğer `pending` satırlardır. İptal penceresindeki kalan kişi sayısı bu iki `pending` sayısının toplamıdır.
+- Hazırlama bitince durum sayılarının toplamı her an hedefe eşittir. `queued` sırasında sayılar yerine "Alıcılar hazırlanıyor" yazar.
+- `sending` kanalda **İptal et** düğmesi görünür. İptal edilen kanalda neden yazar; yoldaki mesajların sonucu gelmeye devam eder.
+- Tamamlanmış kampanyada sonuç bekleyen varsa ayrıca yazılır ve sayılar güncellenmeye devam eder.
+
+## 8. HTTP API
+
+| Yöntem | Yol | İş |
+|---|---|---|
+| POST | `/api/campaigns` | İstekten kampanya oluşturur |
+| GET | `/api/meta` | Çalışma modu, örnek istekler ve örnek talimatlar |
+| GET | `/api/campaigns`, `/api/campaigns/:id` | Yalnızca kendi kampanyaları |
+| GET | `/api/campaigns/:id/events` | SSE |
+| POST | `/api/campaigns/:id/audience/revise` | Kitleyi talimatla değiştirir |
+| POST | `/api/campaigns/:id/content/generate` | Seçili kanalların eksik metinlerini tek çağrıda üretir |
+| POST | `/api/campaigns/:id/content/:channel/revise` | Metni talimatla değiştirir |
+| POST | `/api/campaigns/:id/generations/:generationId/retry` | Başarısız üretimi yeniden kuyruğa koyar |
+| PATCH | `/api/campaigns/:id/content/:channel` | Elle düzenler |
+| PATCH | `/api/campaigns/:id/channels` | Kanalları değiştirir |
+| POST | `/api/campaigns/:id/acknowledge-unsupported` | Desteklenmeyen koşulları onaylar |
+| PATCH | `/api/campaigns/:id/audience` | "Kapalı adresleri de dene" anahtarını değiştirir, yeni sayıyı döner |
+| POST | `/api/campaigns/:id/launch` | Başlatır |
+| POST | `/api/campaigns/:id/channels/:channel/cancel` | Gönderimi iptal eder, geri alınamaz |
+
+- `GET /api/campaigns`, son 50 kampanyayı yeniden eskiye sıralar.
+- Liste her kampanya için istek, `created_at`, kanallar ve durum döner. Alıcıları hazırlanmışsa kanal başına `target_count` da gelir; taslak için kitle sorgusu çalışmaz.
+- Test modunda örnek dışı metin 422 `test_mode_example_only` alır (§5, Test modu).
+- Kampanya oluşturma, `content/generate`, iki `revise` ve `acknowledge-unsupported` AI çağrısı başlatabildiği için `Idempotency-Key` ister (§5).
+- Başlatılmamış kampanyayı değiştiren her istek `version` taşır, eskiyse 409 döner. İptal isteğinin koşulu kanalın durumudur (§6).
+- Kitle değişirse desteklenmeyen koşul onayı sıfırlanır.
+- Başkasının kampanyası 404 döner.
+- Cookie `HttpOnly` ve `SameSite=Strict`'tir; `GET /api/meta` ve kampanya oluşturma verir. Cookie yoksa liste boş, kampanya 404 döner.
+- Değiştiren isteklerde `Origin`, isteğin `Host` değeriyle aynı değilse 403 döner. `Origin` yoksa istek kabul edilir; tarayıcı `POST` ve `PATCH`'te onu hep yollar. nginx `Host` başlığını port dahil olduğu gibi geçirir.
+- Bütün başarılı istekler 200 döner.
+- İstek metni en fazla 2.000, talimat en fazla 500 karakterdir (Unicode). Boş veya uzun metin 400, 64 KB'tan büyük gövde 413 alır.
+- `/livez`, `/readyz` ve `/metrics` web adresinden değil, servislerin kendi yerel portlarından açılır. Adresler README'de yazar.
+
+### `GET /api/campaigns/:id`
+
+```json
+{
+  "id": "0199…", "prompt": "…", "status": "sending", "version": 7,
+  "server_time": "…",
+  "rejection_reason": null,
+  "failure": null,
+  "generation": {"id": "0199…", "kind": "content", "status": "running", "run": 1, "restarted": false, "error": null},
+  "audience": {
+    "description": "Son 30 günde sepetine ürün ekleyen …",
+    "everyone": false,
+    "unique_recipients": 6200,
+    "include_blocked": false,
+    "unsupported": [], "unsupported_acknowledged": false
+  },
+  "channels": [
+    {
+      "channel": "sms", "enabled": true, "recipients": 3000,
+      "blocked": [{"reason": "landline", "count": 7}],
+      "content": {"text": "…", "opt_out_text": "…", "issues": [{"field": "text", "code": "too_long", "severity": "error"}]},
+      "delivery": {
+        "status": "cancelling", "target": 3000,
+        "counts": {"delivered": 612, "awaiting": 88, "pending": 2063, "retry": 9, "skipped": 14, "failed": 214, "unconfirmed": 0},
+        "reasons": [{"status": "failed", "reason": "content_rejected", "count": 200}],
+        "wait": null,
+        "cancel_reason": "content_rejected"
+      }
+    }
+  ]
+}
+```
+
+- `generation` süren üretimdir; süren yoksa sonuncusudur. `kind`: `rule`, `content`, `audience_revision`, `sms_revision`, `email_revision`. `status` değerleri `ai_calls` ile aynıdır. `run`, `runs` değeridir; ilk çalıştırmadan önce 0'dır. `restarted`, son denemenin ilk çalıştırması yarıda kaldıysa `true`'dur.
+- `failure`: `{"stage": "rule" | "expansion", "code": "…"}`. `wait`: `{"reason": "rate_limited" | "unavailable" | "auth", "until": "…"}`.
+- `delivery` başlatmadan önce, `content` metin yokken `null`'dır. `failure`, `wait` ve `cancel_reason` yalnızca geçerliyken doludur. `delivery.status`: `sending`, `cancelling`, `cancelled`, `completed`.
+- Email'in `content` alanları: `subject`, `heading`, `paragraphs`, `button_text`, `button_url`, `opt_out_text`, `issues`. `issues[].severity`: `error` başlatmayı engeller, `warning` engellemez.
+- `issues[].code`: `too_long`, `empty`, `unknown_variable`, `link_not_allowed` hatadır; `discount_changed` uyarıdır. `blocked[].reason`: `landline`, `invalid_format`, `unknown_number`, `mailbox_not_found`. Ekran bilmediği kodda genel bir açıklama gösterir.
+- `delivery.reasons[].reason`, duruma göre:
+  - `skipped`: `consent_revoked`, `rule_mismatch`, `address_blocked`, `cancelled`
+  - `failed`: `landline`, `invalid_format`, `unknown_number`, `mailbox_not_found`, `mailbox_full`, `unreachable`, `content_rejected`, `recipient_rejected`, `unrecognized_error`, `unresolved_variable`, `unknown_outcome`, `expired`
+  - `unconfirmed`: `no_result`
+- `cancel_reason`: pazarlamacı iptal ettiyse `user`, sistem iptal ettiyse `content_rejected` veya `request_rejected`.
+- Yedi sayıyı backend hazır verir, toplamları her yanıtta `target` değerine eşittir; ekran gönderim durumlarını toplamaz. Neden kodlarının Türkçesi ekrandadır, bilinmeyen kodlar "Diğer nedenler" altında toplanır.
+- Gövdeler: `cancel` `{}`; `retry` `{"run": 2}` (ekranda görülen numara, eskiyse 409 `stale_version`); kampanya oluşturma `{"prompt"}`; `revise` `{"version", "instruction"}`; `content/generate`, `acknowledge-unsupported` ve `launch` `{"version"}`; `channels` `{"version", "channels"}`; `audience` `{"version", "include_blocked"}`.
+- Elle düzenleme `version` ile yalnızca yazılabilen alanları taşır ve hepsi zorunludur. SMS: `text`. Email: `subject`, `heading`, `paragraphs`, `button_text`.
+- Kampanyayı değiştiren her istek, commit'ten sonraki tam durumu döner.
+- `unsupported`, desteklenmeyen koşulların Türkçe metinlerinin listesidir.
+- `server_time`, durumun veritabanından okunduğu andır (DB saati). Geri sayımı bilgisayarın yanlış saatinden korur; ekran, gösterdiğinden eski `server_time` taşıyan durumu atar. Tek başına değişmesi `state` olayı yollatmaz.
+
+### `GET /api/campaigns` ve `GET /api/meta`
+
+- Liste öğesi: `id`, `prompt`, `status`, `created_at`, `channels` (`channel` ve `target`; taslakta `target` `null`'dır).
+- Meta: `mode` (`test` veya `live`), `example_prompts` (`title`, `text`), `example_instructions` (`audience`, `sms`, `email`; her biri metin listesi).
+
+### Hata yanıtları
+
+Gövde: `{"code": "…"}`; 500'de ayrıca `trace_id` bulunur. Fiber'ın kendi hataları da bu biçimdedir. İç hata metni dönmez.
+
+| HTTP | Kodlar |
+|---|---|
+| 400 | `invalid_request` |
+| 403 | `forbidden` (`Origin` yanlış) |
+| 404 | `not_found` |
+| 409 | `generation_in_progress`, `stale_version`, `already_launched`, `not_editable`, `channel_state_changed`, `invalid_key` |
+| 422 | `test_mode_example_only`, `not_launchable` |
+| 413 | `too_large` |
+| 429 | `rate_limited` |
+| 500 | `internal` |
+
+- `not_editable`: `rejected` veya `failed` kampanya değiştirilmek istendi. `not_launchable`: metin hatalı, kitle 0 veya koşul onaylanmamış.
+- Birden çok neden varsa sıra `already_launched`, `not_editable`, `generation_in_progress`, `stale_version`'dır, çünkü ekran `stale_version` alınca değişikliği bir kez yeniden yollar.
+- Koşullu `UPDATE` satır değiştirmezse kampanya bir kez okunur ve aynı `domain` kontrolü nedeni bulur; kontrol temizse `stale_version` döner. Yazma tekrarlanmaz.
+- Ekran 409 alınca güncel durumu ister.
+
+### SSE olayları
+
+| Olay | `id` | İçerik |
+|---|---|---|
+| `state` | Yok | `GET /api/campaigns/:id` ile aynı tam durum. Her bağlantının ilk olayıdır, sonra her değişiklikte gelir |
+| `draft` | `{üretim}.{çalıştırma}.{Valkey kayıt ID'si}` | `run`, `field`, `delta` ve `replay`. `replay`, bağlantı açılırken gönderilen eski parçalarda `true`'dur; ekran bunları harf harf oynatmadan gösterir. `field`: `sms.text`, `email.subject`, `email.heading`, `email.paragraphs.N`, `email.button_text` |
+| `draft_reset` | Yok | Ekrandaki taslağı siler; `run` ve `restarted` taşır. `restarted` `true` ise ekran yazımın baştan başladığını yazar |
+| `ping` | Yok | 15 saniyede bir. Yorum satırı değil olaydır, çünkü JavaScript yorum satırını göremez |
+
+- `state` olayından sonra süren üretim varsa taslak gelir. `Last-Event-ID` süren üretimin süren çalıştırmasına aitse yalnızca sonraki parçalar gider. Başlık yoksa, eski çalıştırmaya aitse veya kayıt bulunamıyorsa önce `draft_reset`, sonra taslağın tamamı gider.
+- `state`, `ping` ve `draft_reset` olaylarının kimliği yoktur; devam noktasını bozmazlar.
+- `state` üretimin bittiğini söyledikten sonra o üretimin taslağı yollanmaz.
+- Yeni bağlantının ilk `state` olayı, bir saniyeden yeni ortak okuma varsa odur, yoksa taze okumadır.
+- Kampanya 10 saniye boyunca Postgres'ten okunamazsa `api` onun akışlarını kapatır; tek bir hatalı okuma akışı kapatmaz.
+- Her yazmanın süresi 10 saniyedir; okumayan istemcinin akışı kapanır. Kimlik başına en fazla 20 akış açılır, fazlası 429 alır.
+- Sunucu kopan tarayıcıyı ancak yazınca fark eder. Bu yüzden 2 saniyede bir yorum satırı da yollar; yoksa kapanan sekme 20 akışlık hakkı bir sonraki `ping`'e kadar tutardı. Ekran bu satırları görmez. İstek timeout'u bu yola uygulanmaz.
+- Ekranın yeniden bağlanma, sekme ve cache kuralları D52'dedir.
+
+### D17. Kişi bazlı kayıt tutulur, ekran sayaçlardan beslenir
+**Karar:** `deliveries` kişi durumunu, `campaign_stats` kanal, sonuç ve neden bazında sayıları tutar. İkisi aynı transaction'da güncellenir. `deliveries` satırları kampanya bittikten 7 gün sonra silinir.
+
+**Neden:** Pazarlamacı tek tek kişileri değil toplamları görmek ister. Ancak worker yarıda çökerse sayaç kime gönderildiğini söyleyemez. Webhook'tan gelen sonuç da kişinin satırına yazılır. Saniyede 100 limiti nedeniyle kişi bazlı kayıt Postgres için düşük bir yüktür.
+
+**Elenen seçenekler:** [ADR 0006](docs/adr/0006-kisi-kaydi-deliveries.md)
+
+### D43. Sonuç webhook ile gelir, gelmezse kontrol işi sorar
+**Karar:** Kabul edilen gönderim `provider_sent` olur. `api` webhook'un imzasını doğrular, olayı ve onu işleyecek River işini aynı transaction'da yazar, 200 döner. `worker` olayları toplu işler. Olay kimliği unique'tir.
+
+**Kontrol işi:** Dakikada bir, uzun süredir `provider_sent` kalanları provider'a sorar. SMS'te 1 saat, email'de 72 saat sonuç gelmezse gönderim `unconfirmed` olur ve tekrar gönderilmez.
+
+**Sıra karışırsa:** `delivered`, hangi denemeden gelirse gelsin geçerlidir. Hata yalnızca kişinin son denemesine aitse işlenir. Kesin sonuç geri alınmaz. `unconfirmed` sonradan `delivered` veya `failed` olabilir, ama yeni tekrar başlatmaz.
+
+**Neden:** Twilio webhook'larda [sıra garantisi vermez](https://www.twilio.com/docs/messaging/guides/track-outbound-message-status) ve sunucumuz 500 dönerse [varsayılan olarak yeniden denemez](https://www.twilio.com/docs/usage/webhooks/webhooks-connection-overrides). Yalnızca webhook'a güvenmek kişileri sonsuza kadar "bekliyor" bırakır.
+
+**Elenen seçenekler:** [ADR 0017](docs/adr/0017-twilio-ornek-alindi.md)
+
+### D44. Kampanyanın bir kanalı iptal edilebilir
+**Pazarlamacı:** Süren gönderimde **İptal et** düğmesiyle. İptal geri alınamaz; duraklatma ve devam ettirme yoktur.
+
+**Sistem**, iki durumda kendisi iptal eder:
+- Kanalda henüz hiç teslim yokken bir batch'in tamamı içerik nedeniyle (örneğin spam filtresi) reddedilirse.
+- Provider isteğin tamamını kendi hata biçimiyle reddeder ve hatalardan en az biri kişi göstermezse.
+
+Nedeni tanınmayan toplu hatada iptal etmez; kanal durur ve dakikada bir denenir (D21).
+
+**Sonra:** Bekleyenler `skipped` olur, yoldaki mesajların sonucu işlenir. Diğer kanal ve diğer kampanyalar sürer. Ekran iptal nedenini gösterir.
+
+**Tamamlanma:** Gönderilecek ve tekrar denenebilecek kimse kalmayınca kanal `completed` olur. SMS sonuçları beklenir, çünkü tekrar gerektirebilir. Email sonuçları beklenmez, çünkü email'i biz tekrar etmeyiz. İptal edilen kanalda tekrar açılmadığı için hiçbir kanalın sonucu beklenmez. İki kanal da kapanınca kampanya `completed` olur. Sonradan gelen sonuçlar sayıları günceller.
+
+**Neden:** Reddedilen metni binlerce kişiye daha denemek boşunadır. Tek ve kesin bir karar, yarım kalmış gönderim, karar süresi ve unutulan kampanya sorunlarını hiç doğurmaz. İptal geri alınamadığı için, metni daha önce birine ulaşmış kampanyayı sistem iptal etmez; son turda tek kalan kişinin reddi bütün kanalı kapatmamalıdır.
+
+**Bilinen sınır:** Ret sonradan geldiği için iptalden önce birkaç tur daha gidebilir. Provider'a verilmiş mesaj geri alınamaz. Teslimler başladıktan sonra gelen retlerde kararı pazarlamacı verir.
+
+**Elenen seçenekler:** [ADR 0010](docs/adr/0010-retry-ve-belirsiz-sonuc.md)
+
+### D26. Ekrana akış SSE ile yapılır
+**Karar:** AI metni ve gönderim durumu SSE ile gider. Başlatma ve talimatlar normal HTTP isteğidir. Ekran yeniden bağlanınca gönderim durumunu veritabanından, süren AI metnini Valkey'den kaldığı yerden alır. İzlenen kampanyanın sayılarını `api` saniyede bir veritabanından okur.
+
+**Neden:** Akış yalnızca sunucudan ekranadır. SSE, Fiber v3 içinde yerleşiktir ve tarayıcı kopunca kendisi yeniden bağlanır.
+
+**Bilinen sınır:** HTTP/2 yoksa tarayıcı, domain başına tüm sekmelerde toplam 6 bağlantı açar (D52).
+
+**Elenen seçenekler:** [ADR 0011](docs/adr/0011-canli-ekran-sse.md)
+
+### D49. Görsel yön "Sayım"dır, yalnızca açık tema vardır
+**Karar:**
+- **Ana fikir:** Kitledeki her kişinin hesabı verilir. Kitle kartındaki hedef sayı, gönderimde durumlara göre dolan çubuğa dönüşür. Durum sayılarının toplamı her an hedefe eşittir. Çubuk tek başına kullanılmaz, yanında işaretli liste durur.
+- **Durumlar renksiz de ayrılır:** Her durumun kendi şekli, dolgu deseni ve yazısı vardır. İptal kişinin değil kanalın durumudur; sayı olarak değil, kanalın üstünde şerit olarak görünür.
+- **Her rengin tek anlamı vardır:** Petrol teslim, çizgili petrol sonuç bekleyen, kırmızı başarısızlık ve form hatası, hardal doğrulanamayandır. Düğmeler koyu yazı rengindedir. Kanalların kendi rengi yoktur.
+- **"Sonuç bekleniyor"** sayısı kabul edilenleri (`provider_sent`), yoldakileri (`sending`) ve belirsizleri (`unknown`) birlikte gösterir.
+- **Tema:** Yalnızca açık. Renkler anlamlarıyla adlandırılır, koyu tema sonradan ekran kodu değişmeden eklenebilir.
+- **Yazı tipi:** Geologica. `@fontsource-variable/geologica` paketiyle uygulamanın içinden yüklenir.
+- **Hareket:** Yalnızca bir değişikliği anlatır. Rakamlar sayarak artmaz, sayfa açılışında animasyon yoktur.
+
+**Neden:** Gönderim binlerce kişiye gider ve geri alınamaz; pazarlamacı kimin ne olduğunu eksiksiz görmelidir. "Kabul edildi" müşterinin kabulü, "gönderildi" ise ulaştı sanılır. Yoldaki kişi "gönderilecek" sayılsaydı **İptal et** penceresi, mesajı alabilecek kişiler için "gönderilmeyecek" derdi. Tek tema, her durumun iki kez denetlenmesini önler.
+
+**Bilinen sınır:** Çubukta çok küçük parçalar zor görünür. Doğru sayı listeden okunur. Belirsiz kişi provider'da bulunamazsa yeniden sıraya girer ve "Sonuç bekleniyor" sayısı azalır.
+
+**Ayrıntı:** [Görsel yön ve tema](docs/wayfinder/frontend/issues/02-gorsel-yon.md)
+
+**Elenen seçenekler:** [ADR 0019](docs/adr/0019-gorsel-yon-sayim.md)
+
+### D51. Takip ekranında her kanalın kendi kartı vardır
+**Karar:**
+- **Kart:** SMS ve email yan yana iki karttır; telefonda SMS üstte, email altta durur. Kartta sırayla kanalın durumu ve **İptal et**, varsa iptal nedeni veya bekleme notu, çubuk ve yedi durumun listesi bulunur.
+- **Kanal satırı:** Kartlar alt altayken üstte iki kanalın adı ve durumu yan yana durur, kaydırınca da görünür kalır. İptal edilen kanal "İptal edildi" yazar. Dokununca ekran o kanalın kartına iner.
+- **Liste:** Sayısı 0 olan durum da soluk olarak görünür. Atlanan, başarısız ve doğrulanamayan sayılarının nedenleri kendi satırının altındadır.
+- **Onay penceresi:** **İptal et**, kaç kişiye gönderilmeyeceğini ve geri alınamayacağını yazar. Odak **Vazgeç** düğmesinde başlar.
+- **Metinler ve kural:** **Giden metinler ve kural** bağlantısıyla salt okunur pencerede açılır.
+- **Bağlantı koparsa** son sayılar saatleriyle kalır ve gönderimin bu ekrandan bağımsız sürdüğü yazılır.
+
+**Neden:** Kanallar ayrı iptal edilir ve ayrı biter (D14, D44). Kararı verirken gereken sayılar aynı kartta olur. Kanal satırı olmasaydı telefonda SMS sürerken iptal edilen email, kaydırılmadan görülmezdi.
+
+**Elenen seçenekler:** [ADR 0024](docs/adr/0024-takip-yerlesimi.md)
+
+### D52. Canlı veri tek bağlantıdan gelir, bağlantı her açılışta kendine yeter
+**Karar:**
+- **Açılış:** Her bağlantı önce kampanyanın tam durumunu, sonra AI yazıyorsa taslağı yollar. Ekran kaldığı yeri bildirirse yalnızca eksik parçalar, bildirmezse taslağın tamamı gelir. Önceden yazılmış metin harf harf oynatılmaz, hemen görünür.
+- **Değişiklikler:** Durum, metin, kanal veya sayı değişince tam durum yeniden gelir. Başka sekmenin veya sistemin yaptığı değişiklik de böyle görünür. Yazılmakta olan metin silinmez.
+- **Ekranda tek yer:** Kampanyanın durumu ve sayıları TanStack Query cache'indedir. Akan taslak yalnızca hazırlık ekranının kendi state'indedir ve kesin metin gelince silinir. Bağlantı açıkken cache'e bağlantı yazar; Query kendiliğinden yeniden çekmez, yoldaki eski istek yazmadan önce iptal edilir. Ekrandakinden önce okunmuş durum (`server_time`) atılır; yoksa **İptal et**'ten hemen sonra gelen eski durum kanalı yeniden sürüyor gösterir.
+- **Kopma:** Tarayıcı denemeyi bıraktıysa ekran 1, 2, 4, 8 ve en fazla 15 saniye arayla, rastgele sapmayla yeni bağlantı açar. 3 saniye sonra şerit çıkar. Üç başarısız denemeden sonra durum ayrıca 5 saniyede bir API'den alınır. API 404 dönerse deneme biter.
+- **Susan bağlantı:** Sunucu 15 saniyede bir sinyal yollar. 35 saniye hiçbir şey gelmezse bağlantı yenilenir.
+- **Sekmeler:** Gizli sekme 10 saniye sonra bağlantısını kapatır, görününce açar. Sonucu kesinleşmiş kampanyada bağlantı açık tutulmaz.
+- **AI yeniden çağrılırsa** yarım metin silinir ve "Yazım yarıda kaldı, baştan yazılıyor" yazar. Bunu ekranın bağlantısı değil, sunucunun olayı bildirir. Ekran o sırada kopuksa dönünce süren yazımı, bittiyse son hali alır.
+- **Ekran okuyucu:** Akan metin ve sayılar duyurulmaz. Yalnızca dönüm noktaları duyurulur: metnin yazılmaya başlaması ve hazır olması, kanalın iptal edilmesi, kampanyanın tamamlanması.
+
+**Neden:** Sayfa yenilenince tarayıcı kaldığı yeri bildirmez, yeniden bağlanırken gelen tek bir 502 denemeyi bitirir ve geç gelen API yanıtı yeni veriyi ezer ([ölçümler](docs/wayfinder/frontend/issues/04-sse-arastirmasi.md)). Yeniden bağlanmak AI'ı hiçbir zaman çağırmaz.
+
+**Bilinen sınır:** Aynı anda görünen altı pencere bütün istekleri bekletir. Süreler başlangıç değeridir, ölçülmedi.
+
+**Elenen seçenekler:** [ADR 0025](docs/adr/0025-canli-veri.md)
+

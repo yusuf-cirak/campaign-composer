@@ -1,0 +1,252 @@
+infrastructure\postgres\backlog.go-11-	"smart-campaign-composer/internal/domain"
+infrastructure\postgres\backlog.go-12-)
+infrastructure\postgres\backlog.go-13-
+infrastructure\postgres\backlog.go-14-// Backlog implements delivery.BacklogStore. It adds up the counters instead of reading every person.
+infrastructure\postgres\backlog.go-15-func (db *DB) Backlog(ctx context.Context) (delivery.Backlog, error) {
+infrastructure\postgres\backlog.go-16-	b := delivery.Backlog{Open: map[domain.Channel]map[domain.DeliveryStatus]int64{}}
+infrastructure\postgres\backlog.go:17:	rows, err := db.pool.Query(ctx, `SELECT channel, status, sum(count)::bigint FROM campaign_stats
+infrastructure\postgres\backlog.go-18-		WHERE status = ANY($1) GROUP BY channel, status`, domain.OpenStatuses)
+infrastructure\postgres\backlog.go-19-	if err != nil {
+infrastructure\postgres\backlog.go-20-		return b, fmt.Errorf("reading the backlog: %w", err)
+infrastructure\postgres\backlog.go-21-	}
+infrastructure\postgres\backlog.go-22-	var channel domain.Channel
+infrastructure\postgres\backlog.go-23-	var status domain.DeliveryStatus
+--
+infrastructure\postgres\campaign_channels.go-52-}
+infrastructure\postgres\campaign_channels.go-53-
+infrastructure\postgres\campaign_channels.go-54-// Counters implements delivery.Tx. They change only under the lock of the channel.
+infrastructure\postgres\campaign_channels.go-55-func (tx *transaction) Counters(
+infrastructure\postgres\campaign_channels.go-56-	ctx context.Context, channels ...domain.CampaignChannel,
+infrastructure\postgres\campaign_channels.go-57-) (map[delivery.ChannelRef][]domain.StatusCount, error) {
+infrastructure\postgres\campaign_channels.go:58:	rows, err := tx.Query(ctx, `SELECT campaign_id, channel, status, reason, count FROM campaign_stats
+infrastructure\postgres\campaign_channels.go-59-		WHERE (campaign_id, channel) IN (SELECT * FROM unnest($1::uuid[], $2::text[]))`,
+infrastructure\postgres\campaign_channels.go-60-		column(channels, campaignOf), column(channels, channelOf))
+infrastructure\postgres\campaign_channels.go-61-	if err != nil {
+infrastructure\postgres\campaign_channels.go-62-		return nil, fmt.Errorf("reading counters: %w", err)
+infrastructure\postgres\campaign_channels.go-63-	}
+infrastructure\postgres\campaign_channels.go-64-	counts := make(map[delivery.ChannelRef][]domain.StatusCount, len(channels))
+--
+infrastructure\postgres\campaign_channels.go-202-func moveCounters(ctx context.Context, tx *transaction, moves []move) error {
+infrastructure\postgres\campaign_channels.go-203-	if len(moves) == 0 {
+infrastructure\postgres\campaign_channels.go-204-		return nil
+infrastructure\postgres\campaign_channels.go-205-	}
+infrastructure\postgres\campaign_channels.go-206-	if _, err := tx.Exec(ctx, `WITH moves AS (SELECT * FROM unnest($1::uuid[], $2::text[], $3::text[], $4::text[], $5::bigint[])
+infrastructure\postgres\campaign_channels.go-207-				AS m(campaign_id, channel, status, reason, count)),
+infrastructure\postgres\campaign_channels.go:208:			moved AS (UPDATE campaign_stats s SET count = s.count + m.count FROM moves m
+infrastructure\postgres\campaign_channels.go-209-				WHERE (s.campaign_id, s.channel, s.status, s.reason) = (m.campaign_id, m.channel, m.status, m.reason)
+infrastructure\postgres\campaign_channels.go-210-				RETURNING s.campaign_id, s.channel, s.status, s.reason)
+infrastructure\postgres\campaign_channels.go:211:		INSERT INTO campaign_stats (campaign_id, channel, status, reason, count)
+infrastructure\postgres\campaign_channels.go-212-		SELECT * FROM moves WHERE (campaign_id, channel, status, reason) NOT IN (SELECT * FROM moved)`,
+infrastructure\postgres\campaign_channels.go-213-		column(moves, func(m move) domain.CampaignID { return m.campaign }),
+infrastructure\postgres\campaign_channels.go-214-		column(moves, func(m move) domain.Channel { return m.channel }),
+infrastructure\postgres\campaign_channels.go-215-		column(moves, func(m move) domain.DeliveryStatus { return m.by.Status }),
+infrastructure\postgres\campaign_channels.go-216-		column(moves, func(m move) string { return m.by.Reason }),
+infrastructure\postgres\campaign_channels.go-217-		column(moves, func(m move) int64 { return m.by.Count })); err != nil {
+--
+infrastructure\postgres\campaign_views.go-43-	rows, err := tx.Query(ctx, `SELECT c.channel, c.status, c.target_count, c.cancel_reason, c.finished_at,
+infrastructure\postgres\campaign_views.go-44-		p.pause_reason, p.paused_until, (SELECT min(d.next_attempt_at) FROM deliveries d
+infrastructure\postgres\campaign_views.go-45-			WHERE d.channel = c.channel AND d.campaign_id = c.campaign_id AND d.status = 'pending'),
+infrastructure\postgres\campaign_views.go-46-		coalesce(s.status, ''), coalesce(s.reason, ''), coalesce(s.count, 0)
+infrastructure\postgres\campaign_views.go-47-		FROM campaign_channels c
+infrastructure\postgres\campaign_views.go-48-		LEFT JOIN channel_state p ON p.channel = c.channel AND p.paused_until > statement_timestamp()
+infrastructure\postgres\campaign_views.go:49:		LEFT JOIN campaign_stats s ON s.campaign_id = c.campaign_id AND s.channel = c.channel AND s.count > 0
+infrastructure\postgres\campaign_views.go-50-		WHERE c.campaign_id = $1 ORDER BY c.channel DESC, s.status, s.reason`, id)
+infrastructure\postgres\campaign_views.go-51-	if err != nil {
+infrastructure\postgres\campaign_views.go-52-		return nil, fmt.Errorf("reading progress: %w", err)
+infrastructure\postgres\campaign_views.go-53-	}
+infrastructure\postgres\campaign_views.go-54-	var list []campaign.ChannelProgress
+infrastructure\postgres\campaign_views.go-55-	state := domain.CampaignChannelState{CampaignID: id}
+--
+infrastructure\postgres\campaign_views.go-84-
+infrastructure\postgres\campaign_views.go-85-// Summaries runs no audience query: a draft has no target yet.
+infrastructure\postgres\campaign_views.go-86-func (db *DB) Summaries(ctx context.Context, owner domain.OwnerID, limit int) ([]campaign.Summary, error) {
+infrastructure\postgres\campaign_views.go-87-	rows, err := db.pool.Query(ctx, `SELECT c.id, c.prompt, c.status, c.created_at, c.channels,
+infrastructure\postgres\campaign_views.go-88-		(SELECT target_count FROM campaign_channels WHERE campaign_id = c.id AND channel = 'sms'),
+infrastructure\postgres\campaign_views.go-89-		(SELECT target_count FROM campaign_channels WHERE campaign_id = c.id AND channel = 'email'),
+infrastructure\postgres\campaign_views.go:90:		c.status = 'sending' AND NOT EXISTS (SELECT 1 FROM campaign_stats s
+infrastructure\postgres\campaign_views.go-91-			WHERE s.campaign_id = c.id AND s.status = 'pending' AND s.reason <> 'retry' AND s.count > 0)
+infrastructure\postgres\campaign_views.go-92-		FROM campaigns c WHERE c.owner_id = $1 ORDER BY c.created_at DESC, c.id DESC LIMIT $2`, owner, limit)
+infrastructure\postgres\campaign_views.go-93-	if err != nil {
+infrastructure\postgres\campaign_views.go-94-		return nil, fmt.Errorf("listing campaigns: %w", err)
+infrastructure\postgres\campaign_views.go-95-	}
+infrastructure\postgres\campaign_views.go-96-	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (campaign.Summary, error) {
+--
+infrastructure\postgres\customer_consents.go-17-	return db.inTx(ctx, func(tx *transaction) error {
+infrastructure\postgres\customer_consents.go-18-		rows, err := tx.Query(ctx, `WITH waiting AS (
+infrastructure\postgres\customer_consents.go-19-				SELECT (c->>'customer_id')::bigint AS customer_id, c->>'channel' AS channel
+infrastructure\postgres\customer_consents.go-20-				FROM river.river_job j, jsonb_array_elements(j.args->'changes') c
+infrastructure\postgres\customer_consents.go-21-				WHERE j.kind = $2 AND j.finalized_at IS NULL),
+infrastructure\postgres\customer_consents.go-22-			chosen AS (SELECT customer_id, channel FROM (
+infrastructure\postgres\customer_consents.go:23:					SELECT customer_id, channel, row_number() OVER (PARTITION BY customer_id ORDER BY random()) AS n FROM customer_consents k
+infrastructure\postgres\customer_consents.go-24-					WHERE NOT EXISTS (SELECT 1 FROM waiting w WHERE w.customer_id = k.customer_id AND w.channel = k.channel)) one
+infrastructure\postgres\customer_consents.go-25-				WHERE n = 1 ORDER BY random() LIMIT $1),
+infrastructure\postgres\customer_consents.go:26:			locked AS (SELECT k.customer_id, k.channel FROM customer_consents k JOIN chosen USING (customer_id, channel)
+infrastructure\postgres\customer_consents.go-27-				ORDER BY k.customer_id, k.channel FOR NO KEY UPDATE OF k)
+infrastructure\postgres\customer_consents.go:28:			UPDATE customer_consents k SET allowed = NOT k.allowed, updated_at = clock_timestamp()
+infrastructure\postgres\customer_consents.go-29-			FROM locked WHERE k.customer_id = locked.customer_id AND k.channel = locked.channel
+infrastructure\postgres\customer_consents.go-30-			RETURNING k.customer_id, k.channel, k.allowed, k.updated_at`, customers, river.RevertConsentsArgs{}.Kind())
+infrastructure\postgres\customer_consents.go-31-		if err != nil {
+infrastructure\postgres\customer_consents.go-32-			return fmt.Errorf("toggling consents: %w", err)
+infrastructure\postgres\customer_consents.go-33-		}
+infrastructure\postgres\customer_consents.go-34-		consents, err := pgx.CollectRows(rows, pgx.RowToStructByPos[domain.Consent])
+--
+infrastructure\postgres\customer_consents.go-49-	channels := make([]domain.Channel, len(changes))
+infrastructure\postgres\customer_consents.go-50-	times := make([]time.Time, len(changes))
+infrastructure\postgres\customer_consents.go-51-	for i, c := range changes {
+infrastructure\postgres\customer_consents.go-52-		customers[i], channels[i], times[i] = c.CustomerID, c.Channel, c.UpdatedAt
+infrastructure\postgres\customer_consents.go-53-	}
+infrastructure\postgres\customer_consents.go-54-	_, err := db.pool.Exec(ctx, `WITH locked AS (SELECT k.customer_id, k.channel
+infrastructure\postgres\customer_consents.go:55:			FROM customer_consents k JOIN unnest($1::bigint[], $2::text[], $3::timestamptz[]) AS c(customer_id, channel, updated_at)
+infrastructure\postgres\customer_consents.go-56-				USING (customer_id, channel)
+infrastructure\postgres\customer_consents.go-57-			WHERE k.updated_at = c.updated_at ORDER BY k.customer_id, k.channel FOR NO KEY UPDATE OF k)
+infrastructure\postgres\customer_consents.go:58:		UPDATE customer_consents k SET allowed = NOT k.allowed, updated_at = clock_timestamp()
+infrastructure\postgres\customer_consents.go-59-		FROM locked WHERE k.customer_id = locked.customer_id AND k.channel = locked.channel`, customers, channels, times)
+infrastructure\postgres\customer_consents.go-60-	if err != nil {
+infrastructure\postgres\customer_consents.go-61-		return fmt.Errorf("reverting consents: %w", err)
+infrastructure\postgres\customer_consents.go-62-	}
+infrastructure\postgres\customer_consents.go-63-	return nil
+infrastructure\postgres\customer_consents.go-64-}
+--
+infrastructure\postgres\customer_consents.go-70-		return err
+infrastructure\postgres\customer_consents.go-71-	}
+infrastructure\postgres\customer_consents.go-72-	customers, channels := make([]domain.CustomerID, len(consents)), make([]domain.Channel, len(consents))
+infrastructure\postgres\customer_consents.go-73-	for i, c := range consents {
+infrastructure\postgres\customer_consents.go-74-		customers[i], channels[i] = c.CustomerID, c.Channel
+infrastructure\postgres\customer_consents.go-75-	}
+infrastructure\postgres\customer_consents.go:76:	if _, err := tx.Exec(ctx, `WITH locked AS (SELECT customer_id, channel FROM customer_consents
+infrastructure\postgres\customer_consents.go-77-			WHERE (customer_id, channel) IN (SELECT * FROM unnest($1::bigint[], $2::text[]))
+infrastructure\postgres\customer_consents.go-78-			ORDER BY customer_id, channel FOR NO KEY UPDATE)
+infrastructure\postgres\customer_consents.go:79:		UPDATE customer_consents k SET allowed = false, updated_at = clock_timestamp()
+infrastructure\postgres\customer_consents.go-80-		FROM locked WHERE k.customer_id = locked.customer_id AND k.channel = locked.channel`, customers, channels); err != nil {
+infrastructure\postgres\customer_consents.go-81-		return fmt.Errorf("closing consents: %w", err)
+infrastructure\postgres\customer_consents.go-82-	}
+infrastructure\postgres\customer_consents.go-83-	return nil
+infrastructure\postgres\customer_consents.go-84-}
+--
+infrastructure\postgres\deliveries.go-240-	}
+infrastructure\postgres\deliveries.go-241-	channel := args.add(turn.Channel)
+infrastructure\postgres\deliveries.go-242-	found, err := tx.Query(ctx, `WITH matching AS (SELECT c.id FROM customers c`+matching+`)
+infrastructure\postgres\deliveries.go-243-		SELECT c.id, k.allowed, blocked.reason IS NOT NULL, matching.id IS NOT NULL,
+infrastructure\postgres\deliveries.go-244-			CASE `+channel+`::text WHEN 'sms' THEN c.phone ELSE c.email END, c.first_name, c.last_name
+infrastructure\postgres\deliveries.go-245-		FROM customers c
+infrastructure\postgres\deliveries.go:246:		JOIN customer_consents k ON k.customer_id = c.id AND k.channel = `+channel+`
+infrastructure\postgres\deliveries.go-247-		LEFT JOIN matching ON matching.id = c.id `+openBlock+`
+infrastructure\postgres\deliveries.go-248-		WHERE c.id = ANY(`+args.add(customers)+`)`, args...)
+infrastructure\postgres\deliveries.go-249-	if err != nil {
+infrastructure\postgres\deliveries.go-250-		return nil, fmt.Errorf("checking recipients: %w", err)
+infrastructure\postgres\deliveries.go-251-	}
+infrastructure\postgres\deliveries.go-252-	var id domain.CustomerID
+--
+infrastructure\postgres\rule_sql.go-169-// audience lists the matching people once per channel they allow, with the reason of a closed address.
+infrastructure\postgres\rule_sql.go-170-// The statement that uses it continues from there.
+infrastructure\postgres\rule_sql.go-171-func audience(matching string) string {
+infrastructure\postgres\rule_sql.go-172-	return `WITH c AS (SELECT c.id, c.phone, c.email FROM customers c` + matching + `),
+infrastructure\postgres\rule_sql.go-173-people AS (
+infrastructure\postgres\rule_sql.go-174-	SELECT c.id, k.channel, coalesce(blocked.reason, '') AS reason
+infrastructure\postgres\rule_sql.go:175:	FROM c JOIN customer_consents k ON k.customer_id = c.id AND k.allowed ` + openBlock + `)`
+infrastructure\postgres\rule_sql.go-176-}
+infrastructure\postgres\rule_sql.go-177-
+infrastructure\postgres\rule_sql.go-178-// isReached picks the rows of people that get a message.
+infrastructure\postgres\rule_sql.go-179-func isReached(selected []domain.Channel, includeBlocked bool, args *sqlArgs) string {
+infrastructure\postgres\rule_sql.go-180-	return "channel = ANY(" + args.add(selected) + "::text[]) AND (reason = '' OR " + args.add(includeBlocked) + "::boolean)"
+infrastructure\postgres\rule_sql.go-181-}
+--
+infrastructure\postgres\rule_sql_test.go-37-func addPeople(t testing.TB, db testkit.DB, people ...person) {
+infrastructure\postgres\rule_sql_test.go-38-	t.Helper()
+infrastructure\postgres\rule_sql_test.go-39-	eventID := 0
+infrastructure\postgres\rule_sql_test.go-40-	for _, p := range people {
+infrastructure\postgres\rule_sql_test.go-41-		testkit.Exec(t, db, `INSERT INTO customers VALUES ($1, 'Ad', 'Soyad', $2, $3, $4, now() - make_interval(years => $5, days => 1), $6, now() - interval '10 days 1 hour')`,
+infrastructure\postgres\rule_sql_test.go-42-			p.id, fmt.Sprintf("p%d@example.com", p.id), fmt.Sprintf("+90555%07d", p.id), p.city, p.years, p.gender)
+infrastructure\postgres\rule_sql_test.go:43:		testkit.Exec(t, db, `INSERT INTO customer_consents SELECT $1, unnest(ARRAY['sms', 'email']), true, now()`, p.id)
+infrastructure\postgres\rule_sql_test.go-44-		for _, e := range p.events {
+infrastructure\postgres\rule_sql_test.go-45-			eventID++
+infrastructure\postgres\rule_sql_test.go-46-			testkit.Exec(t, db, `INSERT INTO customer_behaviors VALUES ($1, $2, $3, $4, $5::text::jsonb)`,
+infrastructure\postgres\rule_sql_test.go-47-				eventID, p.id, e.kind, time.Now().Add(-time.Duration(e.daysAgo)*day), e.properties)
+infrastructure\postgres\rule_sql_test.go-48-		}
+infrastructure\postgres\rule_sql_test.go-49-	}
+--
+infrastructure\postgres\rule_sql_test.go-133-	example, _ := composer.FindExample(composer.Examples[0].Prompt)
+infrastructure\postgres\rule_sql_test.go-134-	counts, err := store(t, db).CountAudience(
+infrastructure\postgres\rule_sql_test.go-135-		t.Context(), domain.Rule{All: example.Answer.Rule.All}, domain.Channels[:], false)
+infrastructure\postgres\rule_sql_test.go-136-	if err != nil {
+infrastructure\postgres\rule_sql_test.go-137-		t.Fatal(err)
+infrastructure\postgres\rule_sql_test.go-138-	}
+infrastructure\postgres\rule_sql_test.go:139:	const matching = ` FROM customers c JOIN customer_consents k ON k.customer_id = c.id AND k.allowed
+infrastructure\postgres\rule_sql_test.go-140-		WHERE c.city = 'İstanbul'
+infrastructure\postgres\rule_sql_test.go-141-		AND EXISTS (SELECT 1 FROM customer_behaviors b WHERE b.customer_id = c.id AND b.behavior_type = 'cart_add' AND b.occurred_at >= now() - interval '30 days')
+infrastructure\postgres\rule_sql_test.go-142-		AND NOT EXISTS (SELECT 1 FROM customer_behaviors b WHERE b.customer_id = c.id AND b.behavior_type = 'purchase' AND b.occurred_at >= now() - interval '30 days')`
+infrastructure\postgres\rule_sql_test.go-143-	for channel, count := range counts.Channels {
+infrastructure\postgres\rule_sql_test.go-144-		if want := testkit.Query[int64](t, db, "SELECT count(*)"+matching+" AND k.channel = $1", channel); count.Recipients != want || want == 0 {
+infrastructure\postgres\rule_sql_test.go-145-			t.Errorf("%s: %d, want %d", channel, count.Recipients, want)
+--
+infrastructure\postgres\rule_sql_test.go-152-}
+infrastructure\postgres\rule_sql_test.go-153-
+infrastructure\postgres\rule_sql_test.go-154-func TestAudience_UniqueLooksOnlyAtSelectedChannels(t *testing.T) {
+infrastructure\postgres\rule_sql_test.go-155-	t.Parallel()
+infrastructure\postgres\rule_sql_test.go-156-	db := testkit.NewDB(t, testkit.Empty)
+infrastructure\postgres\rule_sql_test.go-157-	addPeople(t, db, person{1, "Ankara", "male", 30, nil}, person{2, "Ankara", "male", 30, nil})
+infrastructure\postgres\rule_sql_test.go:158:	testkit.Exec(t, db, "UPDATE customer_consents SET allowed = false WHERE customer_id = 2 AND channel = 'sms'")
+infrastructure\postgres\rule_sql_test.go-159-	for _, tt := range []struct {
+infrastructure\postgres\rule_sql_test.go-160-		selected []domain.Channel
+infrastructure\postgres\rule_sql_test.go-161-		want     int64
+infrastructure\postgres\rule_sql_test.go-162-	}{{domain.Channels[:], 2}, {[]domain.Channel{domain.SMS}, 1}, {nil, 0}} {
+infrastructure\postgres\rule_sql_test.go-163-		counts, err := store(t, db).CountAudience(t.Context(), domain.Rule{Everyone: true}, tt.selected, false)
+infrastructure\postgres\rule_sql_test.go-164-		if err != nil {
+--
+infrastructure\postgres\seed.go-217-	}
+infrastructure\postgres\seed.go-218-	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"customers"}, []string{
+infrastructure\postgres\seed.go-219-		"id", "first_name", "last_name", "email", "phone", "city", "birth_date", "gender", "registered_at",
+infrastructure\postgres\seed.go-220-	}, pgx.CopyFromRows(rows)); err != nil {
+infrastructure\postgres\seed.go-221-		return fmt.Errorf("writing customers: %w", err)
+infrastructure\postgres\seed.go-222-	}
+infrastructure\postgres\seed.go:223:	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"customer_consents"},
+infrastructure\postgres\seed.go-224-		[]string{"customer_id", "channel", "allowed", "updated_at"}, pgx.CopyFromRows(consents)); err != nil {
+infrastructure\postgres\seed.go-225-		return fmt.Errorf("writing consents: %w", err)
+infrastructure\postgres\seed.go-226-	}
+infrastructure\postgres\seed.go-227-	return nil
+infrastructure\postgres\seed.go-228-}
+infrastructure\postgres\seed.go-229-
+--
+infrastructure\postgres\seed_test.go-45-		for _, at := range []time.Time{time.Now(), time.Now().Add(7 * 24 * time.Hour)} {
+infrastructure\postgres\seed_test.go-46-			var sms, email, unique int
+infrastructure\postgres\seed_test.go-47-			err := db.QueryRow(t.Context(), `
+infrastructure\postgres\seed_test.go-48-				SELECT count(*) FILTER (WHERE s.allowed), count(*) FILTER (WHERE e.allowed),
+infrastructure\postgres\seed_test.go-49-				       count(*) FILTER (WHERE s.allowed OR e.allowed)
+infrastructure\postgres\seed_test.go-50-				FROM customers c
+infrastructure\postgres\seed_test.go:51:				JOIN customer_consents s ON s.customer_id = c.id AND s.channel = 'sms'
+infrastructure\postgres\seed_test.go:52:				JOIN customer_consents e ON e.customer_id = c.id AND e.channel = 'email'
+infrastructure\postgres\seed_test.go-53-				WHERE `+tt.where, at).Scan(&sms, &email, &unique)
+infrastructure\postgres\seed_test.go-54-			if err != nil {
+infrastructure\postgres\seed_test.go-55-				t.Fatal(err)
+infrastructure\postgres\seed_test.go-56-			}
+infrastructure\postgres\seed_test.go-57-			if sms != tt.sms || email != tt.email || unique != tt.unique {
+infrastructure\postgres\seed_test.go-58-				t.Errorf("%s at %s: %d sms, %d email, %d people; want %d, %d, %d",
+--
+infrastructure\postgres\seed_test.go-62-	}
+infrastructure\postgres\seed_test.go-63-}
+infrastructure\postgres\seed_test.go-64-
+infrastructure\postgres\seed_test.go-65-func TestSeed_SamePeopleOnEverySetup(t *testing.T) {
+infrastructure\postgres\seed_test.go-66-	t.Parallel()
+infrastructure\postgres\seed_test.go-67-	const fingerprint = `SELECT md5(string_agg(concat_ws('|', c.id, first_name, last_name, email, phone, city, gender,
+infrastructure\postgres\seed_test.go:68:		(SELECT string_agg(channel || allowed, ',' ORDER BY channel) FROM customer_consents WHERE customer_id = c.id),
+infrastructure\postgres\seed_test.go-69-		(SELECT string_agg(behavior_type || properties::text, ',' ORDER BY b.id) FROM customer_behaviors b
+infrastructure\postgres\seed_test.go-70-		 WHERE b.customer_id = c.id)), ';' ORDER BY c.id)) FROM customers c`
+infrastructure\postgres\seed_test.go-71-	first, second := testkit.NewDB(t, testkit.Seeded), testkit.BlankDB(t)
+infrastructure\postgres\seed_test.go-72-	if err := postgres.Migrate(t.Context(), second.Pool, postgres.Seed); err != nil {
+infrastructure\postgres\seed_test.go-73-		t.Fatal(err)
+infrastructure\postgres\seed_test.go-74-	}
+--
+infrastructure\postgres\seed_test.go-77-	}
+infrastructure\postgres\seed_test.go-78-}
+infrastructure\postgres\seed_test.go-79-
+infrastructure\postgres\seed_test.go-80-func TestSeed_CoversSpecialCustomers(t *testing.T) {
+infrastructure\postgres\seed_test.go-81-	t.Parallel()
+infrastructure\postgres\seed_test.go-82-	db := testkit.NewDB(t, testkit.Seeded)
+infrastructure\postgres\seed_test.go:83:	const perConsents = `SELECT count(*) FROM (SELECT customer_id FROM customer_consents
+infrastructure\postgres\seed_test.go-84-		GROUP BY customer_id HAVING count(*) FILTER (WHERE allowed) = %d) x`
+infrastructure\postgres\seed_test.go-85-	if n := testkit.Query[int](t, db, "SELECT count(*) FROM customers WHERE first_name = ''"); n == 0 {
+infrastructure\postgres\seed_test.go-86-		t.Error("nobody has an empty first name")
+infrastructure\postgres\seed_test.go-87-	}
+infrastructure\postgres\seed_test.go-88-	if n := testkit.Query[int](t, db, fmt.Sprintf(perConsents, 1)); n == 0 {
+
+[Showing results with pagination = limit: 250]

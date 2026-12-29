@@ -1,0 +1,953 @@
+import { type QueryClient, useQuery } from '@tanstack/react-query'
+import { createRootRouteWithContext, Link, Outlet, useLocation } from '@tanstack/react-router'
+import { useEffect, useRef } from 'react'
+import { metaQuery } from '@/api/queries'
+import { PageMessage } from '@/components/page-message'
+import { Badge } from '@/components/ui/badge'
+import { buttonVariants } from '@/components/ui/button'
+
+export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
+  component: Layout,
+  notFoundComponent: () => (
+    <PageMessage title="Sayfa bulunamadı" description="Bu adreste bir sayfa yok.">
+      <HomeLink />
+    </PageMessage>
+  ),
+})
+
+function Layout() {
+  const { data: meta } = useQuery(metaQuery)
+  const main = useRef<HTMLElement>(null)
+  const pathname = useLocation({ select: (location) => location.pathname })
+  const previous = useRef(pathname)
+
+  // Screen readers and the keyboard continue from the new page, not from where the link was.
+  useEffect(() => {
+    if (previous.current !== pathname) main.current?.focus({ preventScroll: true })
+    previous.current = pathname
+  }, [pathname])
+
+  return (
+    <div className="flex min-h-dvh flex-col fit:has-data-fit:h-dvh">
+      <header className="mx-auto flex w-full max-w-310 items-center justify-between gap-4 px-4 pt-2 sm:px-5">
+        <Link
+          to="/"
+          className="inline-flex min-h-11 items-center font-semibold underline-offset-4 hover:underline"
+        >
+          Kampanyalar
+        </Link>
+        {meta ? (
+          <Badge variant="outline">{meta.mode === 'test' ? 'Test modu' : 'Canlı mod'}</Badge>
+        ) : null}
+      </header>
+      <main ref={main} tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
+        <Outlet />
+      </main>
+    </div>
+  )
+}
+
+function HomeLink() {
+  return (
+    <Link to="/" className={buttonVariants()}>
+      Ana sayfaya dön
+    </Link>
+  )
+}
+import { useSuspenseQuery } from '@tanstack/react-query'
+import { createFileRoute } from '@tanstack/react-router'
+import * as z from 'zod'
+import { campaignListQuery, campaignQuery, metaQuery } from '@/api/queries'
+import { History } from '@/components/home/history'
+import { RequestForm } from '@/components/home/request-form'
+
+export const Route = createFileRoute('/')({
+  // The id of a campaign whose request fills the box. The request itself stays out of the URL.
+  validateSearch: z.object({ from: z.string().optional().catch(undefined) }),
+  loaderDeps: ({ search }) => ({ from: search.from }),
+  loader: async ({ context: { queryClient }, deps: { from } }) => {
+    const [source] = await Promise.all([
+      from
+        ? queryClient.query({ ...campaignQuery(from), staleTime: 'static' }).catch(() => null)
+        : null,
+      queryClient.query({ ...metaQuery, staleTime: 'static' }),
+      queryClient.query({ ...campaignListQuery, staleTime: 'static' }),
+    ])
+    return { prompt: source?.prompt ?? '' }
+  },
+  component: Home,
+})
+
+function Home() {
+  const { from } = Route.useSearch()
+  const { prompt } = Route.useLoaderData()
+  const { data: meta } = useSuspenseQuery(metaQuery)
+  const { data: campaigns } = useSuspenseQuery(campaignListQuery)
+  return (
+    <div className="mx-auto grid w-full max-w-310 content-start gap-7 px-4 py-4 pb-8 sm:px-5">
+      <title>Kampanyalar</title>
+      <RequestForm key={from} examples={meta.example_prompts} initialPrompt={prompt} />
+      <History campaigns={campaigns} />
+    </div>
+  )
+}
+import type * as z from 'zod'
+import { ErrorBody } from './schema'
+
+const TIMEOUT_MS = 15_000
+
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: string
+
+  constructor(status: number, code: string) {
+    super(`${status} ${code}`)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = code
+  }
+}
+
+/** The response does not match the agreed schema. */
+export class ContractError extends Error {
+  constructor(where: string, cause: unknown) {
+    super(`Unexpected response from ${where}`, { cause })
+    this.name = 'ContractError'
+  }
+}
+
+export function parse<T extends z.ZodType>(schema: T, value: unknown, where: string): z.output<T> {
+  const result = schema.safeParse(value)
+  if (!result.success) throw new ContractError(where, result.error)
+  return result.data
+}
+
+async function request<T extends z.ZodType>(
+  schema: T,
+  path: string,
+  init: RequestInit,
+): Promise<z.output<T>> {
+  const response = await fetch(path, init)
+  const body: unknown = await response.json().catch(() => null)
+  if (!response.ok) {
+    const error = ErrorBody.safeParse(body)
+    throw new ApiError(response.status, error.success ? error.data.code : 'unknown')
+  }
+  return parse(schema, body, path)
+}
+
+export const hasCode = (error: unknown, code: string) =>
+  error instanceof ApiError && error.code === code
+
+export function get<T extends z.ZodType>(schema: T, path: string, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(TIMEOUT_MS)
+  return request(schema, path, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
+}
+
+/** `key` makes a repeated request safe: the server runs it once (spec §5). */
+const write =
+  (method: 'POST' | 'PATCH') =>
+  <T extends z.ZodType>(schema: T, path: string, body: object, key?: string) =>
+    request(schema, path, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...(key && { 'Idempotency-Key': key }) },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    })
+
+export const post = write('POST')
+export const patch = write('PATCH')
+import { queryOptions } from '@tanstack/react-query'
+import { get } from './client'
+import { Campaign, CampaignList, Meta } from './schema'
+
+export const campaignPath = (id: string) => `/api/campaigns/${encodeURIComponent(id)}`
+
+export const metaQuery = queryOptions({
+  queryKey: ['meta'],
+  queryFn: ({ signal }) => get(Meta, '/api/meta', signal),
+  staleTime: Infinity,
+})
+
+export const campaignListQuery = queryOptions({
+  queryKey: ['campaigns'],
+  queryFn: ({ signal }) => get(CampaignList, '/api/campaigns', signal),
+})
+
+/** The live connection keeps this entry fresh, so Query never refetches it on its own (D52). */
+export const campaignQuery = (id: string) =>
+  queryOptions({
+    queryKey: ['campaign', id],
+    queryFn: ({ signal }) => get(Campaign, campaignPath(id), signal),
+    staleTime: Infinity,
+  })
+import * as z from 'zod'
+
+// Mirrors docs/spec.md §8. Reason and issue codes stay open strings: an unknown code must
+// not hide the whole campaign.
+const instant = z.iso.datetime({ offset: true })
+const count = z.int().nonnegative()
+
+export const Channel = z.enum(['sms', 'email'])
+export const CampaignStatus = z.enum([
+  'generating',
+  'ready',
+  'queued',
+  'sending',
+  'completed',
+  'rejected',
+  'failed',
+])
+
+const issues = z.array(
+  z.object({ field: z.string(), code: z.string(), severity: z.enum(['error', 'warning']) }),
+)
+
+const SmsContent = z.object({ text: z.string(), opt_out_text: z.string(), issues })
+const EmailContent = z.object({
+  subject: z.string(),
+  heading: z.string(),
+  paragraphs: z.array(z.string()),
+  button_text: z.string(),
+  button_url: z.string(),
+  opt_out_text: z.string(),
+  issues,
+})
+
+const Delivery = z.object({
+  status: z.enum(['sending', 'cancelling', 'cancelled', 'completed']),
+  target: count,
+  counts: z.object({
+    delivered: count,
+    awaiting: count,
+    pending: count,
+    retry: count,
+    skipped: count,
+    failed: count,
+    unconfirmed: count,
+  }),
+  reasons: z.array(
+    z.object({ status: z.enum(['skipped', 'failed', 'unconfirmed']), reason: z.string(), count }),
+  ),
+  wait: z
+    .object({ reason: z.enum(['rate_limited', 'unavailable', 'auth']), until: instant })
+    .nullable(),
+  next_retry_at: instant.nullable(),
+  /** user, content_rejected or request_rejected. */
+  cancel_reason: z.string().nullable(),
+})
+
+const channelBase = {
+  enabled: z.boolean(),
+  recipients: count,
+  blocked: z.array(z.object({ reason: z.string(), count })),
+  delivery: Delivery.nullable(),
+}
+
+export const Campaign = z.object({
+  id: z.string(),
+  prompt: z.string(),
+  status: CampaignStatus,
+  version: z.int(),
+  server_time: instant,
+  rejection_reason: z.string().nullable(),
+  failure: z.object({ stage: z.enum(['rule', 'expansion']), code: z.string() }).nullable(),
+  generation: z
+    .object({
+      id: z.string(),
+      kind: z.enum(['rule', 'content', 'audience_revision', 'sms_revision', 'email_revision']),
+      status: z.enum(['queued', 'running', 'succeeded', 'failed']),
+      /** 0 until the first run starts. */
+      run: count,
+      /** The first run of the latest attempt was cut short, so the text is written again. */
+      restarted: z.boolean(),
+      error: z.string().nullable(),
+    })
+    .nullable(),
+  audience: z
+    .object({
+      description: z.string(),
+      everyone: z.boolean(),
+      unique_recipients: count,
+      include_blocked: z.boolean(),
+      unsupported: z.array(z.string()),
+      unsupported_acknowledged: z.boolean(),
+    })
+    .nullable(),
+  channels: z.array(
+    z.discriminatedUnion('channel', [
+      z.object({ channel: z.literal('sms'), ...channelBase, content: SmsContent.nullable() }),
+      z.object({ channel: z.literal('email'), ...channelBase, content: EmailContent.nullable() }),
+    ]),
+  ),
+})
+
+export const CampaignList = z.array(
+  z.object({
+    id: z.string(),
+    prompt: z.string(),
+    status: CampaignStatus,
+    created_at: instant,
+    channels: z.array(z.object({ channel: Channel, target: count.nullable() })),
+    first_attempts_done: z.boolean(),
+  }),
+)
+
+export const Meta = z.object({
+  mode: z.enum(['test', 'live']),
+  example_prompts: z.array(z.object({ title: z.string(), text: z.string() })),
+  example_instructions: z.object({
+    audience: z.array(z.string()),
+    sms: z.array(z.string()),
+    email: z.array(z.string()),
+  }),
+})
+
+export const Draft = z.object({
+  run: z.int().positive(),
+  field: z.string(),
+  delta: z.string(),
+  /** Text written before this connection opened. It is shown at once, not typed out. */
+  replay: z.boolean(),
+})
+export const DraftReset = z.object({ run: z.int().positive(), restarted: z.boolean() })
+
+export const ErrorBody = z.object({ code: z.string(), trace_id: z.string().optional() })
+
+export type Campaign = z.infer<typeof Campaign>
+export type CampaignStatus = z.infer<typeof CampaignStatus>
+export type CampaignList = z.infer<typeof CampaignList>
+export type Meta = z.infer<typeof Meta>
+import { answerLost } from '@/lib/messages'
+import { get, hasCode, patch, post } from './client'
+import { campaignPath } from './queries'
+import { Campaign } from './schema'
+
+type ChannelName = Campaign['channels'][number]['channel']
+export type RevisionTarget = 'audience' | ChannelName
+
+export const createCampaign = (prompt: string, key: string) =>
+  post(Campaign, '/api/campaigns', { prompt }, key)
+
+export const acknowledgeUnsupported = ({ id, version }: Campaign, key: string) =>
+  post(Campaign, `${campaignPath(id)}/acknowledge-unsupported`, { version }, key)
+
+type Generation = Pick<NonNullable<Campaign['generation']>, 'id' | 'run'>
+
+/** `run` is the one on screen: a late request must not start a newer failure again (spec §8). */
+export const retryGeneration = (id: string, { id: generationId, run }: Generation) =>
+  post(Campaign, `${campaignPath(id)}/generations/${encodeURIComponent(generationId)}/retry`, { run })
+
+export const revise = (
+  { id, version }: Campaign,
+  target: RevisionTarget,
+  instruction: string,
+  key: string,
+) => {
+  const part = target === 'audience' ? 'audience' : `content/${target}`
+  return post(Campaign, `${campaignPath(id)}/${part}/revise`, { version, instruction }, key)
+}
+
+export const generateMissing = ({ id, version }: Campaign, key: string) =>
+  post(Campaign, `${campaignPath(id)}/content/generate`, { version }, key)
+
+export const saveContent = ({ id, version }: Campaign, channel: ChannelName, content: object) =>
+  patch(Campaign, `${campaignPath(id)}/content/${channel}`, { version, ...content })
+
+export const setChannels = ({ id, version }: Campaign, channels: ChannelName[]) =>
+  patch(Campaign, `${campaignPath(id)}/channels`, { version, channels })
+
+export const setIncludeBlocked = ({ id, version }: Campaign, include_blocked: boolean) =>
+  patch(Campaign, `${campaignPath(id)}/audience`, { version, include_blocked })
+
+export const cancelChannel = (id: string, channel: ChannelName) =>
+  post(Campaign, `${campaignPath(id)}/channels/${channel}/cancel`, {})
+
+/** The launch request got no answer. `status` is what the server says now, null if it is silent. */
+export class LaunchUnconfirmed extends Error {
+  readonly status: Campaign['status'] | null
+
+  constructor(status: Campaign['status'] | null) {
+    super(`Launch unconfirmed: ${status}`)
+    this.name = 'LaunchUnconfirmed'
+    this.status = status
+  }
+}
+
+/** Never repeats the request. After a lost answer it asks what really happened (D48). */
+export async function launch(id: string, version: number): Promise<void> {
+  try {
+    await post(Campaign, `${campaignPath(id)}/launch`, { version })
+  } catch (error) {
+    if (!(error instanceof Error) || !answerLost(error)) throw error
+    const now = await get(Campaign, campaignPath(id)).catch(() => null)
+    if (!now || now.status === 'ready') throw new LaunchUnconfirmed(now?.status ?? null)
+  }
+}
+
+/**
+ * Sends a change made on `seen`. If the campaign moved on meanwhile but the changed part is still
+ * the same, repeats it once on the current version; otherwise the marketer decides.
+ */
+export async function sendChange<T>(
+  seen: Campaign,
+  part: (campaign: Campaign) => unknown,
+  send: (campaign: Campaign) => Promise<T>,
+): Promise<T> {
+  try {
+    return await send(seen)
+  } catch (error) {
+    if (!hasCode(error, 'stale_version')) throw error
+    const now = await get(Campaign, campaignPath(seen.id))
+    if (JSON.stringify(part(now)) !== JSON.stringify(part(seen))) throw error
+    return send(now)
+  }
+}
+import { useRef } from 'react'
+import { answerLost } from './messages'
+
+export function uuidv7(now = Date.now()): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  new DataView(bytes.buffer).setUint16(0, Math.floor(now / 2 ** 32))
+  new DataView(bytes.buffer).setUint32(2, now % 2 ** 32)
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x70
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+}
+
+/**
+ * Runs a request with one Idempotency-Key per intent (spec §5). Repeating the same intent after a
+ * lost answer keeps the key, so the server cannot run it twice. Any real answer ends the intent.
+ */
+export function useIntentKey() {
+  const current = useRef<{ intent: string; key: string } | null>(null)
+  return async <T,>(intent: string, send: (key: string) => Promise<T>): Promise<T> => {
+    if (current.current?.intent !== intent) current.current = { intent, key: uuidv7() }
+    const { key } = current.current
+    try {
+      const answer = await send(key)
+      current.current = null
+      return answer
+    } catch (error) {
+      if (error instanceof Error && !answerLost(error)) current.current = null
+      throw error
+    }
+  }
+}
+export { cn } from "cn"
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geologica";
+
+/* Light theme only (D49). Without this, Tailwind's dark: classes would follow the OS setting. */
+@custom-variant dark (&:is(.dark *));
+
+/* The preparation screen fits the window here; anything smaller scrolls the page (D50). */
+@custom-variant fit (@media (min-width: 1280px) and (min-height: 642px));
+
+@theme inline {
+  --font-sans: "Geologica Variable", sans-serif;
+  --font-heading: var(--font-sans);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-disabled: var(--disabled);
+  --color-fill: var(--fill);
+  --color-delivered: var(--delivered);
+  --color-failed: var(--failed);
+  --color-unconfirmed: var(--unconfirmed);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+}
+
+:root {
+  --background: #ffffff;
+  --foreground: #16211f;
+  --card: #eef2ee;
+  --card-foreground: var(--foreground);
+  --popover: var(--background);
+  --popover-foreground: var(--foreground);
+  --primary: var(--foreground);
+  --primary-foreground: var(--background);
+  --secondary: var(--card);
+  --secondary-foreground: var(--foreground);
+  --muted: var(--card);
+  --muted-foreground: #535b59;
+  --accent: var(--card);
+  --accent-foreground: var(--foreground);
+  --destructive: #b3261e;
+  --border: #d3dad4;
+  --input: #7d8683;
+  --ring: var(--foreground);
+  --disabled: #dbe2dc;
+  /* People in the audience bar, before anything is sent. */
+  --fill: #b4c0b8;
+  --radius: 0.625rem;
+
+  /* Each status colour has one meaning (D49). */
+  --delivered: #0b5a5e;
+  --failed: var(--destructive);
+  --unconfirmed: #8a5a00;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply font-sans;
+  }
+  body {
+    @apply bg-background text-foreground tabular-nums;
+  }
+  a,
+  button,
+  label {
+    touch-action: manipulation;
+  }
+  /* Movement stops, the end state shows at once. Nothing is told by movement alone. */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* One fill per delivery status. The patterns, not the colours, tell them apart (D49). */
+@layer components {
+  [data-status-fill] {
+    background: var(--status-fill);
+    forced-color-adjust: none;
+  }
+  [data-status-fill="delivered"] {
+    --status-fill: var(--delivered);
+  }
+  [data-status-fill="awaiting"] {
+    --status-fill: repeating-linear-gradient(135deg, var(--delivered) 0 3px, var(--background) 3px 8px);
+  }
+  [data-status-fill="pending"] {
+    --status-fill: var(--disabled);
+  }
+  [data-status-fill="retry"] {
+    --status-fill: repeating-linear-gradient(0deg, var(--muted-foreground) 0 2px, var(--background) 2px 6px);
+  }
+  [data-status-fill="skipped"] {
+    --status-fill: var(--background);
+  }
+  [data-status-fill="failed"] {
+    --status-fill: repeating-linear-gradient(90deg, var(--failed) 0 4px, var(--background) 4px 6px);
+  }
+  [data-status-fill="unconfirmed"] {
+    --status-fill: radial-gradient(var(--unconfirmed) 34%, var(--background) 38%) 0 0 / 7px 7px;
+  }
+}
+
+/* Nothing that is scrolled to or focused ends up under the sticky channel row. */
+@media (width < 64rem) {
+  html:has([data-channel-nav]) {
+    scroll-padding-top: 5.5rem;
+  }
+}
+audience-bars.tsx  1.6K
+audience.tsx  5.6K
+card.tsx  1.3K
+instruction.tsx  4.3K
+launch-button.tsx  3.4K
+live-writing.tsx  3.2K
+message-card.tsx  9.3K
+message-editor.tsx  4.7K
+message-preview.tsx  3.7K
+message-text.tsx  1.4K
+notice.tsx  1.1K
+preparation-context.ts  1.1K
+preparation.tsx  5.5K
+retry-notice.tsx  961B
+review-step.tsx  2.0K
+steps.tsx  4.6K
+stopped.tsx  2.3K
+unsaved-guard.tsx  1.4K
+use-campaign-action.ts  1.6K
+history.tsx  2.2K
+request-form.tsx  3.9K
+delivery-card.tsx  7.5K
+sent-messages.tsx  2.6K
+status-mark.tsx  2.2K
+tracking.tsx  3.6K
+use-cancel-channel.tsx  3.5K
+connection.ts  4.3K
+server-clock.ts  890B
+use-campaign-live.test.tsx  7.7K
+use-campaign-live.ts  4.2K
+use-follow-writing.ts  1.7K
+use-typed-draft.test.tsx  980B
+use-typed-draft.ts  1.6K
+fixtures.ts  4.8K
+respond.ts  6.4K
+scenario-picker.tsx  1.4K
+scenarios.test.ts  1.8K
+scenarios.ts  18.6K
+sending.ts  4.3K
+server.ts  11.4K
+start.tsx  1.9K
+steps.ts  1.2K
+$id.tsx  2.9K
+app.tsx  2.3K
+server.ts  761B
+setup.ts  822B
+export const LIVE_TIMINGS = {
+  backoff: [1_000, 2_000, 4_000, 8_000, 15_000],
+  jitter: 0.2,
+  lostAfter: 3_000,
+  pollAfterFailures: 3,
+  pollEvery: 5_000,
+  silence: 35_000,
+  hiddenGrace: 10_000,
+}
+
+export type LiveTimings = typeof LIVE_TIMINGS
+export type LiveStatus = 'connecting' | 'live' | 'lost' | 'paused' | 'final' | 'gone'
+export type LiveEvent = 'state' | 'draft' | 'draft_reset'
+
+type Options = {
+  url: string
+  /** Returns true when no more changes are expected and the connection can end. */
+  onEvent: (name: LiveEvent, data: string) => boolean
+  /** Reads the state from the API while the stream cannot connect. */
+  poll: () => Promise<'ok' | 'final' | 'gone'>
+  onStatus: (status: LiveStatus) => void
+  timings?: LiveTimings
+}
+
+/** Keeps one SSE connection to a campaign alive (D52). Returns a function that ends it. */
+export function openLiveConnection({
+  url,
+  onEvent,
+  poll,
+  onStatus,
+  timings = LIVE_TIMINGS,
+}: Options): () => void {
+  let source: EventSource | null = null
+  let connected = false
+  let ended = false
+  let failures = 0
+  let retries = 0
+  let polling = false
+  const timers = new Map<string, ReturnType<typeof setTimeout>>()
+
+  function clear(name: string) {
+    clearTimeout(timers.get(name))
+    timers.delete(name)
+  }
+
+  function after(name: string, ms: number, run: () => void) {
+    clear(name)
+    timers.set(
+      name,
+      setTimeout(() => {
+        timers.delete(name)
+        run()
+      }, ms),
+    )
+  }
+
+  function closeSource() {
+    source?.close()
+    source = null
+    connected = false
+  }
+
+  function shutDown() {
+    closeSource()
+    for (const name of [...timers.keys()]) clear(name)
+  }
+
+  function end(status?: LiveStatus) {
+    if (ended) return
+    ended = true
+    shutDown()
+    document.removeEventListener('visibilitychange', onVisibility)
+    if (status) onStatus(status)
+  }
+
+  function heard() {
+    after('silence', timings.silence, () => {
+      dropped()
+      reconnect()
+    })
+  }
+
+  function connect() {
+    closeSource()
+    clear('retry')
+    const current = new EventSource(url)
+    source = current
+    startLostTimer()
+    heard()
+
+    const listen = (name: LiveEvent) =>
+      current.addEventListener(name, (event: MessageEvent<string>) => {
+        if (source !== current) return
+        heard()
+        if (name === 'state') up()
+        if (onEvent(name, event.data)) end('final')
+      })
+    listen('state')
+    listen('draft')
+    listen('draft_reset')
+    current.addEventListener('ping', () => {
+      if (source === current) heard()
+    })
+    current.addEventListener('error', () => {
+      if (source !== current) return
+      dropped()
+      // In CONNECTING the browser retries by itself and sends Last-Event-ID. In CLOSED it gave up.
+      if (current.readyState === EventSource.CLOSED) reconnect()
+    })
+  }
+
+  function up() {
+    if (connected) return
+    connected = true
+    failures = 0
+    retries = 0
+    clear('lost')
+    clear('poll')
+    onStatus('live')
+  }
+
+  function dropped() {
+    if (connected) connected = false
+    else failures++
+    startLostTimer()
+    if (failures >= timings.pollAfterFailures && !polling && !timers.has('poll')) void runPoll()
+  }
+
+  function startLostTimer() {
+    if (!timers.has('lost') && failures === 0) {
+      after('lost', timings.lostAfter, () => onStatus('lost'))
+    }
+  }
+
+  function reconnect() {
+    closeSource()
+    clear('silence')
+    const base = timings.backoff[Math.min(retries, timings.backoff.length - 1)] ?? 0
+    retries++
+    after('retry', base * (1 + timings.jitter * (Math.random() * 2 - 1)), connect)
+  }
+
+  async function runPoll() {
+    polling = true
+    const result = await poll()
+    polling = false
+    if (ended || connected || document.hidden) return
+    if (result !== 'ok') return end(result)
+    after('poll', timings.pollEvery, () => void runPoll())
+  }
+
+  function onVisibility() {
+    if (document.hidden) {
+      after('hidden', timings.hiddenGrace, () => {
+        shutDown()
+        onStatus('paused')
+      })
+      return
+    }
+    clear('hidden')
+    if (!source && !timers.has('retry')) {
+      failures = 0
+      retries = 0
+      onStatus('connecting')
+      connect()
+    }
+  }
+
+  document.addEventListener('visibilitychange', onVisibility)
+  onStatus('connecting')
+  connect()
+  if (document.hidden) onVisibility()
+
+  return () => end()
+}
+import { createContext, use, useEffect, useState } from 'react'
+
+/** Server time minus this computer's time, in milliseconds. A wrong local clock changes nothing. */
+export const ServerClock = createContext(0)
+
+/** Milliseconds left until an instant the server named, never below zero. Updates every second. */
+export function useTimeLeft(until: string): number {
+  const offset = use(ServerClock)
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const tick = () => setNow(Date.now())
+    tick()
+    const timer = setInterval(tick, 1_000)
+    // Hidden tabs tick rarely; the first look after coming back must already be right.
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', tick)
+    }
+  }, [])
+  return Math.max(0, Date.parse(until) - (now + offset))
+}
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import { render, screen, waitFor } from '@testing-library/react'
+import { http, HttpResponse } from 'msw'
+import { sse } from 'msw/sse'
+import { afterEach, expect, test, vi } from 'vitest'
+import { campaignQuery } from '@/api/queries'
+import type { Campaign } from '@/api/schema'
+import { campaign, delivery, email, generation, sms } from '@/mocks/fixtures'
+import { server } from '@/test/server'
+import type { LiveTimings } from './connection'
+import { useCampaignLive } from './use-campaign-live'
+
+const EVENTS = '/api/campaigns/:id/events'
+const timings: LiveTimings = {
+  backoff: [40, 80],
+  jitter: 0,
+  lostAfter: 100,
+  pollAfterFailures: 3,
+  pollEvery: 100,
+  silence: 5_000,
+  hiddenGrace: 100,
+}
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+const withVersion = (version: number) =>
+  campaign('sending', { version, channels: [sms({ delivery: delivery(3_000, {}) }), email()] })
+const api = (version: number) =>
+  http.get('/api/campaigns/:id', () => HttpResponse.json(withVersion(version)))
+const badGateway = () => new HttpResponse('Bad Gateway', { status: 502 })
+
+type Events = { state: string; draft: string; draft_reset: string }
+const send = (value: unknown) => ({ event: 'state' as const, data: JSON.stringify(value) })
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function Probe({ timings }: { timings: LiveTimings }) {
+  const { data } = useQuery({ ...campaignQuery('demo'), enabled: false })
+  const live = useCampaignLive('demo', timings)
+  return (
+    <>
+      <p data-testid="status">{live.status}</p>
+      <p data-testid="version">{data?.version}</p>
+      <p data-testid="broken">{String(live.contractBroken)}</p>
+      <p data-testid="draft">{JSON.stringify(live.draft)}</p>
+    </>
+  )
+}
+
+function start(over: Partial<LiveTimings> = {}) {
+  const client = new QueryClient()
+  const used = { ...timings, ...over }
+  render(
+    <QueryClientProvider client={client}>
+      <Probe timings={used} />
+    </QueryClientProvider>,
+  )
+  const shows = (id: string, text: string) =>
+    waitFor(() => expect(screen.getByTestId(id)).toHaveTextContent(text), { timeout: 6_000 })
+  return { client, shows }
+}
+
+function hideTab(hidden: boolean) {
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(hidden)
+  document.dispatchEvent(new Event('visibilitychange'))
+}
+
+test('reconnects by itself after a 502, where the browser gives up', async () => {
+  let attempts = 0
+  server.use(
+    http.get(EVENTS, () => (++attempts <= 2 ? badGateway() : undefined)),
+    sse<Events>(EVENTS, ({ client }) => client.send(send(withVersion(7)))),
+  )
+  const { shows } = start()
+  await shows('status', 'live')
+  await shows('version', '7')
+  expect(attempts).toBe(3)
+})
+
+test('reads the API after three failures and returns to the stream', async () => {
+  let refuse = true
+  let attempts = 0
+  let polledAt = 0
+  server.use(
+    http.get('/api/campaigns/:id', () => {
+      polledAt ||= attempts
+      return HttpResponse.json(withVersion(5))
+    }),
+    http.get(EVENTS, () => {
+      attempts++
+      return refuse ? badGateway() : undefined
+    }),
+    sse<Events>(EVENTS, ({ client }) => client.send(send(withVersion(6)))),
+  )
+  const { shows } = start()
+  await shows('version', '5')
+  await shows('status', 'lost')
+  expect(polledAt).toBe(3)
+  refuse = false
+  await shows('version', '6')
+  await shows('status', 'live')
+})
+
+test('stops trying when the API says 404', async () => {
+  let attempts = 0
+  server.use(
+    http.get('/api/campaigns/:id', () => HttpResponse.json({ code: 'not_found' }, { status: 404 })),
+    http.get(EVENTS, () => {
+      attempts++
+      return badGateway()
+    }),
+  )
+  const { shows } = start()
+  await shows('status', 'gone')
+  const before = attempts
+  await sleep(300)
+  expect(attempts).toBe(before)
+})
+
+test('replaces a connection that went silent', async () => {
+  let connections = 0
+  server.use(
+    sse<Events>(EVENTS, ({ client }) => client.send(send(withVersion(++connections)))),
+  )
+  const { shows } = start({ silence: 400 })
+  await shows('version', '1')
+  await shows('version', '2')
+})
+
+test('closes in a hidden tab and opens again when visible', async () => {
+  let connections = 0
+  server.use(
+
+thread 'main' (25880) panicked at /rustc/ac68faa20c58cbccd01ee7208bf3b6e93a7d7f96/library\std\src\io\stdio.rs:1165:9:
+failed printing to stdout: The pipe is being closed. (os error 232)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace

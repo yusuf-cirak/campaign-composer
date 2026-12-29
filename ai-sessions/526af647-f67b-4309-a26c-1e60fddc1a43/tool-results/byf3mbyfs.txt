@@ -1,0 +1,818 @@
+  1 │ package domain
+  2 │ 
+  3 │ import (
+  4 │ 	"fmt"
+  5 │ 	"slices"
+  6 │ 	"strings"
+  7 │ 	"time"
+  8 │ 	"unicode/utf8"
+  9 │ )
+ 10 │ 
+ 11 │ const (
+ 12 │ 	MaxPromptLength      = 2000
+ 13 │ 	MaxInstructionLength = 500
+ 14 │ )
+ 15 │ 
+ 16 │ // CheckLength accepts texts that are not blank and fit the limit in characters.
+ 17 │ func CheckLength(text string, limit int) error {
+ 18 │ 	if strings.TrimSpace(text) == "" || !utf8.ValidString(text) || strings.ContainsRune(text, 0) ||
+ 19 │ 		utf8.RuneCountInString(text) > limit {
+ 20 │ 		return ErrInvalidRequest
+ 21 │ 	}
+ 22 │ 	return nil
+ 23 │ }
+ 24 │ 
+ 25 │ type CampaignStatus string
+ 26 │ 
+ 27 │ const (
+ 28 │ 	CampaignGenerating CampaignStatus = "generating" // only the first rule call
+ 29 │ 	CampaignReady      CampaignStatus = "ready"
+ 30 │ 	CampaignQueued     CampaignStatus = "queued"
+ 31 │ 	CampaignSending    CampaignStatus = "sending"
+ 32 │ 	CampaignCompleted  CampaignStatus = "completed"
+ 33 │ 	CampaignRejected   CampaignStatus = "rejected"
+ 34 │ 	CampaignFailed     CampaignStatus = "failed"
+ 35 │ )
+ 36 │ 
+ 37 │ // FailureStage tells where a failed campaign stopped. Only a failed rule call can be tried again.
+ 38 │ type FailureStage string
+ 39 │ 
+ 40 │ const (
+ 41 │ 	RuleStage      FailureStage = "rule"
+ 42 │ 	ExpansionStage FailureStage = "expansion"
+ 43 │ )
+ 44 │ 
+ 45 │ // BlockReason is why an address is closed.
+ 46 │ type BlockReason string
+ 47 │ 
+ 48 │ // BlockedCount is how many matching people have a closed address for one reason.
+ 49 │ type BlockedCount struct {
+ 50 │ 	Reason BlockReason `json:"reason"`
+ 51 │ 	Count  int64       `json:"count"`
+ 52 │ }
+ 53 │ 
+ 54 │ // ChannelCount is the audience of one channel. Recipients already respects the "include blocked" switch.
+ 55 │ type ChannelCount struct {
+ 56 │ 	Recipients int64          `json:"recipients"`
+ 57 │ 	Blocked    []BlockedCount `json:"blocked"`
+ 58 │ }
+ 59 │ 
+ 60 │ // RecipientCounts is the audience shown while preparing. Unique counts a person of two channels once
+ 61 │ // and looks only at the selected channels.
+ 62 │ type RecipientCounts struct {
+ 63 │ 	Channels map[Channel]ChannelCount `json:"channels"`
+ 64 │ 	Unique   int64                    `json:"unique"`
+ 65 │ }
+ 66 │ 
+ 67 │ // CampaignState is the stored form of a Campaign.
+ 68 │ type CampaignState struct {
+ 69 │ 	ID               CampaignID
+ 70 │ 	OwnerID          OwnerID
+ 71 │ 	Prompt           string
+ 72 │ 	Status           CampaignStatus
+ 73 │ 	Version          int64
+ 74 │ 	GenerationID     *GenerationID // the lock: set while an AI generation runs
+ 75 │ 	Brief            *Brief
+ 76 │ 	Rule             *Rule
+ 77 │ 	Unsupported      []string
+ 78 │ 	UnsupportedAckAt *time.Time
+ 79 │ 	IncludeBlocked   bool
+ 80 │ 	Channels         []Channel
+ 81 │ 	Counts           *RecipientCounts
+ 82 │ 	RejectionReason  *string
+ 83 │ 	FailureStage     *FailureStage
+ 84 │ 	FailureCode      *string
+ 85 │ 	SMS              *SMSContent
+ 86 │ 	Email            *EmailContent
+ 87 │ 	UniqueRecipients *int64 // fixed once the recipients are written
+ 88 │ 	CreatedAt        time.Time
+ 89 │ 	LaunchedAt       *time.Time
+ 90 │ 	ExpandedAt       *time.Time // when the recipients were written
+ 91 │ 	FinishedAt       *time.Time
+ 92 │ }
+ 93 │ 
+ 94 │ // CampaignGuard is what the row looked like when it was read. Every write requires it to still hold.
+ 95 │ type CampaignGuard struct {
+ 96 │ 	Version      int64
+ 97 │ 	Status       CampaignStatus
+ 98 │ 	GenerationID *GenerationID
+ 99 │ }
+100 │ 
+101 │ // Campaign changes only through its methods.
+102 │ type Campaign struct {
+103 │ 	state CampaignState
+104 │ 	guard CampaignGuard
+105 │ }
+106 │ 
+107 │ // NewCampaign starts locked by its first generation.
+108 │ func NewCampaign(id CampaignID, owner OwnerID, prompt string, generation GenerationID) Campaign {
+109 │ 	return Campaign{state: CampaignState{
+110 │ 		ID: id, OwnerID: owner, Prompt: strings.TrimSpace(prompt), Status: CampaignGenerating, Version: 1,
+111 │ 		GenerationID: &generation, Unsupported: []string{}, Channels: []Channel{},
+112 │ 	}}
+113 │ }
+114 │ 
+115 │ func RestoreCampaign(s CampaignState) (Campaign, error) {
+116 │ 	isLaunched := s.Status == CampaignQueued || s.Status == CampaignSending || s.Status == CampaignCompleted
+117 │ 	switch {
+118 │ 	case (s.Status == CampaignFailed) != (s.FailureStage != nil),
+119 │ 		(s.Status == CampaignRejected) != (s.RejectionReason != nil),
+120 │ 		isLaunched && (s.LaunchedAt == nil || s.GenerationID != nil),
+121 │ 		(isLaunched || s.Status == CampaignReady) && (s.Rule == nil || s.Brief == nil || s.Counts == nil),
+122 │ 		s.Status == CampaignGenerating && s.GenerationID == nil:
+123 │ 		return Campaign{}, fmt.Errorf("campaign %s: status %s contradicts its fields", s.ID, s.Status)
+124 │ 	}
+125 │ 	return Campaign{state: s, guard: CampaignGuard{
+126 │ 		Version: s.Version, Status: s.Status, GenerationID: s.GenerationID,
+127 │ 	}}, nil
+128 │ }
+129 │ 
+130 │ func (c Campaign) State() CampaignState   { return c.state }
+131 │ func (c Campaign) Guard() CampaignGuard   { return c.guard }
+132 │ func (c Campaign) ID() CampaignID         { return c.state.ID }
+133 │ func (c Campaign) OwnerID() OwnerID       { return c.state.OwnerID }
+134 │ func (c Campaign) Status() CampaignStatus { return c.state.Status }
+135 │ 
+136 │ // IsLockedBy tells whether the generation still owns the campaign. The result of any other one is late.
+137 │ func (c Campaign) IsLockedBy(id GenerationID) bool {
+138 │ 	return c.state.GenerationID != nil && *c.state.GenerationID == id
+139 │ }
+140 │ 
+141 │ // CheckEditable is the single rule for every change before the launch. The order matters: the screen
+142 │ // repeats a change on its own only after a stale version.
+143 │ func (c Campaign) CheckEditable(version int64) error {
+144 │ 	if err := c.checkOpen(); err != nil {
+145 │ 		return err
+146 │ 	}
+147 │ 	if c.state.Version != version {
+148 │ 		return ErrStaleVersion
+149 │ 	}
+150 │ 	return nil
+151 │ }
+152 │ 
+153 │ func (c Campaign) checkOpen() error {
+154 │ 	switch c.state.Status {
+155 │ 	case CampaignQueued, CampaignSending, CampaignCompleted:
+156 │ 		return ErrAlreadyLaunched
+157 │ 	case CampaignRejected, CampaignFailed:
+158 │ 		return ErrNotEditable
+159 │ 	case CampaignGenerating, CampaignReady:
+160 │ 	}
+161 │ 	if c.state.GenerationID != nil {
+162 │ 		return ErrGenerationInProgress
+163 │ 	}
+164 │ 	return nil
+165 │ }
+166 │ 
+167 │ // Lock reserves the campaign for a new generation. Callers check CheckEditable first.
+168 │ func (c *Campaign) Lock(id GenerationID) { c.state.GenerationID = &id }
+169 │ 
+170 │ // LockForRetry reserves the campaign for a failed generation that starts over.
+171 │ func (c *Campaign) LockForRetry(id GenerationID) error {
+172 │ 	if c.state.Status == CampaignFailed && *c.state.FailureStage == RuleStage {
+173 │ 		c.state.Status, c.state.FailureStage, c.state.FailureCode = CampaignGenerating, nil, nil
+174 │ 	} else if err := c.checkOpen(); err != nil {
+175 │ 		return err
+176 │ 	}
+177 │ 	c.Lock(id)
+178 │ 	return nil
+179 │ }
+180 │ 
+181 │ // Audience is the checked result of a rule call.
+182 │ type Audience struct {
+183 │ 	Rule        Rule
+184 │ 	Brief       Brief
+185 │ 	Unsupported []string
+186 │ }
+187 │ 
+188 │ // SetAudience replaces the rule. The marketer has to approve unsupported conditions again.
+189 │ func (c *Campaign) SetAudience(a Audience, counts RecipientCounts) {
+190 │ 	c.state.Status = CampaignReady
+191 │ 	c.state.Rule, c.state.Brief, c.state.Counts = &a.Rule, &a.Brief, &counts
+192 │ 	c.state.Unsupported, c.state.UnsupportedAckAt = a.Unsupported, nil
+193 │ }
+194 │ 
+195 │ // SetCounts replaces the audience size after a switch changed it.
+196 │ func (c *Campaign) SetCounts(counts RecipientCounts) { c.state.Counts = &counts }
+197 │ 
+198 │ // SetIncludeBlocked decides whether closed addresses are tried as well.
+199 │ func (c *Campaign) SetIncludeBlocked(include bool) { c.state.IncludeBlocked = include }
+200 │ 
+201 │ // SetChannels selects the channels. Texts of a closed channel stay. No channel at all is allowed while
+202 │ // preparing; only the launch needs one.
+203 │ func (c *Campaign) SetChannels(channels []Channel) error {
+204 │ 	selected := make([]Channel, 0, len(Channels))
+205 │ 	for _, channel := range Channels {
+206 │ 		if slices.Contains(channels, channel) {
+207 │ 			selected = append(selected, channel)
+208 │ 		}
+209 │ 	}
+210 │ 	if len(selected) != len(channels) {
+211 │ 		return ErrInvalidRequest
+212 │ 	}
+213 │ 	c.state.Channels = selected
+214 │ 	return nil
+215 │ }
+216 │ 
+217 │ // Reject ends a campaign whose prompt does not describe one.
+218 │ func (c *Campaign) Reject(reason string) {
+219 │ 	c.state.Status, c.state.RejectionReason, c.state.GenerationID = CampaignRejected, &reason, nil
+220 │ }
+221 │ 
+222 │ // Unlock ends the generation. Without a rule there is nothing to show, so the campaign fails with it;
+223 │ // otherwise the previous rule and texts stay.
+224 │ func (c *Campaign) Unlock(failure GenerationError) {
+225 │ 	c.state.GenerationID = nil
+226 │ 	if c.state.Status == CampaignGenerating {
+227 │ 		stage, code := RuleStage, string(failure)
+228 │ 		c.state.Status, c.state.FailureStage, c.state.FailureCode = CampaignFailed, &stage, &code
+229 │ 	}
+230 │ }
+231 │ 
+232 │ // NeedsAcknowledgement tells that conditions were left out and nobody has accepted that yet.
+233 │ func (c Campaign) NeedsAcknowledgement() bool {
+234 │ 	return len(c.state.Unsupported) > 0 && c.state.UnsupportedAckAt == nil
+235 │ }
+236 │ 
+237 │ func (c *Campaign) AcknowledgeUnsupported(now time.Time) { c.state.UnsupportedAckAt = &now }
+238 │ 
+239 │ // Recipients is the prepared audience size of one channel.
+240 │ func (c Campaign) Recipients(channel Channel) int64 {
+241 │ 	if c.state.Counts == nil {
+242 │ 		return 0
+243 │ 	}
+244 │ 	return c.state.Counts.Channels[channel].Recipients
+245 │ }
+246 │ 
+247 │ // Launch closes the campaign for changes. Callers check CheckEditable first.
+248 │ func (c *Campaign) Launch(now time.Time, policy ContentPolicy) error {
+249 │ 	if len(c.state.Channels) == 0 || c.NeedsAcknowledgement() {
+250 │ 		return ErrNotLaunchable
+251 │ 	}
+252 │ 	for _, channel := range c.state.Channels {
+253 │ 		if c.Recipients(channel) == 0 || !c.hasText(channel) || HasErrors(c.issues(channel, policy)) {
+254 │ 			return ErrNotLaunchable
+255 │ 		}
+256 │ 	}
+257 │ 	c.state.Status, c.state.LaunchedAt = CampaignQueued, &now
+258 │ 	return nil
+259 │ }
+260 │ 
+261 │ func (c Campaign) issues(channel Channel, policy ContentPolicy) []Issue {
+262 │ 	if channel == SMS {
+263 │ 		return c.state.SMS.Check(c.state.Brief, policy)
+264 │ 	}
+265 │ 	return c.state.Email.Check(c.state.Brief, policy)
+266 │ }
+267 │ 
+268 │ // StartSending follows the preparation. A campaign that reaches nobody any more is complete at once.
+269 │ func (c *Campaign) StartSending(unique int64, channels []CampaignChannel, now time.Time) {
+270 │ 	c.state.Status, c.state.UniqueRecipients, c.state.ExpandedAt = CampaignSending, &unique, &now
+271 │ 	if !slices.ContainsFunc(channels, CampaignChannel.IsOpen) {
+272 │ 		c.Complete(now)
+273 │ 	}
+274 │ }
+275 │ 
+276 │ // Complete ends a campaign whose channels are all closed.
+277 │ func (c *Campaign) Complete(now time.Time) {
+278 │ 	c.state.Status, c.state.FinishedAt = CampaignCompleted, &now
+279 │ }
+280 │ 
+281 │ // FailExpansion ends a campaign whose recipients could not be written. It cannot be tried again.
+282 │ func (c *Campaign) FailExpansion() {
+283 │ 	stage, code := ExpansionStage, "expansion_failed"
+284 │ 	c.state.Status, c.state.FailureStage, c.state.FailureCode = CampaignFailed, &stage, &code
+285 │ }
+286 │ 
+287 │ func (c Campaign) hasText(channel Channel) bool {
+288 │ 	if channel == SMS {
+289 │ 		return c.state.SMS != nil
+290 │ 	}
+291 │ 	return c.state.Email != nil
+292 │ }
+293 │ 
+294 │ // MissingTexts lists the channels an AI call should write for. It is empty while the audience is not
+295 │ // settled, so no call is paid for a campaign that may be dropped.
+296 │ func (c Campaign) MissingTexts() []Channel {
+297 │ 	if c.state.Status != CampaignReady || c.NeedsAcknowledgement() {
+298 │ 		return nil
+299 │ 	}
+300 │ 	var missing []Channel
+301 │ 	for _, channel := range c.state.Channels {
+302 │ 		if c.Recipients(channel) > 0 && !c.hasText(channel) {
+303 │ 			missing = append(missing, channel)
+304 │ 		}
+305 │ 	}
+306 │ 	return missing
+307 │ }
+308 │ 
+309 │ func (c *Campaign) SetSMS(text SMSContent)     { c.state.SMS = &text }
+310 │ func (c *Campaign) SetEmail(text EmailContent) { c.state.Email = &text }
+  1 │ package domain
+  2 │ 
+  3 │ import (
+  4 │ 	"fmt"
+  5 │ 	"time"
+  6 │ )
+  7 │ 
+  8 │ type ChannelStatus string
+  9 │ 
+ 10 │ const (
+ 11 │ 	ChannelSending    ChannelStatus = "sending"
+ 12 │ 	ChannelCancelling ChannelStatus = "cancelling" // people still wait to be skipped
+ 13 │ 	ChannelCancelled  ChannelStatus = "cancelled"
+ 14 │ 	ChannelCompleted  ChannelStatus = "completed"
+ 15 │ )
+ 16 │ 
+ 17 │ type CancelReason string
+ 18 │ 
+ 19 │ const (
+ 20 │ 	CancelledByUser   CancelReason = "user"
+ 21 │ 	CancelledContent  CancelReason = "content_rejected"
+ 22 │ 	CancelledRejected CancelReason = "request_rejected"
+ 23 │ )
+ 24 │ 
+ 25 │ // PauseReason is why nothing is sent on a channel for now.
+ 26 │ type PauseReason string
+ 27 │ 
+ 28 │ const (
+ 29 │ 	PausedRateLimited PauseReason = "rate_limited"
+ 30 │ 	PausedUnavailable PauseReason = "unavailable"
+ 31 │ 	PausedAuth        PauseReason = "auth"
+ 32 │ )
+ 33 │ 
+ 34 │ // Pause stops a channel for all campaigns.
+ 35 │ type Pause struct {
+ 36 │ 	Reason PauseReason `json:"reason"`
+ 37 │ 	Until  time.Time   `json:"until"`
+ 38 │ }
+ 39 │ 
+ 40 │ // CampaignChannelState is the stored form of a CampaignChannel.
+ 41 │ type CampaignChannelState struct {
+ 42 │ 	CampaignID   CampaignID
+ 43 │ 	Channel      Channel
+ 44 │ 	Status       ChannelStatus
+ 45 │ 	Target       int64
+ 46 │ 	CancelReason *CancelReason
+ 47 │ 	FinishedAt   *time.Time
+ 48 │ }
+ 49 │ 
+ 50 │ // CampaignChannel is the sending of one launched campaign on one channel.
+ 51 │ type CampaignChannel struct{ state CampaignChannelState }
+ 52 │ 
+ 53 │ // NewCampaignChannel starts sending to the target. Without anybody it is complete at once.
+ 54 │ func NewCampaignChannel(id CampaignID, channel Channel, target int64, now time.Time) CampaignChannel {
+ 55 │ 	c := CampaignChannel{state: CampaignChannelState{CampaignID: id, Channel: channel, Status: ChannelSending, Target: target}}
+ 56 │ 	if target == 0 {
+ 57 │ 		c.state.Status, c.state.FinishedAt = ChannelCompleted, &now
+ 58 │ 	}
+ 59 │ 	return c
+ 60 │ }
+ 61 │ 
+ 62 │ func RestoreCampaignChannel(s CampaignChannelState) (CampaignChannel, error) {
+ 63 │ 	c := CampaignChannel{state: s}
+ 64 │ 	isCancelled := s.Status == ChannelCancelling || s.Status == ChannelCancelled
+ 65 │ 	if isCancelled != (s.CancelReason != nil) || c.IsOpen() != (s.FinishedAt == nil) {
+ 66 │ 		return CampaignChannel{}, fmt.Errorf("campaign %s: %s status %s contradicts its fields", s.CampaignID, s.Channel, s.Status)
+ 67 │ 	}
+ 68 │ 	return c, nil
+ 69 │ }
+ 70 │ 
+ 71 │ func (c CampaignChannel) State() CampaignChannelState { return c.state }
+ 72 │ 
+ 73 │ // IsOpen tells whether there is still work to do.
+ 74 │ func (c CampaignChannel) IsOpen() bool {
+ 75 │ 	return c.state.Status == ChannelSending || c.state.Status == ChannelCancelling
+ 76 │ }
+ 77 │ 
+ 78 │ // IsSending tells whether new messages may leave.
+ 79 │ func (c CampaignChannel) IsSending() bool { return c.state.Status == ChannelSending }
+ 80 │ 
+ 81 │ // Cancel stops the channel. People already on the way still get their result.
+ 82 │ func (c *CampaignChannel) Cancel(reason CancelReason) {
+ 83 │ 	if c.IsSending() {
+ 84 │ 		c.state.Status, c.state.CancelReason = ChannelCancelling, &reason
+ 85 │ 	}
+ 86 │ }
+ 87 │ 
+ 88 │ // CancelByUser stops the channel for good. Asking again changes nothing, and reports so.
+ 89 │ func (c *CampaignChannel) CancelByUser() (isChanged bool, err error) {
+ 90 │ 	switch c.state.Status {
+ 91 │ 	case ChannelSending:
+ 92 │ 		c.Cancel(CancelledByUser)
+ 93 │ 		return true, nil
+ 94 │ 	case ChannelCancelling, ChannelCancelled:
+ 95 │ 		return false, nil
+ 96 │ 	case ChannelCompleted:
+ 97 │ 	}
+ 98 │ 	return false, ErrChannelStateChanged
+ 99 │ }
+100 │ 
+101 │ // Close ends the channel once nothing is left to do and reports whether it did. A sent SMS may still
+102 │ // come back for a retry; an email may not, and neither may anything on a cancelled channel.
+103 │ func (c *CampaignChannel) Close(counts []StatusCount, now time.Time) bool {
+104 │ 	if !c.IsOpen() {
+105 │ 		return false
+106 │ 	}
+107 │ 	for _, count := range counts {
+108 │ 		if count.Count == 0 {
+109 │ 			continue
+110 │ 		}
+111 │ 		switch count.Status {
+112 │ 		case Pending, Sending, Unknown:
+113 │ 			return false
+114 │ 		case ProviderSent:
+115 │ 			if c.state.Channel == SMS && c.IsSending() {
+116 │ 				return false
+117 │ 			}
+118 │ 		case Delivered, Failed, Skipped, Unconfirmed:
+119 │ 		}
+120 │ 	}
+121 │ 	c.state.FinishedAt = &now
+122 │ 	if c.IsSending() {
+123 │ 		c.state.Status = ChannelCompleted
+124 │ 	} else {
+125 │ 		c.state.Status = ChannelCancelled
+126 │ 	}
+127 │ 	return true
+128 │ }
+  1 │ package domain
+  2 │ 
+  3 │ import "time"
+  4 │ 
+  5 │ type DeliveryStatus string
+  6 │ 
+  7 │ const (
+  8 │ 	Pending      DeliveryStatus = "pending"
+  9 │ 	Sending      DeliveryStatus = "sending"
+ 10 │ 	Unknown      DeliveryStatus = "unknown" // no answer from the provider: maybe sent
+ 11 │ 	ProviderSent DeliveryStatus = "provider_sent"
+ 12 │ 	Delivered    DeliveryStatus = "delivered"
+ 13 │ 	Failed       DeliveryStatus = "failed"
+ 14 │ 	Skipped      DeliveryStatus = "skipped"
+ 15 │ 	Unconfirmed  DeliveryStatus = "unconfirmed"
+ 16 │ )
+ 17 │ 
+ 18 │ // OpenStatuses are the states before a final result.
+ 19 │ var OpenStatuses = []DeliveryStatus{Pending, Sending, Unknown, ProviderSent}
+ 20 │ 
+ 21 │ const (
+ 22 │ 	// ReasonRetry marks a pending delivery that was tried before.
+ 23 │ 	ReasonRetry = "retry"
+ 24 │ 	// ReasonNoResult is the only reason of an unconfirmed delivery.
+ 25 │ 	ReasonNoResult = "no_result"
+ 26 │ )
+ 27 │ 
+ 28 │ // SkipReason and FailReason are separate types, so a failure cannot carry a reason for skipping.
+ 29 │ type (
+ 30 │ 	SkipReason string
+ 31 │ 	FailReason string
+ 32 │ )
+ 33 │ 
+ 34 │ const (
+ 35 │ 	ConsentRevoked SkipReason = "consent_revoked"
+ 36 │ 	RuleMismatch   SkipReason = "rule_mismatch"
+ 37 │ 	AddressBlocked SkipReason = "address_blocked"
+ 38 │ 	ChannelStopped SkipReason = "cancelled"
+ 39 │ 
+ 40 │ 	RecipientRejected  FailReason = "recipient_rejected"
+ 41 │ 	UnresolvedVariable FailReason = "unresolved_variable"
+ 42 │ 	Landline           FailReason = "landline"
+ 43 │ 	InvalidFormat      FailReason = "invalid_format"
+ 44 │ 	UnknownNumber      FailReason = "unknown_number"
+ 45 │ 	MailboxNotFound    FailReason = "mailbox_not_found"
+ 46 │ 	MailboxFull        FailReason = "mailbox_full"
+ 47 │ 	Unreachable        FailReason = "unreachable"
+ 48 │ 	ContentRejected    FailReason = "content_rejected"
+ 49 │ 	UnrecognizedError  FailReason = "unrecognized_error"
+ 50 │ 	Expired            FailReason = "expired"
+ 51 │ 	UnknownOutcome     FailReason = "unknown_outcome"
+ 52 │ )
+ 53 │ 
+ 54 │ // The provider is asked about a message without a result after these times.
+ 55 │ const (
+ 56 │ 	smsFirstCheck     = 5 * time.Minute
+ 57 │ 	emailFirstCheck   = 15 * time.Minute
+ 58 │ 	unknownFirstCheck = 10 * time.Second
+ 59 │ )
+ 60 │ 
+ 61 │ // Delivery is one message to one person. Methods return the next state and change nothing else.
+ 62 │ type Delivery struct {
+ 63 │ 	ID                DeliveryID
+ 64 │ 	CustomerID        CustomerID
+ 65 │ 	Status            DeliveryStatus
+ 66 │ 	Reason            string
+ 67 │ 	Attempts          int // accepted by the provider
+ 68 │ 	AmbiguousAttempts int // unanswered and not found at the provider
+ 69 │ 	NotFoundAnswers   int // questions about this batch the provider answered with nothing
+ 70 │ 	NextAttemptAt     *time.Time
+ 71 │ 	BatchID           *BatchID
+ 72 │ 	ProviderSentAt    *time.Time
+ 73 │ 	NextCheckAt       *time.Time
+ 74 │ }
+ 75 │ 
+ 76 │ func (d Delivery) become(status DeliveryStatus, reason string) Delivery {
+ 77 │ 	d.Status, d.Reason, d.NextAttemptAt, d.NextCheckAt = status, reason, nil, nil
+ 78 │ 	return d
+ 79 │ }
+ 80 │ 
+ 81 │ func (d Delivery) Skipped(reason SkipReason) Delivery { return d.become(Skipped, string(reason)) }
+ 82 │ func (d Delivery) Failed(reason FailReason) Delivery  { return d.become(Failed, string(reason)) }
+ 83 │ 
+ 84 │ func (d Delivery) claimed(batch BatchID) Delivery {
+ 85 │ 	d = d.become(Sending, "")
+ 86 │ 	d.BatchID, d.NotFoundAnswers = &batch, 0
+ 87 │ 	return d
+ 88 │ }
+ 89 │ 
+ 90 │ func (d Delivery) accepted(channel Channel, now time.Time) Delivery {
+ 91 │ 	d = d.become(ProviderSent, "")
+ 92 │ 	wait := smsFirstCheck
+ 93 │ 	if channel == Email {
+ 94 │ 		wait = emailFirstCheck
+ 95 │ 	}
+ 96 │ 	d.Attempts++
+ 97 │ 	d.ProviderSentAt, d.NextCheckAt = &now, new(now.Add(wait))
+ 98 │ 	return d
+ 99 │ }
+100 │ 
+101 │ // isFinal tells whether no result can change the delivery any more.
+102 │ func (d Delivery) isFinal() bool {
+103 │ 	return d.Status == Delivered || d.Status == Failed || d.Status == Skipped
+104 │ }
+105 │ 
+106 │ // confirmed counts the attempt when a result arrives before our own note of the acceptance.
+107 │ func (d Delivery) confirmed(now time.Time) Delivery {
+108 │ 	if d.Status == Sending || d.Status == Unknown {
+109 │ 		d.Attempts++
+110 │ 		d.ProviderSentAt = &now
+111 │ 	}
+112 │ 	return d
+113 │ }
+114 │ 
+115 │ func (d Delivery) unanswered(now time.Time) Delivery {
+116 │ 	d = d.become(Unknown, "")
+117 │ 	d.NextCheckAt = new(now.Add(unknownFirstCheck))
+118 │ 	return d
+119 │ }
+120 │ 
+121 │ // returned puts back a person whose message certainly did not go out. No attempt is used up. Nobody
+122 │ // waits on a channel that has stopped.
+123 │ func (d Delivery) returned(ch CampaignChannel, now time.Time) Delivery {
+124 │ 	if !ch.IsSending() {
+125 │ 		return d.Skipped(ChannelStopped)
+126 │ 	}
+127 │ 	if d.Attempts+d.AmbiguousAttempts == 0 {
+128 │ 		return d.become(Pending, "")
+129 │ 	}
+130 │ 	d = d.become(Pending, ReasonRetry)
+131 │ 	d.NextAttemptAt = &now
+132 │ 	return d
+133 │ }
+134 │ 
+135 │ // StatusCount is one counter of a campaign channel.
+136 │ type StatusCount struct {
+137 │ 	Status DeliveryStatus
+138 │ 	Reason string
+139 │ 	Count  int64
+140 │ }
+  1 │ package domain
+  2 │ 
+  3 │ import (
+  4 │ 	"slices"
+  5 │ 	"time"
+  6 │ )
+  7 │ 
+  8 │ type ResultStatus string
+  9 │ 
+ 10 │ const (
+ 11 │ 	ResultSent        ResultStatus = "sent" // the provider knows the message but not its end
+ 12 │ 	ResultDelivered   ResultStatus = "delivered"
+ 13 │ 	ResultUndelivered ResultStatus = "undelivered"
+ 14 │ 	ResultFailed      ResultStatus = "failed"
+ 15 │ 	ResultDeferred    ResultStatus = "deferred"
+ 16 │ 	ResultSpamReport  ResultStatus = "spamreport"
+ 17 │ )
+ 18 │ 
+ 19 │ // Result is what the provider reports about one message, by webhook or when asked.
+ 20 │ type Result struct {
+ 21 │ 	Delivery DeliveryID
+ 22 │ 	Batch    BatchID
+ 23 │ 	Status   ResultStatus
+ 24 │ 	Code     string // the provider's error code, empty without an error
+ 25 │ }
+ 26 │ 
+ 27 │ const codeStop = "21610"
+ 28 │ 
+ 29 │ // failReasons gives the provider's codes a meaning. Everything else is unrecognized.
+ 30 │ var failReasons = map[Channel]map[string]FailReason{
+ 31 │ 	SMS: {
+ 32 │ 		"30003": Unreachable, "30005": UnknownNumber, "30006": Landline, "30007": ContentRejected,
+ 33 │ 		"21211": InvalidFormat, "21614": InvalidFormat,
+ 34 │ 	},
+ 35 │ 	Email: {
+ 36 │ 		"5.1.1": MailboxNotFound, "5.1.3": InvalidFormat, "5.2.2": MailboxFull, "5.7.1": ContentRejected,
+ 37 │ 	},
+ 38 │ }
+ 39 │ 
+ 40 │ // IsAddressFault tells whether the address itself is the reason, so the next campaign fails too (D45).
+ 41 │ func (r FailReason) IsAddressFault() bool {
+ 42 │ 	return slices.Contains([]FailReason{Landline, InvalidFormat, UnknownNumber, MailboxNotFound}, r)
+ 43 │ }
+ 44 │ 
+ 45 │ // NeedsSecondCampaign tells whether one failure is not enough to close the address.
+ 46 │ func (r FailReason) NeedsSecondCampaign() bool { return r == UnknownNumber }
+ 47 │ 
+ 48 │ // AddressFault is a permanent error of one person's address.
+ 49 │ type AddressFault struct {
+ 50 │ 	CustomerID CustomerID
+ 51 │ 	Reason     FailReason
+ 52 │ 	Code       string
+ 53 │ }
+ 54 │ 
+ 55 │ // ResultEffects is everything a set of results changes in one campaign channel.
+ 56 │ type ResultEffects struct {
+ 57 │ 	Rows        []Delivery // all rows, changed or not
+ 58 │ 	OptOuts     []CustomerID
+ 59 │ 	Faults      []AddressFault
+ 60 │ 	Reached     []CustomerID // a delivery proves that the address works
+ 61 │ 	Unknown     []Result     // results with a code we do not know
+ 62 │ 	Applied     int
+ 63 │ 	NeedsRetry  bool
+ 64 │ 	FailedBatch []BatchID // batches in which somebody failed now
+ 65 │ }
+ 66 │ 
+ 67 │ // ApplyResults decides what results mean for the rows they belong to. Results come late, twice and in
+ 68 │ // any order, so each one is judged against the state it finds.
+ 69 │ func ApplyResults(ch CampaignChannel, rows []Delivery, results []Result, waits []time.Duration, now time.Time) ResultEffects {
+ 70 │ 	e := ResultEffects{Rows: slices.Clone(rows)}
+ 71 │ 	position := make(map[DeliveryID]int, len(rows))
+ 72 │ 	for i, d := range rows {
+ 73 │ 		position[d.ID] = i
+ 74 │ 	}
+ 75 │ 	for _, r := range results {
+ 76 │ 		if i, ok := position[r.Delivery]; ok {
+ 77 │ 			e.apply(ch, &e.Rows[i], r, waits, now)
+ 78 │ 		}
+ 79 │ 	}
+ 80 │ 	return e
+ 81 │ }
+ 82 │ 
+ 83 │ func (e *ResultEffects) apply(ch CampaignChannel, d *Delivery, r Result, waits []time.Duration, now time.Time) {
+ 84 │ 	// Whoever does not want messages is heard whatever became of the message.
+ 85 │ 	isStop := r.Code == codeStop && ch.state.Channel == SMS && (r.Status == ResultUndelivered || r.Status == ResultFailed)
+ 86 │ 	if isStop || r.Status == ResultSpamReport {
+ 87 │ 		e.OptOuts = append(e.OptOuts, d.CustomerID)
+ 88 │ 	}
+ 89 │ 	switch r.Status {
+ 90 │ 	case ResultSent, ResultDeferred:
+ 91 │ 		if d.Status == Unknown && *d.BatchID == r.Batch {
+ 92 │ 			*d = d.accepted(ch.state.Channel, now)
+ 93 │ 		}
+ 94 │ 		return
+ 95 │ 	case ResultSpamReport:
+ 96 │ 		return
+ 97 │ 	case ResultDelivered:
+ 98 │ 		if d.isFinal() {
+ 99 │ 			return
+100 │ 		}
+101 │ 		*d = d.confirmed(now).become(Delivered, "")
+102 │ 		e.Reached = append(e.Reached, d.CustomerID)
+103 │ 		e.Applied++
+104 │ 		return
+105 │ 	case ResultUndelivered, ResultFailed:
+106 │ 	}
+107 │ 	// A failure counts only for the attempt it belongs to, and only once.
+108 │ 	if d.isFinal() || d.Status == Pending || d.BatchID == nil || *d.BatchID != r.Batch {
+109 │ 		return
+110 │ 	}
+111 │ 	e.Applied++
+112 │ 	if isStop {
+113 │ 		*d = d.confirmed(now).Skipped(ConsentRevoked)
+114 │ 		return
+115 │ 	}
+116 │ 	reason, isKnown := failReasons[ch.state.Channel][r.Code]
+117 │ 	if !isKnown {
+118 │ 		reason = UnrecognizedError
+119 │ 		e.Unknown = append(e.Unknown, r)
+120 │ 	}
+121 │ 	if reason.IsAddressFault() {
+122 │ 		e.Faults = append(e.Faults, AddressFault{CustomerID: d.CustomerID, Reason: reason, Code: r.Code})
+123 │ 	}
+124 │ 	isLate := d.Status == Unconfirmed
+125 │ 	*d = d.confirmed(now)
+126 │ 	if reason == Unreachable && ch.IsSending() && !isLate && d.Attempts <= len(waits) {
+127 │ 		wait := waits[d.Attempts-1]
+128 │ 		*d = d.become(Pending, ReasonRetry)
+129 │ 		d.NextAttemptAt = new(now.Add(wait))
+130 │ 		e.NeedsRetry = true
+131 │ 		return
+132 │ 	}
+133 │ 	*d = d.Failed(reason)
+134 │ 	if !slices.Contains(e.FailedBatch, r.Batch) {
+135 │ 		e.FailedBatch = append(e.FailedBatch, r.Batch)
+136 │ 	}
+137 │ }
+138 │ 
+139 │ // JudgeBatch reacts to a batch in which everybody failed for the same reason. After the first delivery
+140 │ // the text is known to be fine, and only the user may stop the channel.
+141 │ func JudgeBatch(counts []StatusCount, reason FailReason) (cancel *CancelReason, pause *Interruption) {
+142 │ 	isWaiting := false
+143 │ 	for _, c := range counts {
+144 │ 		if c.Status == Delivered && c.Count > 0 {
+145 │ 			return nil, nil
+146 │ 		}
+147 │ 		isWaiting = isWaiting || c.Status == Pending && c.Count > 0
+148 │ 	}
+149 │ 	switch {
+150 │ 	case reason == ContentRejected:
+151 │ 		return new(CancelledContent), nil
+152 │ 	case reason == UnrecognizedError && isWaiting:
+153 │ 		return nil, &Interruption{Reason: PausedUnavailable, AtLeast: unclearPause}
+154 │ 	default:
+155 │ 		return nil, nil
+156 │ 	}
+157 │ }
+158 │ 
+159 │ const (
+160 │ 	// Messages still without a result after this time stay unconfirmed.
+161 │ 	smsGiveUp    = time.Hour
+162 │ 	emailGiveUp  = 72 * time.Hour
+163 │ 	longestCheck = time.Hour
+164 │ 	askAgain     = 50 * time.Second // due again in the next minute's run
+165 │ )
+166 │ 
+167 │ // Asked is a message of a batch after the provider was asked about it and its answer was applied.
+168 │ func (d Delivery) Asked(ch CampaignChannel, isAnswered bool, now time.Time) Delivery {
+169 │ 	switch d.Status {
+170 │ 	case ProviderSent:
+171 │ 		return d.checked(ch.state.Channel, isAnswered, now)
+172 │ 	case Unknown:
+173 │ 		if isAnswered {
+174 │ 			return d.notFound(ch, now)
+175 │ 		}
+176 │ 		return d.unheard(now)
+177 │ 	default:
+178 │ 		return d
+179 │ 	}
+180 │ }
+181 │ 
+182 │ const (
+183 │ 	questionsUntilLost = 2
+184 │ 	mostResends        = 2
+185 │ 	unknownGiveUp      = time.Hour
+186 │ )
+187 │ 
+188 │ // notFound is an unclear message the provider does not know. It may only be late, so it is asked about
+189 │ // twice before the message goes out again.
+190 │ func (d Delivery) notFound(ch CampaignChannel, now time.Time) Delivery {
+191 │ 	if d.NotFoundAnswers++; d.NotFoundAnswers < questionsUntilLost {
+192 │ 		d.NextCheckAt = new(now.Add(unknownFirstCheck))
+193 │ 		return d
+194 │ 	}
+195 │ 	if d.AmbiguousAttempts++; d.AmbiguousAttempts > mostResends {
+196 │ 		return d.Failed(UnknownOutcome)
+197 │ 	}
+198 │ 	return d.returned(ch, now)
+199 │ }
+200 │ 
+201 │ // unheard is an unclear message after a question without an answer. Without one it is never sent again.
+202 │ func (d Delivery) unheard(now time.Time) Delivery {
+203 │ 	sent := d.BatchID.Time()
+204 │ 	end := sent.Add(unknownGiveUp)
+205 │ 	if !now.Before(end) {
+206 │ 		return d.become(Unconfirmed, ReasonNoResult)
+207 │ 	}
+208 │ 	next := now.Add(max(unknownFirstCheck, now.Sub(sent)))
+209 │ 	if next.After(end) {
+210 │ 		next = end
+211 │ 	}
+212 │ 	d.NextCheckAt = &next
+213 │ 	return d
+214 │ }
+215 │ 
+216 │ // checked is a message without a result after the provider was asked. The time between two answered
+217 │ // questions doubles; an unanswered one is asked again soon. The last one falls on the moment we give up.
+218 │ func (d Delivery) checked(channel Channel, isAnswered bool, now time.Time) Delivery {
+219 │ 	first, giveUp := smsFirstCheck, smsGiveUp
+220 │ 	if channel == Email {
+221 │ 		first, giveUp = emailFirstCheck, emailGiveUp
+222 │ 	}
+223 │ 	end := d.ProviderSentAt.Add(giveUp)
+224 │ 	if !now.Before(end) {
+225 │ 		return d.become(Unconfirmed, ReasonNoResult)
+226 │ 	}
+227 │ 	wait := askAgain
+228 │ 	if isAnswered {
+229 │ 		wait = min(now.Sub(*d.ProviderSentAt)+first, longestCheck)
+230 │ 	}
+231 │ 	next := now.Add(wait)
+232 │ 	if next.After(end) {
+233 │ 		next = end
+234 │ 	}
+235 │ 	d.NextCheckAt = &next
+236 │ 	return d
+237 │ }
+238 │ 
+239 │ // ExpireAfter is how long after the launch people wait for their first or next attempt.
+240 │ const ExpireAfter = 24 * time.Hour

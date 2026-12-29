@@ -1,0 +1,1081 @@
+package river
+
+import (
+	"context"
+	"encoding/json/v2"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivertype"
+	"github.com/riverqueue/rivercontrib/otelriver"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
+	"go.uber.org/zap/exp/zapslog"
+	"go.uber.org/zap/zapcore"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// Client runs jobs.
+type Client = river.Client[pgx.Tx]
+
+// ClientOptions are the values tests change. The zero value of a duration keeps the real one.
+type ClientOptions struct {
+	Workers      *river.Workers
+	Periodic     []*river.PeriodicJob
+	RescueAfter  time.Duration
+	PollInterval time.Duration
+}
+
+func NewClient(pool *pgxpool.Pool, log *zap.Logger, o ClientOptions) (*Client, error) {
+	if o.RescueAfter == 0 {
+		o.RescueAfter = SendRescueAfter
+	}
+	const defaultWorkers, aiWorkers = 8, 8
+	queues := map[string]river.QueueConfig{
+		QueueDefault: {MaxWorkers: defaultWorkers},
+		QueueAI:      {MaxWorkers: aiWorkers},
+	}
+	for _, channel := range domain.Channels {
+		queues[SendQueue(channel)] = river.QueueConfig{MaxWorkers: 1}
+	}
+	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
+		Schema:               Schema,
+		Workers:              o.Workers,
+		Queues:               queues,
+		PeriodicJobs:         o.Periodic,
+		JobTimeout:           defaultTimeout,
+		RescueStuckJobsAfter: o.RescueAfter,
+		FetchPollInterval:    o.PollInterval,
+		RetryPolicy:          retryPolicy{},
+		// Order matters: the parent must be set before otelriver opens its span, and the error is
+		// logged inside that span.
+		Middleware: append([]rivertype.Middleware{&parentFromJob{}}, append(tracing(), &errorLog{log: log})...),
+		Logger:     Logger(log),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("creating river client: %w", err)
+	}
+	return client, nil
+}
+
+// Run works jobs until ctx ends, then lets the running ones finish.
+func Run(ctx context.Context, client *Client, drain time.Duration) error {
+	if err := client.Start(context.WithoutCancel(ctx)); err != nil {
+		return fmt.Errorf("starting river: %w", err)
+	}
+	select {
+	case <-ctx.Done():
+	case <-client.Stopped():
+		return fmt.Errorf("river stopped on its own")
+	}
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), drain)
+	defer cancel()
+	if err := client.Stop(stopCtx); err == nil {
+		return nil
+	}
+	const forced = 5 * time.Second
+	killCtx, cancelKill := context.WithTimeout(context.WithoutCancel(ctx), forced)
+	defer cancelKill()
+	if err := client.StopAndCancel(killCtx); err != nil {
+		return fmt.Errorf("stopping river: %w", err)
+	}
+	return nil
+}
+
+// retryPolicy waits 2, 4, 8… and at most 30 seconds.
+type retryPolicy struct{}
+
+func (retryPolicy) NextRetry(job *rivertype.JobRow) time.Time {
+	const longest = 30 * time.Second
+	wait := longest
+	if failures := len(job.Errors) + 1; failures < 5 {
+		wait = min(longest, time.Second<<failures)
+	}
+	return time.Now().Add(wait)
+}
+
+func tracing() []rivertype.Middleware {
+	return []rivertype.Middleware{otelriver.NewMiddleware(&otelriver.MiddlewareConfig{
+		EnableTracePropagation: true, EnableWorkSpanJobKindSuffix: true,
+	})}
+}
+
+// parentFromJob puts a job into the trace of the request that inserted it. Send jobs follow each
+// other for hours, so each of them keeps its own trace.
+type parentFromJob struct{ river.MiddlewareDefaults }
+
+func (*parentFromJob) Work(ctx context.Context, job *rivertype.JobRow, next func(context.Context) error) error {
+	ctx = obs.With(ctx, obs.Job(job.ID))
+	if job.Kind == (SendArgs{}).Kind() || job.Kind == (ProcessWebhooksArgs{}).Kind() {
+		return next(ctx)
+	}
+	var metadata struct {
+		Traceparent string `json:"traceparent"`
+	}
+	if err := json.Unmarshal(job.Metadata, &metadata); err != nil {
+		return next(ctx)
+	}
+	parent := propagation.TraceContext{}.Extract(ctx, propagation.MapCarrier{"traceparent": metadata.Traceparent})
+	if trace.SpanContextFromContext(parent).IsSampled() {
+		ctx = parent
+	}
+	return next(ctx)
+}
+
+// errorLog logs a failed job once, inside its trace. River's own line has no trace.
+type errorLog struct {
+	river.MiddlewareDefaults
+	log *zap.Logger
+}
+
+func (m *errorLog) Work(ctx context.Context, job *rivertype.JobRow, next func(context.Context) error) error {
+	// River writes this text into the job of a process that died.
+	if n := len(job.Errors); n > 0 && job.Errors[n-1].Error == "Stuck job rescued by JobRescuer" {
+		obs.Count(ctx, obs.RescuedJobs, 1, "kind", job.Kind)
+	}
+	err := next(ctx)
+	if err == nil {
+		return nil
+	}
+	level := zapcore.WarnLevel
+	if job.Attempt >= job.MaxAttempts {
+		level = zapcore.ErrorLevel
+	}
+	m.log.Log(level, "job failed", obs.Ctx(ctx),
+		zap.String("kind", job.Kind), zap.Int("attempt", job.Attempt), zap.Error(err))
+	return err
+}
+
+// Logger gives River a warn-level logger that keeps the context.
+func Logger(log *zap.Logger) *slog.Logger {
+	return slog.New(ctxHandler{zapslog.NewHandler(log.WithOptions(zap.IncreaseLevel(zap.WarnLevel)).Core())})
+}
+
+type ctxHandler struct{ slog.Handler }
+
+func (h ctxHandler) Handle(ctx context.Context, r slog.Record) error {
+	r = r.Clone()
+	r.AddAttrs(slog.Any("ctx", ctx))
+	return h.Handler.Handle(ctx, r)
+}
+func (h ctxHandler) WithAttrs(a []slog.Attr) slog.Handler { return ctxHandler{h.Handler.WithAttrs(a)} }
+func (h ctxHandler) WithGroup(g string) slog.Handler      { return ctxHandler{h.Handler.WithGroup(g)} }
+campaign_test.go  2.9K
+clock_test.go  3.9K
+crash_test.go  2.3K
+dashboard_test.go  6.1K
+e2e_test.go  4.1K
+claude.go  3.3K
+containers.go  6.7K
+proxy.go  1.9K
+package testkit
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// ClaudeReply is one answer of the fake AI provider.
+type ClaudeReply struct {
+	Status     int // 0 means 200 with a stream
+	RetryAfter string
+	Text       string
+	StopReason string // "end_turn" unless set
+	IsCut      bool   // the connection breaks after half of the text
+	Error      string // an error event of this type follows the text
+	Wait       <-chan struct{}
+}
+
+// Tokens reported by every finished fake answer.
+const (
+	ClaudeInput  = 1000
+	ClaudeOutput = 200
+)
+
+// Claude is a local server that speaks the streaming protocol of the real one and counts requests.
+type Claude struct {
+	URL    string
+	mu     sync.Mutex
+	bodies []string
+}
+
+// NewClaude answers the nth request (from 1) with reply.
+func NewClaude(t testing.TB, reply func(n int, body string) ClaudeReply) *Claude {
+	t.Helper()
+	c := &Claude{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		c.mu.Lock()
+		c.bodies = append(c.bodies, string(raw))
+		n := len(c.bodies)
+		c.mu.Unlock()
+		reply(n, string(raw)).write(w, r)
+	}))
+	t.Cleanup(func() { server.CloseClientConnections(); server.Close() })
+	c.URL = server.URL
+	return c
+}
+
+// Requests returns the bodies received so far.
+func (c *Claude) Requests() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.bodies...)
+}
+
+func (a ClaudeReply) write(w http.ResponseWriter, r *http.Request) {
+	if a.Wait != nil {
+		select {
+		case <-a.Wait:
+		case <-r.Context().Done():
+			return
+		}
+	}
+	if a.Status != 0 {
+		if a.RetryAfter != "" {
+			w.Header().Set("Retry-After", a.RetryAfter)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(a.Status)
+		_, _ = fmt.Fprintf(w, `{"type":"error","error":{"type":%q,"message":"secret provider text"}}`, "api_error")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	event := func(name, data string) {
+		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, data)
+		w.(http.Flusher).Flush() //nolint:forcetypeassert // the test server always can
+	}
+	event("message_start", fmt.Sprintf(`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant",`+
+		`"model":"fake","content":[],"stop_reason":null,"usage":{"input_tokens":%d,"output_tokens":1}}}`, ClaudeInput))
+	event("content_block_start", `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`)
+	letters := []rune(a.Text)
+	if a.IsCut {
+		letters = letters[:len(letters)/2]
+	}
+	for len(letters) > 0 {
+		size := min(20, len(letters))
+		piece, _ := json.Marshal(string(letters[:size]))
+		letters = letters[size:]
+		event("content_block_delta", fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":%s}}`, piece))
+	}
+	if a.IsCut {
+		panic(http.ErrAbortHandler)
+	}
+	if a.Error != "" {
+		event("error", fmt.Sprintf(`{"type":"error","error":{"type":%q,"message":"secret provider text"}}`, a.Error))
+		return
+	}
+	event("content_block_stop", `{"type":"content_block_stop","index":0}`)
+	reason := strings.TrimSpace(a.StopReason)
+	if reason == "" {
+		reason = "end_turn"
+	}
+	event("message_delta", fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":%q},"usage":{"output_tokens":%d}}`, reason, ClaudeOutput))
+	event("message_stop", `{"type":"message_stop"}`)
+}
+// Package testkit holds the helpers shared by tests that need real services.
+package testkit
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/wait"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/postgres"
+)
+
+const (
+	postgresImage = "postgres:18.7-alpine"
+	valkeyImage   = "valkey/valkey:9.2.2"
+	startTimeout  = 2 * time.Minute
+)
+
+// Template names a prepared database that tests copy.
+type Template string
+
+const (
+	Empty  Template = "tmpl_empty"  // migrated, no customers
+	Seeded Template = "tmpl_seeded" // migrated, with the 10,000 demo customers
+)
+
+// Every test package runs in its own process, so these are one container per package.
+var (
+	postgresURL = sync.OnceValues(startPostgres)
+	valkeyAddr  = sync.OnceValues(func() (string, error) { return startValkey(context.Background()) })
+	templates   = map[Template]func() error{
+		Empty:  sync.OnceValue(func() error { return buildTemplate(Empty, nil) }),
+		Seeded: sync.OnceValue(func() error { return buildTemplate(Seeded, postgres.Seed) }),
+	}
+)
+
+func startPostgres() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
+	defer cancel()
+	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: testcontainers.ContainerRequest{
+			Image:        postgresImage,
+			ExposedPorts: []string{"5432/tcp"},
+			Env:          map[string]string{"POSTGRES_PASSWORD": "test"},
+			Tmpfs:        map[string]string{"/var/lib/postgresql": "rw"},
+			Cmd: []string{
+				"postgres", "-c", "fsync=off", "-c", "full_page_writes=off", "-c", "synchronous_commit=off",
+				"-c", "max_connections=1000", "-c", "shared_buffers=256MB",
+			},
+			WaitingFor: wait.ForLog("database system is ready to accept connections").WithOccurrence(2),
+		},
+		Started: true,
+	})
+	if err != nil {
+		return "", fmt.Errorf("starting postgres: %w", err)
+	}
+	endpoint, err := postgresEndpoint(ctx, container)
+	if err != nil {
+		return "", fmt.Errorf("finding postgres port: %w", err)
+	}
+	return "postgres://postgres:test@" + endpoint + "/", nil
+}
+
+// postgresEndpoint avoids the published port when the tests run in a container next to Postgres. Docker
+// Desktop drops some of the many new connections that go through its port forwarding.
+func postgresEndpoint(ctx context.Context, container testcontainers.Container) (string, error) {
+	if os.Getenv("TESTCONTAINERS_HOST_OVERRIDE") == "" {
+		return container.PortEndpoint(ctx, "5432/tcp", "")
+	}
+	ip, err := container.ContainerIP(ctx)
+	return net.JoinHostPort(ip, "5432"), err
+}
+
+func startValkey(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, startTimeout)
+	defer cancel()
+	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: testcontainers.ContainerRequest{
+			Image: valkeyImage, ExposedPorts: []string{"6379/tcp"},
+			WaitingFor: wait.ForLog("Ready to accept connections"),
+		},
+		Started: true,
+	})
+	if err != nil {
+		return "", fmt.Errorf("starting valkey: %w", err)
+	}
+	return container.PortEndpoint(ctx, "6379/tcp", "")
+}
+
+func buildTemplate(name Template, seed postgres.Seeder) error {
+	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
+	defer cancel()
+	base, err := postgresURL()
+	if err != nil {
+		return err
+	}
+	if err := onServer(ctx, "CREATE DATABASE "+string(name)); err != nil {
+		return err
+	}
+	pool, err := postgres.Open(ctx, base+string(name))
+	if err != nil {
+		return err
+	}
+	defer pool.Close() // a template cannot be copied while somebody is connected
+	if err := postgres.Migrate(ctx, pool, seed); err != nil {
+		return err
+	}
+	if _, err := pool.Exec(ctx, "VACUUM ANALYZE"); err != nil {
+		return fmt.Errorf("analyzing template: %w", err)
+	}
+	return nil
+}
+
+func onServer(ctx context.Context, sql string) error {
+	base, err := postgresURL()
+	if err != nil {
+		return err
+	}
+	conn, err := pgx.Connect(ctx, base+"postgres")
+	if err != nil {
+		return fmt.Errorf("connecting to postgres: %w", err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if _, err := conn.Exec(ctx, sql); err != nil {
+		return fmt.Errorf("running %q: %w", sql, err)
+	}
+	return nil
+}
+
+// DB is one test's own database.
+type DB struct {
+	*pgxpool.Pool
+	URL string
+}
+
+// NewDB copies a template. The copy is dropped when the test ends.
+func NewDB(t testing.TB, template Template) DB {
+	t.Helper()
+	if err := templates[template](); err != nil {
+		t.Fatal(err)
+	}
+	name := "test_" + strings.ReplaceAll(domain.NewBatchID().String(), "-", "")
+	if err := onServer(t.Context(), "CREATE DATABASE "+name+" TEMPLATE "+string(template)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := onServer(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
+			t.Error(err)
+		}
+	})
+	base, err := postgresURL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := postgres.Open(t.Context(), base+name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return DB{Pool: pool, URL: base + name}
+}
+
+// BlankDB creates a database without any table.
+func BlankDB(t testing.TB) DB {
+	t.Helper()
+	base, err := postgresURL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "blank_" + strings.ReplaceAll(domain.NewBatchID().String(), "-", "")
+	if err := onServer(t.Context(), "CREATE DATABASE "+name); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := postgres.Open(t.Context(), base+name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return DB{Pool: pool, URL: base + name}
+}
+
+// ValkeyAddr returns the package's shared Valkey. Keys hold UUIDs, so tests do not collide.
+func ValkeyAddr(t testing.TB) string {
+	t.Helper()
+	addr, err := valkeyAddr()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return addr
+}
+
+// Query reads one value and fails the test on any error.
+func Query[T any](t testing.TB, db DB, sql string, args ...any) T {
+	t.Helper()
+	var value T
+	if err := db.QueryRow(context.WithoutCancel(t.Context()), sql, args...).Scan(&value); err != nil {
+		t.Fatalf("query %s: %v", sql, err)
+	}
+	return value
+}
+
+// Exec runs one statement and fails the test on any error.
+func Exec(t testing.TB, db DB, sql string, args ...any) int64 {
+	t.Helper()
+	tag, err := db.Exec(t.Context(), sql, args...)
+	if err != nil {
+		t.Fatalf("exec %s: %v", sql, err)
+	}
+	return tag.RowsAffected()
+}
+
+// Eventually polls until check is true. It replaces sleeping for a fixed time.
+func Eventually(t testing.TB, within time.Duration, what string, check func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for !check() {
+		if time.Now().After(deadline) {
+			t.Fatalf("gave up after %v waiting for: %s", within, what)
+		}
+		const interval = 20 * time.Millisecond
+		time.Sleep(interval)
+	}
+}
+package testkit
+
+import (
+	"io"
+	"net"
+	"sync"
+	"testing"
+)
+
+// Proxy stands between a client and a shared container, so one test can cut the connection without
+// disturbing the others. It starts closed.
+type Proxy struct {
+	Addr   string
+	target string
+	mu     sync.Mutex
+	stall  sync.RWMutex // held for writing while nothing may pass
+	listen net.Listener
+	conns  []net.Conn
+}
+
+func NewProxy(t testing.TB, target string) *Proxy {
+	t.Helper()
+	reserved, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &Proxy{Addr: reserved.Addr().String(), target: target}
+	_ = reserved.Close()
+	t.Cleanup(p.Close)
+	return p
+}
+
+// Open starts accepting connections on Addr.
+func (p *Proxy) Open(t testing.TB) {
+	t.Helper()
+	listener, err := net.Listen("tcp", p.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.mu.Lock()
+	p.listen = listener
+	p.mu.Unlock()
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			server, err := net.Dial("tcp", p.target)
+			if err != nil {
+				_ = client.Close()
+				continue
+			}
+			p.mu.Lock()
+			p.conns = append(p.conns, client, server)
+			p.mu.Unlock()
+			go p.pipe(client, server)
+			go p.pipe(server, client)
+		}
+	}()
+}
+
+func (p *Proxy) pipe(to, from net.Conn) {
+	_, _ = io.Copy(stallingWriter{p, to}, from)
+	_ = to.Close()
+	_ = from.Close()
+}
+
+type stallingWriter struct {
+	proxy *Proxy
+	to    io.Writer
+}
+
+func (w stallingWriter) Write(b []byte) (int, error) {
+	w.proxy.stall.RLock()
+	defer w.proxy.stall.RUnlock()
+	return w.to.Write(b)
+}
+
+// Stall lets connections open but nothing through, like a server that hangs, until resume.
+func (p *Proxy) Stall() (resume func()) {
+	p.stall.Lock()
+	return p.stall.Unlock
+}
+
+// Close refuses new connections and cuts the open ones, like a stopped server.
+func (p *Proxy) Close() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.listen != nil {
+		_ = p.listen.Close()
+		p.listen = nil
+	}
+	for _, c := range p.conns {
+		_ = c.Close()
+	}
+	p.conns = nil
+}
+package test
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/postgres"
+	"smart-campaign-composer/internal/infrastructure/valkey"
+	"smart-campaign-composer/internal/test/testkit"
+)
+
+// rescue does what River does a minute after a worker died.
+func (s *stack) rescue() {
+	s.Helper()
+	testkit.Eventually(s, testWait, "the killed worker's session to end", func() bool {
+		return testkit.Query[int](s, s.db, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+			AND (state LIKE 'idle in transaction%' OR cardinality(pg_blocking_pids(pid)) > 0)`) == 0
+	})
+	testkit.Exec(s, s.db, "UPDATE river.river_job SET state = 'available', scheduled_at = now() WHERE state = 'running'")
+}
+
+func (s *stack) receipts() *valkey.Receipts {
+	s.Helper()
+	client, err := valkey.Open(testkit.ValkeyAddr(s), zap.NewNop())
+	if err != nil {
+		s.Fatal(err)
+	}
+	s.Cleanup(client.Close)
+	return valkey.NewReceipts(client)
+}
+
+func batchOf(t testing.TB, p post) domain.BatchID {
+	t.Helper()
+	var id domain.BatchID
+	for text := range p.batches {
+		if err := id.UnmarshalText([]byte(text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return id
+}
+
+func (s *stack) completes(id string) {
+	s.Helper()
+	testkit.Eventually(s, 2*testWait, "the campaign to complete", func() bool { return s.visitorStatus(id) == "completed" })
+}
+
+// A worker is killed at every step of a turn. Everybody gets exactly one message in the end; the common
+// check of every test looks at that too.
+func TestCrash_KilledSenderLosesNobody(t *testing.T) {
+	t.Parallel()
+	const size = 130
+	for name, tt := range map[string]struct {
+		// kill waits for the moment and ends the worker.
+		kill    func(s *stack, kill func())
+		asks    bool // the provider has to be asked
+		script  fields
+		isBlind bool // no receipt can be written
+	}{
+		"after choosing": {kill: func(s *stack, kill func()) {
+			release := s.hold("SELECT 1 FROM campaign_channels FOR UPDATE")
+			s.begin()
+			s.waitForBlocked()
+			kill()
+			release()
+		}},
+		"after claiming": {asks: true, kill: func(s *stack, kill func()) {
+			s.provider.hold()
+			s.begin()
+			s.provider.waitForRequests(1)
+			kill()
+			s.provider.open()
+		}},
+		"after the acceptance": {asks: true, script: fields{"webhooks": fields{"delay_ms": 8000}, "responses": []fields{{"status": 202, "no_reply": true}}}, kill: func(s *stack, kill func()) {
+			s.begin()
+			testkit.Eventually(s, testWait, "the acceptance", func() bool { return len(s.provider.messages()) == domain.TurnSize })
+			kill()
+		}},
+		"while saving":                   {kill: killWhileSaving(true)},
+		"while saving without a receipt": {asks: true, isBlind: true, kill: killWhileSaving(false)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := sendStack(t)
+			script := tt.script
+			if script == nil {
+				script = fields{}
+			}
+			s.provider.scenario(domain.SMS, script)
+			s.pause(domain.SMS) // the timer must not start before the test is ready
+			id := s.addCampaign(people{domain.SMS: size})
+			cache := testkit.ValkeyAddr(t)
+			if tt.isBlind {
+				cache = "127.0.0.1:1"
+			}
+			process := startSelf(t, "worker", dbEnv+"="+s.db.URL, valkeyEnv+"="+cache, aiEnv+"=http://127.0.0.1:1", sendEnv+"="+s.provider.URL)
+			testkit.Eventually(t, testWait, "the worker to run", func() bool {
+				return testkit.Query[int](t, s.db, "SELECT count(*) FROM river.river_job WHERE kind = 'periodic.cleanup' AND state = 'completed'") > 0
+			})
+			tt.kill(s, func() { kill(process) })
+			s.rescue()
+			s.work()
+			if tt.asks {
+				testkit.Eventually(t, testWait, "the provider's word", func() bool {
+					s.hurry()
+					return s.provider.lookups() > 0 && s.count("status IN ('sending', 'unknown')") == 0
+				})
+			}
+			s.completes(id)
+			if n := s.count("status = 'delivered' AND attempts = 1"); n != size {
+				t.Errorf("%d people reached", n)
+			}
+			if asked := s.provider.lookups(); (asked > 0) != tt.asks {
+				t.Errorf("the provider was asked %d times", asked)
+			}
+			if got := len(s.provider.messages()); got != size {
+				t.Errorf("%d messages for %d people", got, size)
+			}
+		})
+	}
+}
+
+// wake starts the chain of every channel.
+func (s *stack) wake() {
+	s.Helper()
+	for _, channel := range domain.Channels {
+		if _, err := s.store().WakeChannel(s.Context(), channel); err != nil {
+			s.Fatal(err)
+		}
+	}
+}
+
+// begin ends the pause of a test and starts the chains.
+func (s *stack) begin() {
+	s.Helper()
+	testkit.Exec(s, s.db, "UPDATE channel_state SET paused_until = NULL, pause_reason = NULL")
+	s.wake()
+}
+
+// killWhileSaving stops the worker between the provider's answer and its commit. The results come late, so
+// nothing but a receipt or a question can tell what happened.
+func killWhileSaving(hasReceipt bool) func(*stack, func()) {
+	return func(s *stack, kill func()) {
+		s.Helper()
+		s.provider.scenario(domain.SMS, fields{"webhooks": fields{"delay_ms": 8000}})
+		next := s.provider.hold()
+		s.begin()
+		batch := batchOf(s, s.provider.waitForRequests(1)[0])
+		release := s.hold("LOCK TABLE campaign_stats IN SHARE MODE")
+		next()
+		s.waitForBlocked()
+		if receipts := s.receipts(); hasReceipt {
+			testkit.Eventually(s, testWait, "the receipt", func() bool {
+				_, isFound, err := receipts.Find(s.Context(), batch)
+				return err == nil && isFound
+			})
+		}
+		if s.count("status = 'provider_sent'") != 0 {
+			s.Fatal("the result is saved already")
+		}
+		kill()
+		s.provider.open()
+		release()
+	}
+}
+
+func TestCrash_RestartedRunLeavesFinishedPeopleAlone(t *testing.T) {
+	t.Parallel()
+	s, _ := acceptedStack(t, people{domain.Email: 20})
+	testkit.Exec(t, s.db, "UPDATE deliveries SET status = 'delivered', next_check_at = NULL WHERE id IN (SELECT id FROM deliveries ORDER BY id LIMIT 5)")
+	testkit.Exec(t, s.db, "UPDATE campaign_stats SET count = 15 WHERE status = 'provider_sent'")
+	testkit.Exec(t, s.db, "INSERT INTO campaign_stats (campaign_id, channel, status, count) SELECT campaign_id, channel, 'delivered', 5 FROM campaign_channels")
+	testkit.Exec(t, s.db, "UPDATE river.river_job SET state = 'available', finalized_at = NULL, scheduled_at = now() WHERE id = (SELECT max(id) FROM river.river_job WHERE kind = 'delivery.send')")
+	s.work()
+	s.waitForChainEnd(domain.Email)
+	if posts, asked := len(s.provider.requests()), s.provider.lookups(); posts != 1 || asked != 0 {
+		t.Errorf("%d requests and %d questions", posts, asked)
+	}
+}
+
+func TestCrash_ReceiptOfAnOlderAttemptIsNoProof(t *testing.T) {
+	t.Parallel()
+	s := sendStack(t)
+	s.options.messagesPerPerson = 2
+	s.provider.scenario(domain.SMS, fields{"webhooks": fields{"drop": true}, "responses": []fields{{"status": 202}, {"status": 500}}})
+	stop := s.work()
+	id := s.sending(people{domain.SMS: 5})
+	s.waitForStatus(id, domain.ProviderSent)
+	first := batchOf(t, s.provider.requests()[0])
+	if _, isFound, err := s.receipts().Find(t.Context(), first); err != nil || !isFound {
+		t.Fatalf("the first attempt left no receipt: %v", err)
+	}
+	stop()
+	// The phone was off, and the second attempt gets no usable answer.
+	testkit.Exec(t, s.db, "UPDATE deliveries SET status = 'pending', reason = 'retry', next_check_at = NULL, next_attempt_at = now()")
+	testkit.Exec(t, s.db, "UPDATE campaign_stats SET status = 'pending', reason = 'retry' WHERE count > 0")
+	s.wake()
+	s.work()
+	s.provider.waitForRequests(2)
+	testkit.Eventually(t, testWait, "the second attempt to stay unclear", func() bool { return s.count("status = 'unknown' AND attempts = 1 AND batch_id <> $1", first) == 5 })
+	testkit.Eventually(t, testWait, "a question to the provider", func() bool { return s.provider.lookups() > 0 })
+}
+
+func TestValkey_SendingDoesNotNeedIt(t *testing.T) {
+	t.Parallel()
+	for name, breaks := range map[string]bool{"stopped": false, "hanging": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := sendStack(t)
+			proxy := testkit.NewProxy(t, testkit.ValkeyAddr(t))
+			proxy.Open(t)
+			s.options.cache = proxy.Addr
+			stop := s.work()
+			s.waitForStatus(s.sending(people{domain.SMS: 1}), domain.ProviderSent) // the connection works
+			if breaks {
+				defer proxy.Stall()()
+			} else {
+				proxy.Close()
+			}
+			before := len(s.provider.requests())
+			id := s.sending(people{domain.SMS: 500})
+			s.waitForStatus(id, domain.ProviderSent)
+			posts, accepted := s.provider.requests()[before:], 0
+			for _, p := range posts {
+				if p.status == http.StatusAccepted {
+					accepted++
+				}
+			}
+			const longest = 6 * time.Second // four slots of 1.05 seconds, and one that a busy computer missed
+			// A jump of the clock may get a request refused. The pause after it says nothing about Valkey.
+			wasPaused := accepted < len(posts)
+			if took := posts[len(posts)-1].at.Sub(posts[0].at); accepted != 5 || took > longest && !wasPaused {
+				t.Errorf("%d of %d requests were accepted in %v", accepted, len(posts), took)
+			}
+			if !strings.Contains(s.logged.String(), "receipt not written") {
+				t.Error("the lost receipts are not logged")
+			}
+			stop()
+		})
+	}
+}
+
+func (s *stack) dbURL() *url.URL {
+	s.Helper()
+	parsed, err := url.Parse(s.db.URL)
+	if err != nil {
+		s.Fatal(err)
+	}
+	return parsed
+}
+
+// hurry makes the next question due.
+func (s *stack) hurry() {
+	s.Helper()
+	testkit.Exec(s, s.db, "UPDATE deliveries SET next_check_at = now() WHERE status = 'unknown'")
+	s.wake()
+}
+
+func TestUnclear_AcceptedWithoutAnAnswerIsFound(t *testing.T) {
+	t.Parallel()
+	s := sendStack(t)
+	// Pages of 50, and the second page of the first question fails.
+	s.provider.scenario(domain.SMS, fields{"webhooks": fields{"delay_ms": 3_600_000}, "responses": []fields{{"status": 202, "no_reply": true}},
+		"queries": fields{"max_page_size": 50, "responses": []fields{{"status": 200}, {"status": 503}, {"status": 404}}}})
+	s.work()
+	id := s.sending(people{domain.SMS: 100})
+	testkit.Eventually(t, testWait, "the request to end without an answer", func() bool { return s.count("status = 'unknown'") == 100 })
+	if n := s.count("next_check_at > now() + interval '8 seconds'"); n != 100 {
+		t.Errorf("%d people are asked about after ten seconds", n)
+	}
+	for _, questions := range []int{2, 3} {
+		s.hurry()
+		testkit.Eventually(t, testWait, "a failed question", func() bool { return s.provider.lookups() == questions })
+		testkit.Eventually(t, testWait, "its note", func() bool {
+			return s.count("status = 'unknown' AND not_found_answers = 0 AND next_check_at > now()") == 100
+		})
+	}
+	s.hurry()
+	s.waitForStatus(id, domain.ProviderSent)
+	if n := len(s.provider.requests()); n != 1 || s.count("attempts = 1") != 100 {
+		t.Errorf("%d requests", n)
+	}
+}
+
+func TestUnclear_LostMessageGoesOutTwiceMoreAtMost(t *testing.T) {
+	t.Parallel()
+	s := sendStack(t)
+	s.provider.scenario(domain.Email, fields{"responses": []fields{{"status": 500}, {"status": 502}, {"status": 504}}})
+	before := counted(t, "scc_possible_duplicates", attribute.String("channel", "email"))
+	s.work()
+	id := s.sending(people{domain.Email: 7})
+	for resends := range 3 {
+		s.provider.waitForRequests(resends + 1)
+		for asked := range 2 {
+			testkit.Eventually(t, testWait, "the unclear answer", func() bool {
+				return s.count("status = 'unknown' AND ambiguous_attempts = $1 AND not_found_answers = $2", resends, asked) == 7
+			})
+			if n := len(s.provider.requests()); n != resends+1 {
+				t.Fatalf("%d requests after %d questions", n, asked)
+			}
+			s.hurry()
+		}
+	}
+	s.completes(id)
+	if n := s.count("status = 'failed' AND reason = 'unknown_outcome' AND attempts = 0"); n != 7 || len(s.provider.requests()) != 3 {
+		t.Errorf("%d people failed after %d requests", n, len(s.provider.requests()))
+	}
+	if n := counted(t, "scc_possible_duplicates", attribute.String("channel", "email")) - before; n < 14 {
+		t.Errorf("%d possible duplicates counted, want 14", n)
+	}
+}
+
+func TestUnclear_ResultWhileWaitingIsEnough(t *testing.T) {
+	t.Parallel()
+	s := sendStack(t)
+	s.provider.scenario(domain.SMS, fields{"webhooks": fields{"drop": true}, "responses": []fields{{"status": 500}}})
+	s.work()
+	id := s.sending(people{domain.SMS: 2})
+	testkit.Eventually(t, testWait, "the unclear answer", func() bool { return s.count("status = 'unknown'") == 2 })
+	rows := s.rows("true")
+	s.webhook(domain.SMS, toJSON(t, []fields{resultEvent("a", rows[0], "delivered", ""), resultEvent("b", rows[1], "undelivered", "30006")}), time.Now())
+	s.completes(id)
+	s.waitForChainEnd(domain.SMS)
+	if n := len(s.provider.requests()); n != 1 || s.count("status = 'delivered'") != 1 || s.count("reason = 'landline'") != 1 {
+		t.Errorf("%d requests", n)
+	}
+}
+
+func TestUnclear_AnHourWithoutAnAnswerEndsIt(t *testing.T) {
+	t.Parallel()
+	s := sendStack(t)
+	s.provider.scenario(domain.Email, fields{"webhooks": fields{"drop": true}, "responses": []fields{{"status": 500}},
+		"queries": fields{"responses": []fields{{"status": 503}, {"status": 503}, {"status": 503}, {"status": 503}}}})
+	s.work()
+	id := s.sending(people{domain.Email: 3})
+	testkit.Eventually(t, testWait, "the unclear answer", func() bool { return s.count("status = 'unknown'") == 3 })
+	s.hurry()
+	testkit.Eventually(t, testWait, "the first question", func() bool { return s.provider.lookups() == 1 })
+	if s.count("status = 'unknown'") != 3 {
+		t.Fatal("a failed question decided something")
+	}
+	// The batch id carries its time: an hour ago.
+	testkit.Exec(t, s.db, "UPDATE deliveries SET batch_id = uuidv7(interval '-61 minutes')")
+	testkit.Exec(t, s.db, "UPDATE deliveries SET batch_id = (SELECT min(batch_id::text)::uuid FROM deliveries)")
+	s.hurry()
+	s.completes(id)
+	if n := s.count("status = 'unconfirmed' AND reason = 'no_result'"); n != 3 || len(s.provider.requests()) != 1 {
+		t.Fatalf("%d people given up after %d requests", n, len(s.provider.requests()))
+	}
+	s.webhook(domain.Email, toJSON(t, []fields{resultEvent("a", s.rows("true")[0], "delivered", "")}), time.Now())
+	testkit.Eventually(t, testWait, "the late result", func() bool { return s.count("status = 'delivered'") == 1 })
+}
+
+func TestUnclear_RestartedProviderSaysItDoesNotKnow(t *testing.T) {
+	t.Parallel()
+	s := sendStack(t)
+	s.provider.scenario(domain.SMS, fields{"webhooks": fields{"drop": true}, "responses": []fields{{"status": 202, "no_reply": true}}})
+	s.work()
+	s.sending(people{domain.SMS: 5})
+	testkit.Eventually(t, testWait, "the acceptance", func() bool { return len(s.provider.messages()) == 5 })
+	s.provider.restart()
+	testkit.Eventually(t, testWait, "the unclear answer", func() bool { return s.count("status = 'unknown'") == 5 })
+	for n := range 3 {
+		s.hurry()
+		testkit.Eventually(t, testWait, "a question", func() bool { return s.provider.lookups() > n })
+		testkit.Eventually(t, testWait, "its note", func() bool { return s.count("status = 'unknown' AND next_check_at > now()") == 5 })
+	}
+	if n := len(s.provider.requests()); n != 1 || s.count("not_found_answers = 0") != 5 {
+		t.Errorf("%d requests, a provider without memory counts as an answer", n)
+	}
+}
+
+func TestUnclear_DatabaseOutageAfterTheAnswerHeals(t *testing.T) {
+	t.Parallel()
+	s := sendStack(t)
+	s.provider.scenario(domain.SMS, fields{"webhooks": fields{"drop": true}})
+	proxy := testkit.NewProxy(t, s.dbURL().Host)
+	proxy.Open(t)
+	next := s.provider.hold()
+	through := s.dbURL()
+	through.Host = proxy.Addr
+	stop := s.workOn(through.String())
+	id := s.sending(people{domain.SMS: 5})
+	s.provider.waitForRequests(1)
+	proxy.Close()
+	next()
+	testkit.Eventually(t, testWait, "five failed tries", func() bool {
+		return strings.Count(s.logged.String(), "saving a batch failed") >= 4 // the fifth goes to River's own log
+	})
+	if s.count("status = 'sending'") != 5 {
+		t.Fatal("something was written")
+	}
+	proxy.Open(t)
+	s.provider.open()
+	stop()
+	s.rescue()
+	s.work()
+	s.waitForStatus(id, domain.ProviderSent)
+	if n := len(s.provider.requests()); n != 1 {
+		t.Errorf("%d requests", n)
+	}
+}
+
+func TestShutdown_LeavesNothingUnclear(t *testing.T) {
+	t.Parallel()
+	s := sendStack(t)
+	s.provider.scenario(domain.SMS, fields{"webhooks": fields{"drop": true}})
+	next := s.provider.hold()
+	stop := s.work()
+	s.sending(people{domain.SMS: 250})
+	first := batchOf(t, s.provider.waitForRequests(1)[0])
+	done := make(chan struct{})
+	go func() { stop(); close(done) }()
+	next()
+	select {
+	case <-done:
+	case <-time.After(testWait):
+		t.Fatal("the worker does not stop")
+	}
+	if sent, unclear := s.count("status = 'provider_sent'"), s.count("status IN ('sending', 'unknown')"); sent < domain.TurnSize || unclear != 0 {
+		t.Errorf("%d people served and %d unclear after the shutdown", sent, unclear)
+	}
+	if _, isFound, err := s.receipts().Find(context.WithoutCancel(t.Context()), first); err != nil || !isFound {
+		t.Errorf("the last receipt is missing: %v", err)
+	}
+}
+
+func TestPostgres_HangingConnectionDoesNotHoldItsRequest(t *testing.T) {
+	t.Parallel()
+	db := testkit.NewDB(t, testkit.Seeded)
+	at, err := url.Parse(db.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := testkit.NewProxy(t, at.Host)
+	proxy.Open(t)
+	at.Host = proxy.Addr
+	pool, err := postgres.Open(t.Context(), at.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	resume := proxy.Stall()
+	begin := time.Now()
+	err = pool.Ping(t.Context())
+	if took := time.Since(begin); err == nil || took > 10*time.Second {
+		t.Errorf("the request ended after %v with %v", took, err)
+	}
+	resume()
+	if err := pool.Ping(t.Context()); err != nil {
+		t.Errorf("a new connection after the hang: %v", err)
+	}
+}

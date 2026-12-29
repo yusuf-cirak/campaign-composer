@@ -1,0 +1,782 @@
+import '@/index.css'
+import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
+import { http, HttpResponse } from 'msw'
+import { setupWorker } from 'msw/browser'
+import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest'
+import { render } from 'vitest-browser-react'
+import { type ScenarioName, scenarios } from '@/mocks/scenarios'
+import { playScenario } from '@/mocks/server'
+import { createAppRouter } from '@/router'
+
+const worker = setupWorker()
+let stop = () => {}
+beforeAll(() => worker.start({ quiet: true }))
+afterEach(() => {
+  stop()
+  worker.resetHandlers()
+  vi.restoreAllMocks()
+})
+afterAll(() => worker.stop())
+
+function open(path: string, scenario: ScenarioName = 'suruyor') {
+  const server = playScenario(scenarios[scenario])
+  stop = server.stop
+  worker.use(...server.handlers)
+  const router = createAppRouter(createMemoryHistory({ initialEntries: [path] }))
+  return render(<RouterProvider router={router} />)
+}
+
+test('home lists campaigns and shows the mode', async () => {
+  const screen = await open('/')
+  await expect.element(screen.getByText('Test modu')).toBeVisible()
+  await expect.element(screen.getByText('Karar bekliyor')).toBeVisible()
+})
+
+test('campaign page follows the stream', async () => {
+  const screen = await open('/campaigns/demo', 'yarida-kalan')
+  await expect.element(screen.getByText(/Yazım yarıda kaldı, baştan yazılıyor/), { timeout: 8_000 }).toBeVisible()
+}, 10_000)
+
+test('unknown address and unknown campaign have their own messages', async () => {
+  const page = await open('/yok')
+  await expect.element(page.getByText('Sayfa bulunamadı')).toBeVisible()
+  await page.unmount()
+  stop()
+  const missing = await open('/campaigns/baska')
+  await expect.element(missing.getByText('Kampanya bulunamadı')).toBeVisible()
+})
+
+test('a response outside the contract shows an error instead of wrong data', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  const screen = await open('/campaigns/demo')
+  await screen.unmount()
+  worker.use(http.get('/api/campaigns/:id', () => HttpResponse.json({ id: 'demo' })))
+  const router = createAppRouter(createMemoryHistory({ initialEntries: ['/campaigns/demo'] }))
+  const broken = await render(<RouterProvider router={router} />)
+  await expect.element(broken.getByText('Sayfa açılamadı')).toBeVisible()
+})
+
+test('a server that is down shows loading, then an error inside the page layout', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  worker.use(http.get('/api/campaigns/:id', () => new HttpResponse(null, { status: 502 })))
+  const router = createAppRouter(createMemoryHistory({ initialEntries: ['/campaigns/demo'] }))
+  const screen = await render(<RouterProvider router={router} />)
+  await expect.element(screen.getByText('Yükleniyor…')).toBeVisible()
+  const main = screen.getByRole('main')
+  await expect.element(main.getByText('Sayfa açılamadı'), { timeout: 8_000 }).toBeVisible()
+}, 10_000)
+
+test('Geologica from the bundle covers Turkish letters and the lira sign', async () => {
+  const text = 'ğşıİ₺'
+  await document.fonts.load('16px "Geologica Variable"', text)
+  for (const letter of text) {
+    const faces = await document.fonts.load('16px "Geologica Variable"', letter)
+    expect(faces, letter).toHaveLength(1)
+    expect(faces[0]?.status).toBe('loaded')
+  }
+  expect(getComputedStyle(document.documentElement).fontFamily).toContain('Geologica Variable')
+})
+import '@/index.css'
+import { createBrowserHistory, createMemoryHistory, RouterProvider } from '@tanstack/react-router'
+import { setupWorker } from 'msw/browser'
+import { afterAll, afterEach, beforeAll, expect, onTestFinished, test } from 'vitest'
+import { cdp, page, userEvent } from 'vitest/browser'
+import { render } from 'vitest-browser-react'
+import { type ScenarioName, scenarios } from '@/mocks/scenarios'
+import { playScenario } from '@/mocks/server'
+import { createAppRouter } from '@/router'
+
+const worker = setupWorker()
+let stop = () => {}
+beforeAll(() => worker.start({ quiet: true }))
+afterEach(async () => {
+  stop()
+  worker.resetHandlers()
+  document.documentElement.style.fontSize = ''
+  await reduceMotion(false)
+  await page.viewport(1366, 768)
+})
+afterAll(() => worker.stop())
+
+async function open(
+  path: string,
+  scenario: ScenarioName,
+  history = createMemoryHistory({ initialEntries: [path] }),
+) {
+  const server = playScenario(scenarios[scenario])
+  stop = server.stop
+  worker.use(...server.handlers)
+  const router = createAppRouter(history)
+  return { router, screen: await render(<RouterProvider router={router} />) }
+}
+
+const reduceMotion = (on: boolean) =>
+  cdp().send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-reduced-motion', value: on ? 'reduce' : '' }],
+  })
+
+/** Presses Tab until the control with this name has the focus, and checks that the focus shows. */
+async function tabTo(name: string) {
+  for (let i = 0; i < 40; i++) {
+    const el = document.activeElement
+    if (el?.matches('button, a, textarea') && (el.textContent === name || el.id === name)) {
+      expect(getComputedStyle(el).outlineStyle, `${name} shows no focus`).not.toBe('none')
+      return
+    }
+    await userEvent.keyboard('{Tab}')
+  }
+  throw new Error(`Tab never reached "${name}"`)
+}
+async function press(name: string) {
+  await tabTo(name)
+  await userEvent.keyboard('{Enter}')
+}
+
+test('from request to launch and stop with the keyboard alone', async () => {
+  const { screen } = await open('/', 'sorunsuz-yazim')
+  await expect.element(screen.getByRole('textbox')).toBeVisible()
+  await press('Terk edilen sepet')
+  await expect.element(screen.getByRole('textbox')).toHaveFocus()
+  await press('Kampanyayı hazırla')
+
+  const next = screen.getByRole('button', { name: 'Kitleyi kontrol et' })
+  await expect.element(next, { timeout: 20_000 }).toBeEnabled()
+  await press('Kitleyi kontrol et')
+  await expect.element(screen.getByRole('group', { name: '1. adım' })).toHaveFocus()
+  await press('Mesajlara geç')
+
+  await press('Elle düzelt')
+  const text = screen.getByRole('textbox', { name: 'SMS metni' })
+  await expect.element(text).toHaveFocus()
+  await userEvent.keyboard('{Control>}a{/Control}Bu hafta %15 indirim: magaza.example/sepet')
+  await press('Kaydet')
+  await expect.element(text).not.toBeInTheDocument()
+  await press('Kontrole geç')
+  await press('Gönderimi başlat')
+  const dialog = screen.getByRole('alertdialog')
+  await expect.element(dialog.getByRole('button', { name: 'Vazgeç' })).toHaveFocus()
+  await press('Gönder')
+
+  await expect.element(screen.getByRole('heading', { level: 1 })).toHaveFocus()
+  await expect.element(screen.getByRole('button', { name: "SMS'i durdur" }), { timeout: 5_000 }).toBeVisible()
+  await press("SMS'i durdur")
+  await expect.element(dialog.getByRole('button', { name: 'Vazgeç' })).toHaveFocus()
+  await press('Durdur')
+  await expect.element(screen.getByText("SMS'i durdurdun.")).toBeVisible()
+  await expect.element(dialog).not.toBeInTheDocument()
+  await press('Bitir')
+  await expect.element(dialog.getByRole('button', { name: 'Vazgeç' })).toHaveFocus()
+  await press('Bitir')
+  await expect.element(screen.getByText('Sen bitirdin'), { timeout: 5_000 }).toBeVisible()
+}, 60_000)
+
+test('reduced motion: nothing moves and nothing is missing', async () => {
+  await reduceMotion(true)
+  expect(matchMedia('(prefers-reduced-motion: reduce)').matches).toBe(true)
+  const moving = () =>
+    document
+      .getAnimations()
+      .filter((a) => a.playState === 'running' && Number(a.effect?.getComputedTiming().duration) > 1)
+
+  const writing = await open('/campaigns/demo', 'sorunsuz-yazim')
+  await expect.element(writing.screen.getByText('SMS yazılıyor.'), { timeout: 8_000 }).toBeVisible()
+  expect(moving()).toEqual([])
+  await expect
+    .element(writing.screen.getByText(/magaza.example\/sepet RET yaz 1234/), { timeout: 15_000 })
+    .toBeVisible()
+  await writing.screen.unmount()
+  stop()
+
+  const { screen } = await open('/campaigns/demo', 'suruyor')
+  const sms = screen.getByRole('region', { name: 'SMS' })
+  await expect.element(sms.getByText('Teslim edildi')).toBeVisible()
+  await expect.element(sms.getByText('Tekrar denenecek')).toBeVisible()
+  await new Promise((resolve) => setTimeout(resolve, 1_500))
+  expect(moving()).toEqual([])
+  await sms.getByRole('button', { name: "SMS'i durdur" }).click()
+  await expect.element(screen.getByRole('alertdialog')).toBeVisible()
+  expect(moving()).toEqual([])
+}, 40_000)
+
+function expectNoOverflow(width: number) {
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width)
+  // Hover and touch areas reach up to 0.75 rem into the padding on purpose.
+  const margin = 0.75 * Number.parseFloat(getComputedStyle(document.documentElement).fontSize) + 1
+  for (const el of document.querySelectorAll('main *')) {
+    const { display, overflowX } = getComputedStyle(el)
+    if (display === 'inline' || el.closest('svg') || el.closest('.sr-only')) continue
+    if (el.scrollWidth > el.clientWidth + margin && el.clientWidth > 0)
+      throw new Error(`${width}px: ${el.tagName} ${overflowX} "${el.textContent?.slice(0, 60)}" overflows`)
+  }
+}
+
+/** The last one is a 1280 px window with the text size doubled. */
+const windows = [[1366, 16], [768, 16], [360, 16], [320, 16], [1280, 32]] as const
+
+test.each(windows)('the worst realistic data fits every step at %i px, %i px text', async (width, size) => {
+  await page.viewport(width, 740)
+  document.documentElement.style.fontSize = `${size}px`
+  const home = await open('/', 'en-kotu-veri')
+  await expect.element(home.screen.getByRole('link', { name: 'SMS at' }).first()).toBeVisible()
+  expectNoOverflow(width)
+  await home.screen.unmount()
+  stop()
+
+  const { screen } = await open('/campaigns/demo', 'en-kotu-veri')
+  await expect.element(screen.getByRole('button', { name: 'Mesajlara geç' })).toBeVisible()
+  expectNoOverflow(width)
+  await screen.getByRole('button', { name: 'Mesajlara geç' }).click()
+  await expect.element(screen.getByRole('region', { name: 'Email' })).toBeVisible()
+  await expect.element(screen.getByText(/^Düğme şu adresi açar: https:/)).toBeInTheDocument()
+  expectNoOverflow(width)
+})
+
+test.each(windows)('the worst realistic data fits the review and the tracking at %i px, %i px text', async (width, size) => {
+  await page.viewport(width, 740)
+  document.documentElement.style.fontSize = `${size}px`
+  const { screen } = await open('/campaigns/demo', 'en-kotu-veri')
+  await screen.getByRole('button', { name: 'Mesajlara geç' }).click()
+  await screen.getByRole('button', { name: 'Kontrole geç' }).click()
+  await expect.element(screen.getByRole('region', { name: 'Kontrol' })).toBeVisible()
+  expectNoOverflow(width)
+  await screen.unmount()
+  stop()
+  const tracking = await open('/campaigns/demo', 'butun-nedenler')
+  await expect.element(tracking.screen.getByRole('heading', { level: 1 })).toBeVisible()
+  expectNoOverflow(width)
+})
+
+test('leaving with an unsaved text asks first', async () => {
+  // Only the browser's own history hears that the tab is about to close.
+  const before = location.href
+  window.history.pushState(null, '', '/campaigns/demo')
+  onTestFinished(() => window.history.replaceState(null, '', before))
+  const { screen, router } = await open('/campaigns/demo', 'uyarilar', createBrowserHistory())
+  await screen.getByRole('button', { name: 'Mesajlara geç' }).click()
+  await screen.getByRole('button', { name: 'Elle düzelt' }).first().click()
+  const unload = () => {
+    const event = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+  expect(unload()).toBe(false)
+  const text = screen.getByRole('textbox', { name: 'SMS metni' })
+  await text.fill('Yeni metin')
+  expect(unload()).toBe(true)
+
+  await screen.getByRole('link', { name: 'Kampanyalar' }).click()
+  const dialog = screen.getByRole('alertdialog')
+  await expect.element(dialog.getByRole('button', { name: 'Sayfada kal' })).toHaveFocus()
+  await userEvent.keyboard('{Enter}')
+  await expect.element(dialog).not.toBeInTheDocument()
+  await expect.element(text).toHaveValue('Yeni metin')
+  expect(router.state.location.pathname).toBe('/campaigns/demo')
+
+  await screen.getByRole('link', { name: 'Kampanyalar' }).click()
+  await dialog.getByRole('button', { name: 'Sil ve çık' }).click()
+  await expect.element(screen.getByRole('textbox', { name: /Kime, ne göndermek/ })).toBeVisible()
+})
+import '@/index.css'
+import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
+import { setupWorker } from 'msw/browser'
+import { afterAll, afterEach, beforeAll, expect, test } from 'vitest'
+import { page } from 'vitest/browser'
+import { render } from 'vitest-browser-react'
+import { meta } from '@/mocks/fixtures'
+import { type ScenarioName, scenarios } from '@/mocks/scenarios'
+import { playScenario } from '@/mocks/server'
+import { createAppRouter } from '@/router'
+
+const example = meta.example_prompts[0]!
+const worker = setupWorker()
+const posts: { path: string; key: string | null }[] = []
+let stop = () => {}
+
+beforeAll(async () => {
+  await worker.start({ quiet: true })
+  worker.events.on('request:start', ({ request }) => {
+    if (request.method !== 'POST') return
+    posts.push({
+      path: new URL(request.url).pathname,
+      key: request.headers.get('idempotency-key'),
+    })
+  })
+})
+afterEach(async () => {
+  stop()
+  worker.resetHandlers()
+  posts.length = 0
+  await page.viewport(1366, 768)
+})
+afterAll(() => worker.stop())
+
+async function open(path: string, scenario: ScenarioName, startedAt = Date.now()) {
+  const server = playScenario(scenarios[scenario], { startedAt })
+  stop = server.stop
+  worker.use(...server.handlers)
+  const router = createAppRouter(createMemoryHistory({ initialEntries: [path] }))
+  return { router, screen: await render(<RouterProvider router={router} />) }
+}
+
+const caret = () => document.querySelector('main [data-caret]')
+
+test('an example fills the box without sending it', async () => {
+  const { screen } = await open('/', 'sorunsuz-yazim')
+  await screen.getByRole('button', { name: example.title }).click()
+  await expect.element(screen.getByRole('textbox')).toHaveValue(example.text)
+  expect(posts).toEqual([])
+})
+
+test('test mode keeps text that is not an example and explains why', async () => {
+  const { screen } = await open('/', 'sorunsuz-yazim')
+  await screen.getByRole('textbox').fill('Herkese merhaba de')
+  await screen.getByRole('button', { name: 'Kampanyayı hazırla' }).click()
+  await expect.element(screen.getByRole('alert')).toMatchTextContent(/yalnızca örnekler/)
+  await expect.element(screen.getByRole('textbox')).toHaveValue('Herkese merhaba de')
+})
+
+test('a double click creates one campaign', async () => {
+  const { screen, router } = await open('/', 'sorunsuz-yazim')
+  await screen.getByRole('button', { name: example.title }).click()
+  const button = screen.getByRole('button', { name: 'Kampanyayı hazırla' }).element() as HTMLElement
+  button.click()
+  button.click()
+  await expect.element(screen.getByRole('region', { name: 'Kitle' })).toBeVisible()
+  expect(posts).toHaveLength(1)
+  expect(router.state.location.pathname).toBe(`/campaigns/${posts[0]?.key}`)
+})
+
+test('trying again after a lost answer sends the same key', async () => {
+  const { screen, router } = await open('/', 'yanit-kayboldu')
+  await screen.getByRole('button', { name: example.title }).click()
+  const button = screen.getByRole('button', { name: 'Kampanyayı hazırla' })
+  await button.click()
+  await expect.element(screen.getByRole('alert')).toMatchTextContent(/iki kez yapılmaz/)
+  await button.click()
+  await expect.element(screen.getByRole('region', { name: 'Kitle' })).toBeVisible()
+  expect(posts).toHaveLength(2)
+  expect(posts[1]?.key).toBe(posts[0]?.key)
+  expect(router.state.location.pathname).toBe(`/campaigns/${posts[0]?.key}`)
+})
+
+test('history puts waiting decisions first; 100 long rows and an empty list fit 360 px', async () => {
+  await page.viewport(360, 640)
+  const { screen } = await open('/', 'uzun-gecmis')
+  await expect.element(screen.getByRole('listitem').first()).toMatchTextContent(/^Karar bekliyor/)
+  expect(screen.getByRole('listitem').elements()).toHaveLength(100)
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(360)
+  await screen.unmount()
+  stop()
+  const empty = await open('/', 'bos-gecmis')
+  await expect.element(empty.screen.getByText(/Henüz kampanyan yok/)).toBeVisible()
+})
+
+test.each([
+  [1366, 768],
+  [1280, 690],
+  [768, 1024],
+  [360, 640],
+])('the last written letter stays on screen at %i x %i', async (width, height) => {
+  await page.viewport(width, height)
+  const { screen } = await open('/campaigns/demo', 'sorunsuz-yazim')
+  const ready = screen.getByText('Metinler hazır.')
+  let seen = 0
+  const hidden: number[] = []
+  while (ready.elements().length === 0) {
+    const box = caret()?.getBoundingClientRect()
+    const footer = screen.getByRole('status').elements()[0]?.closest('.sticky')
+    if (box && footer) {
+      seen++
+      if (box.top < 0 || box.bottom > footer.getBoundingClientRect().top) hidden.push(box.bottom)
+    }
+    await new Promise(requestAnimationFrame)
+  }
+  expect(seen).toBeGreaterThan(20)
+  expect(hidden).toEqual([])
+}, 20_000)
+
+test('following stops once the reader scrolls', async () => {
+  await page.viewport(360, 640)
+  await open('/campaigns/demo', 'sorunsuz-yazim')
+  await expect.poll(() => scrollY, { timeout: 10_000 }).toBeGreaterThan(50)
+  dispatchEvent(new WheelEvent('wheel'))
+  scrollTo({ top: 0, behavior: 'instant' })
+  const before = document.querySelector('main')?.textContent?.length ?? 0
+  await expect
+    .poll(() => document.querySelector('main')?.textContent?.length, { timeout: 5_000 })
+    .toBeGreaterThan(before + 20)
+  expect(scrollY).toBe(0)
+}, 20_000)
+
+test('text written before the page opened appears at once', async () => {
+  // Started long enough ago for the SMS to be complete and the email under way.
+  await open('/campaigns/demo', 'sorunsuz-yazim', Date.now() - 3_800)
+  await expect.poll(caret).not.toBeNull()
+  const sms = document.querySelector('section[aria-label="SMS"]')
+  expect(sms?.textContent).toContain('magaza.example/sepet')
+})
+
+test('an interrupted text is removed and announced', async () => {
+  const { screen } = await open('/campaigns/demo', 'yarida-kalan')
+  const sms = screen.getByRole('region', { name: 'SMS' })
+  await expect.element(sms, { timeout: 5_000 }).toMatchTextContent(/Sepetindeki/)
+  const status = screen.getByRole('status')
+  await expect
+    .element(status, { timeout: 8_000 })
+    .toMatchTextContent(/Yazım yarıda kaldı, baştan yazılıyor/)
+  await expect.element(screen.getByText('Metinler hazır.'), { timeout: 10_000 }).toBeVisible()
+  expect(sms.element().textContent?.match(/Sepetindeki/g)).toHaveLength(1)
+}, 25_000)
+
+test('texts wait until the unsupported condition is accepted', async () => {
+  const { screen } = await open('/campaigns/demo', 'desteklenmeyen-kosul')
+  const accept = screen.getByRole('button', { name: 'Bu koşul olmadan devam et' })
+  await expect.element(accept, { timeout: 5_000 }).toBeVisible()
+  expect(screen.getByText(/Kitle onayını bekliyor/).elements()).toHaveLength(2)
+  await accept.click()
+  await expect.element(screen.getByText(/SMS yazılıyor/)).toBeVisible()
+  await expect.element(screen.getByText('Bu koşul olmadan devam ediyorsun.')).toBeVisible()
+  expect(posts.map(({ path }) => path)).toEqual(['/api/campaigns/demo/acknowledge-unsupported'])
+})
+
+test('a rejected request shows the reason and opens the box with its text', async () => {
+  const { screen } = await open('/campaigns/demo', 'reddedilen')
+  await expect.element(screen.getByText('Bu istek bir pazarlama kampanyası değil.')).toBeVisible()
+  await screen.getByRole('link', { name: 'İsteği düzenle' }).click()
+  await expect.element(screen.getByRole('textbox')).toHaveValue('Bana bir makarna tarifi ver.')
+})
+
+test('a failed audience shows the reason and is retried on the same campaign', async () => {
+  const { screen, router } = await open('/campaigns/demo', 'kural-hatasi')
+  await expect.element(screen.getByText(/AI servisi yanıt vermedi/)).toBeVisible()
+  await screen.getByRole('button', { name: 'Tekrar dene' }).click()
+  await expect.element(screen.getByText('İstek okunuyor.')).toBeVisible()
+  expect(router.state.location.pathname).toBe('/campaigns/demo')
+})
+
+test('failed texts offer a single retry', async () => {
+  const { screen } = await open('/campaigns/demo', 'icerik-hatasi')
+  const retry = screen.getByRole('button', { name: 'Tekrar dene' })
+  await expect.element(retry).toBeVisible()
+  expect(retry.elements()).toHaveLength(1)
+  await retry.click()
+  await expect.element(screen.getByText(/SMS yazılıyor/)).toBeVisible()
+})
+
+test('a failed recipient list says nothing was sent and offers a new campaign', async () => {
+  const { screen } = await open('/campaigns/demo', 'alici-hatasi')
+  await expect.element(screen.getByText(/Hiç mesaj gitmedi/)).toBeVisible()
+  await expect.element(screen.getByRole('link', { name: 'Bu istekle yeni kampanya' })).toBeVisible()
+})
+
+test('screen readers hear milestones, not letters', async () => {
+  const { screen } = await open('/campaigns/demo', 'sorunsuz-yazim')
+  const heard: string[] = []
+  const ready = screen.getByText('Metinler hazır.')
+  while (ready.elements().length === 0) {
+    const live = [...document.querySelectorAll('main :is([role=status],[role=alert],[aria-live])')]
+    const text = live.map((element) => element.textContent).join('|')
+    if (text && heard.at(-1) !== text) heard.push(text)
+    await new Promise(requestAnimationFrame)
+  }
+  expect(heard).toEqual(['İstek okunuyor.', 'SMS yazılıyor.', 'Email yazılıyor.'])
+}, 20_000)
+import '@/index.css'
+import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
+import { http, HttpResponse } from 'msw'
+import { setupWorker } from 'msw/browser'
+import { afterAll, afterEach, beforeAll, expect, test } from 'vitest'
+import { page, userEvent } from 'vitest/browser'
+import { render } from 'vitest-browser-react'
+import { smsSize } from '@/lib/preparation'
+import { meta } from '@/mocks/fixtures'
+import { type ScenarioName, scenarios } from '@/mocks/scenarios'
+import { playScenario } from '@/mocks/server'
+import { createAppRouter } from '@/router'
+
+const worker = setupWorker()
+const changes: string[] = []
+let stop = () => {}
+
+beforeAll(async () => {
+  await worker.start({ quiet: true })
+  worker.events.on('request:start', ({ request }) => {
+    if (request.method === 'GET') return
+    changes.push(`${request.method} ${new URL(request.url).pathname.replace('/api/campaigns/demo', '')}`)
+  })
+})
+afterEach(async () => {
+  stop()
+  worker.resetHandlers()
+  changes.length = 0
+  await page.viewport(1366, 768)
+})
+afterAll(() => worker.stop())
+
+async function open(scenario: ScenarioName, step: 1 | 2 | 3 = 1) {
+  const server = playScenario(scenarios[scenario])
+  stop = server.stop
+  worker.use(...server.handlers)
+  const router = createAppRouter(createMemoryHistory({ initialEntries: ['/campaigns/demo'] }))
+  const screen = await render(<RouterProvider router={router} />)
+  if (step >= 2) await screen.getByRole('button', { name: 'Mesajlara geç' }).click()
+  if (step === 3) await screen.getByRole('button', { name: 'Kontrole geç' }).click()
+  const card = (name: 'SMS' | 'Email' | 'Kitle') => screen.getByRole('region', { name })
+  const button = (name: string) => screen.getByRole('button', { name, exact: true })
+  return { screen, card, button }
+}
+
+const steps = [1, 2, 3] as const
+const sizes = [
+  [1366, 768],
+  [1280, 690],
+  [1280, 642],
+  [768, 1024],
+  [360, 640],
+] as const
+const longest: ScenarioName[] = ['uyarilar', 'kapali-adresler']
+
+test.each(
+  longest.flatMap((name) =>
+    steps.flatMap((step) => sizes.map(([width, height]) => [name, step, width, height] as const)),
+  ),
+)('%s, step %i fits %i x %i', async (name, step, width, height) => {
+  await page.viewport(width, height)
+  const { button } = await open(name, step)
+  const root = document.documentElement
+  await expect
+    .element(button(['Mesajlara geç', 'Kontrole geç', 'Gönderimi başlat'][step - 1]!))
+    .toBeInViewport()
+  expect(root.scrollWidth).toBeLessThanOrEqual(width)
+  if (width >= 1280) expect(root.scrollHeight).toBeLessThanOrEqual(height)
+})
+
+test('an open instruction box and the email editor still fit 1280 x 690', async () => {
+  await page.viewport(1280, 690)
+  const { card } = await open('uyarilar', 2)
+  await card('SMS').getByRole('button', { name: 'Düzenleme iste' }).click()
+  await card('Email').getByRole('button', { name: 'Elle düzelt' }).click()
+  await expect.element(card('Email').getByLabelText('Konu')).toHaveFocus()
+  expect(document.documentElement.scrollHeight).toBeLessThanOrEqual(690)
+  const save = card('Email').getByRole('button', { name: 'Kaydet' })
+  save.element().scrollIntoView()
+  await expect.element(save).toBeInViewport()
+})
+
+test('writing leads to the steps', async () => {
+  const { screen, button } = await open('sorunsuz-yazim')
+  await expect.element(button('Kitleyi kontrol et')).toBeDisabled()
+  await expect.element(screen.getByText('Metinler hazır.'), { timeout: 15_000 }).toBeVisible()
+  await button('Kitleyi kontrol et').click()
+  await expect.element(screen.getByRole('heading', { name: 'Bundan çıkan kitle' })).toBeVisible()
+  expect(document.activeElement?.getAttribute('aria-label')).toBe('1. adım')
+}, 20_000)
+
+test('the reason for not going on is next to the button', async () => {
+  const { screen, button } = await open('uzun-sms', 2)
+  await expect.element(button('Kontrole geç')).toBeDisabled()
+  await expect.element(screen.getByRole('status')).toMatchTextContent(/^SMS \d+ karakter\. \d+ karakter kısalt\.$/)
+})
+
+test('an instruction survives closing the box, moving between steps and a 422', async () => {
+  const { screen, card, button } = await open('kapali-adresler', 2)
+  const toggle = card('SMS').getByRole('button', { name: 'Düzenleme iste' })
+  const box = card('SMS').getByRole('textbox')
+  await toggle.click()
+  await expect.element(box).toHaveFocus()
+  await box.fill('Emoji ekle')
+  await toggle.click()
+  await expect.element(box).not.toBeInTheDocument()
+  await button('Geri').click()
+  await button('Mesajlara geç').click()
+  await toggle.click()
+  await expect.element(box).toHaveValue('Emoji ekle')
+  await card('SMS').getByRole('button', { name: 'Gönder' }).click()
+  await expect.element(screen.getByRole('alert')).toMatchTextContent(/yalnızca örnekler/)
+  await expect.element(box).toHaveValue('Emoji ekle')
+})
+
+test('an instruction rewrites only its own message; others can be typed in but not saved', async () => {
+  const { card } = await open('kapali-adresler', 2)
+  await card('Email').getByRole('button', { name: 'Elle düzelt' }).click()
+  await card('SMS').getByRole('button', { name: 'Düzenleme iste' }).click()
+  await card('SMS').getByRole('button', { name: meta.example_instructions.sms[0]! }).click()
+  await card('SMS').getByRole('button', { name: 'Gönder' }).click()
+  const subject = card('Email').getByLabelText('Konu')
+  await expect.element(card('Email').getByRole('button', { name: 'Kaydet' })).toBeDisabled()
+  await expect.element(card('Email').getByText('SMS yazılıyor, bitince kaydedebilirsin.')).toBeVisible()
+  await expect.element(card('SMS').getByRole('switch')).toHaveAttribute('aria-disabled', 'true')
+  await subject.fill('Yeni konu')
+  await expect.element(card('SMS').getByText(/Sepetin seni bekliyor/), { timeout: 5_000 }).toBeVisible()
+  await expect.element(card('Email').getByRole('button', { name: 'Kaydet' }), { timeout: 5_000 }).toBeEnabled()
+  await expect.element(subject).toHaveValue('Yeni konu')
+  expect(changes).toEqual(['POST /content/sms/revise'])
+})
+
+test('a live update keeps unsaved text and shows both versions', async () => {
+  const { card } = await open('baska-sekme', 2)
+  await card('SMS').getByRole('button', { name: 'Elle düzelt' }).click()
+  const box = card('SMS').getByLabelText('SMS metni')
+  await box.fill('Benim metnim')
+  await expect.element(card('SMS').getByText(/Bu metin sen yazarken değişti/), { timeout: 12_000 }).toBeVisible()
+  await expect.element(card('SMS').getByText(/magaza\.example RET/)).toBeVisible()
+  await expect.element(box).toHaveValue('Benim metnim')
+  await card('SMS').getByRole('button', { name: 'Yenisini al' }).click()
+  await expect.element(box).not.toBeInTheDocument()
+  expect(changes).toEqual([])
+}, 20_000)
+
+test('stale version: another field changed, so the save is repeated once', async () => {
+  const { card } = await open('eski-version', 2)
+  await card('SMS').getByRole('button', { name: 'Elle düzelt' }).click()
+  await card('SMS').getByLabelText('SMS metni').fill('Benim metnim')
+  await card('SMS').getByRole('button', { name: 'Kaydet' }).click()
+  await expect.element(card('SMS').getByText('Benim metnim RET yaz 1234')).toBeVisible()
+  await expect.element(card('Email').getByText('Diğer sekmede yazılan konu')).toBeVisible()
+  expect(changes).toEqual(['PATCH /content/sms', 'PATCH /content/sms'])
+})
+
+test('stale version: the same text changed, so the marketer chooses', async () => {
+  const { card } = await open('ayni-metin', 2)
+  await card('SMS').getByRole('button', { name: 'Elle düzelt' }).click()
+  await card('SMS').getByLabelText('SMS metni').fill('Benim metnim')
+  await card('SMS').getByRole('button', { name: 'Kaydet' }).click()
+  await expect.element(card('SMS').getByText(/Diğer sekmede yazılan SMS/)).toBeVisible()
+  await expect.element(card('SMS').getByLabelText('SMS metni')).toHaveValue('Benim metnim')
+  expect(changes).toHaveLength(1)
+  await card('SMS').getByRole('button', { name: 'Benimkini kaydet' }).click()
+  await expect.element(card('SMS').getByText('Benim metnim RET yaz 1234')).toBeVisible()
+  expect(changes).toHaveLength(2)
+})
+
+test('a lost answer while saving keeps the text', async () => {
+  const { screen, card } = await open('kapali-adresler', 2)
+  worker.use(http.patch('/api/campaigns/:id/content/:channel', () => HttpResponse.error()))
+  await card('SMS').getByRole('button', { name: 'Elle düzelt' }).click()
+  await card('SMS').getByLabelText('SMS metni').fill('Benim metnim')
+  await card('SMS').getByRole('button', { name: 'Kaydet' }).click()
+  await expect.element(screen.getByRole('alert')).toMatchTextContent(/yanıt alınamadı/)
+  await expect.element(card('SMS').getByLabelText('SMS metni')).toHaveValue('Benim metnim')
+})
+
+test('switches do not call the AI; a missing text is written on request', async () => {
+  const { card } = await open('eksik-metin')
+  const sms = card('SMS')
+  await expect.element(sms.getByRole('button', { name: 'Metni üret' })).toBeVisible()
+  expect(changes).toEqual([])
+  await sms.getByRole('button', { name: 'Metni üret' }).click()
+  await expect.element(sms.getByText(/RET yaz 1234/), { timeout: 8_000 }).toBeVisible()
+  expect(changes).toEqual(['POST /content/generate'])
+}, 12_000)
+
+test('turning a channel off keeps its text; blocked addresses change the count', async () => {
+  const { screen, card, button } = await open('kapali-adresler')
+  await expect.element(screen.getByText(/Sabit hat, SMS alamaz/)).toBeVisible()
+  await screen.getByRole('switch', { name: 'Kapalı adresleri de dene' }).click()
+  await expect.element(card('Kitle').getByText('3.184')).toBeVisible()
+  await button('Mesajlara geç').click()
+  const sms = card('SMS').getByRole('switch', { name: 'SMS kanalı' })
+  await sms.click()
+  await expect.element(card('SMS').getByText(/Metin saklanıyor/)).toBeVisible()
+  await sms.click()
+  await expect.element(card('SMS').getByText(/magaza\.example\/sepet RET/)).toBeVisible()
+  expect(changes).toEqual(['PATCH /audience', 'PATCH /channels', 'PATCH /channels'])
+})
+
+test('nobody for SMS: the channel must be turned off first', async () => {
+  const { screen, card, button } = await open('sifir-kisi', 2)
+  await expect.element(screen.getByRole('status')).toMatchTextContent(/SMS alacak kimse yok/)
+  await card('SMS').getByRole('button', { name: "SMS'i kapat" }).click()
+  await expect.element(button('Kontrole geç')).toBeEnabled()
+})
+
+test('a failed instruction keeps the old text and can be retried', async () => {
+  const { card } = await open('talimat-basarisiz', 2)
+  await expect.element(card('SMS').getByText(/yarıda kesildi\. Önceki metin duruyor/)).toBeVisible()
+  await expect.element(card('SMS').getByText(/Sepetindeki ürünler/)).toBeVisible()
+  await card('SMS').getByRole('button', { name: 'Tekrar dene' }).click()
+  await expect.element(card('SMS').getByText(/SMS değiştirilemedi/)).not.toBeInTheDocument()
+})
+
+test('SMS length includes the opt-out text and letters outside the GSM alphabet', () => {
+  expect(smsSize('a'.repeat(147), ' RET yaz 1234')).toEqual({ characters: 160, limit: 160, parts: 1 })
+  expect(smsSize('ş'.repeat(147), ' RET yaz 1234').parts).toBe(3)
+  expect(smsSize('€'.repeat(80), ' RET yaz 1234').parts).toBe(2)
+})
+
+test('HTML in a message stays text; the variable shows a sample name', async () => {
+  const { card } = await open('uyarilar', 2)
+  await expect.element(card('Email').getByText(/<img src=x/)).toMatchTextContent(/<b>Merhaba<\/b> Elif/)
+  expect(document.querySelector('main img')).toBeNull()
+})
+
+test('review shows every warning', async () => {
+  const { screen } = await open('uyarilar', 3)
+  for (const text of [
+    /bütün müşterilere gidiyor/,
+    /Uygulanamayan koşul: Kedisi olan müşteriler/,
+    /7 kapalı telefon ve 12 kapalı email adresi de denenecek/,
+    /SMS metnindeki indirim/,
+  ])
+    await expect.element(screen.getByText(text)).toBeInViewport({ ratio: 1 })
+})
+
+test('double clicking to the review never launches; the dialog starts on cancel', async () => {
+  const { screen, button } = await open('kapali-adresler', 2)
+  await button('Kontrole geç').dblClick()
+  const dialog = screen.getByRole('alertdialog')
+  await expect.element(dialog).toMatchTextContent(/3\.000 SMS ve 5\.000 email gönderilsin mi/)
+  await expect.element(dialog.getByRole('button', { name: 'Vazgeç' })).toHaveFocus()
+  await userEvent.keyboard('{Enter}')
+  await expect.element(dialog).not.toBeInTheDocument()
+  expect(changes).toEqual([])
+})
+
+test('a double click on send launches once', async () => {
+  const { screen, button } = await open('kapali-adresler', 3)
+  await button('Gönderimi başlat').click()
+  const send = button('Gönder').element() as HTMLElement
+  send.click()
+  send.click()
+  await expect.element(screen.getByRole('heading', { name: 'Alıcılar hazırlanıyor' })).toBeVisible()
+  expect(changes).toEqual(['POST /launch'])
+})
+
+test('launching an outdated campaign asks again', async () => {
+  const { screen, button } = await open('eski-version', 3)
+  await button('Gönderimi başlat').click()
+  await button('Gönder').click()
+  await expect.element(screen.getByRole('alert')).toMatchTextContent(/bu arada değişti/)
+  await expect.element(screen.getByRole('alertdialog')).not.toBeInTheDocument()
+  await expect.element(screen.getByText('Diğer sekmede yazılan konu')).toBeVisible()
+  expect(changes).toEqual(['POST /launch'])
+  await button('Gönderimi başlat').click()
+  await button('Gönder').click()
+  await expect.element(screen.getByRole('heading', { name: 'Alıcılar hazırlanıyor' })).toBeVisible()
+})
+
+test('a change while the dialog is open closes it', async () => {
+  const { screen, button } = await open('baska-sekme', 3)
+  await button('Gönderimi başlat').click()
+  await expect.element(screen.getByRole('alertdialog')).toBeVisible()
+  await expect.element(screen.getByRole('alert'), { timeout: 12_000 }).toMatchTextContent(/yeniden kontrol et/)
+  await expect.element(screen.getByRole('alertdialog')).not.toBeInTheDocument()
+  expect(changes).toEqual([])
+}, 20_000)
+
+test('a lost launch answer shows what really happened, without a second launch', async () => {
+  const { screen, button } = await open('baslatma-yaniti-kayboldu', 3)
+  await button('Gönderimi başlat').click()
+  await button('Gönder').click()
+  await expect.element(screen.getByRole('heading', { name: 'Alıcılar hazırlanıyor' })).toBeVisible()
+  expect(changes).toEqual(['POST /launch'])
+})
+
+test('a launch that never arrived is reported and not repeated', async () => {
+  const { screen, button } = await open('kapali-adresler', 3)
+  worker.use(http.post('/api/campaigns/:id/launch', () => HttpResponse.error()))
+  await button('Gönderimi başlat').click()
+  await button('Gönder').click()
+  await expect.element(screen.getByRole('alert')).toMatchTextContent(/başlamamış görünüyor/)
+  expect(changes).toEqual(['POST /launch'])
+})

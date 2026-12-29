@@ -1,0 +1,789 @@
+// Package testkit holds the helpers shared by tests that need real services.
+package testkit
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/wait"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/postgres"
+)
+
+const (
+	postgresImage = "postgres:18.7-alpine"
+	valkeyImage   = "valkey/valkey:9.2.2"
+	startTimeout  = 2 * time.Minute
+)
+
+// Template names a prepared database that tests copy.
+type Template string
+
+const (
+	Empty  Template = "tmpl_empty"  // migrated, no customers
+	Seeded Template = "tmpl_seeded" // migrated, with the 10,000 demo customers
+)
+
+// Every test package runs in its own process, so these are one container per package.
+var (
+	postgresURL = sync.OnceValues(startPostgres)
+	valkeyAddr  = sync.OnceValues(func() (string, error) { return startValkey(context.Background()) })
+	templates   = map[Template]func() error{
+		Empty:  sync.OnceValue(func() error { return buildTemplate(Empty, nil) }),
+		Seeded: sync.OnceValue(func() error { return buildTemplate(Seeded, postgres.Seed) }),
+	}
+)
+
+func startPostgres() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
+	defer cancel()
+	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: testcontainers.ContainerRequest{
+			Image:        postgresImage,
+			ExposedPorts: []string{"5432/tcp"},
+			Env:          map[string]string{"POSTGRES_PASSWORD": "test"},
+			Tmpfs:        map[string]string{"/var/lib/postgresql": "rw"},
+			Cmd: []string{
+				"postgres", "-c", "fsync=off", "-c", "full_page_writes=off", "-c", "synchronous_commit=off",
+				"-c", "max_connections=1000", "-c", "shared_buffers=256MB",
+			},
+			WaitingFor: wait.ForLog("database system is ready to accept connections").WithOccurrence(2),
+		},
+		Started: true,
+	})
+	if err != nil {
+		return "", fmt.Errorf("starting postgres: %w", err)
+	}
+	endpoint, err := container.PortEndpoint(ctx, "5432/tcp", "")
+	if err != nil {
+		return "", fmt.Errorf("finding postgres port: %w", err)
+	}
+	return "postgres://postgres:test@" + endpoint + "/", nil
+}
+
+func startValkey(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, startTimeout)
+	defer cancel()
+	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: testcontainers.ContainerRequest{
+			Image: valkeyImage, ExposedPorts: []string{"6379/tcp"},
+			WaitingFor: wait.ForLog("Ready to accept connections"),
+		},
+		Started: true,
+	})
+	if err != nil {
+		return "", fmt.Errorf("starting valkey: %w", err)
+	}
+	return container.PortEndpoint(ctx, "6379/tcp", "")
+}
+
+func buildTemplate(name Template, seed postgres.Seeder) error {
+	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
+	defer cancel()
+	base, err := postgresURL()
+	if err != nil {
+		return err
+	}
+	if err := onServer(ctx, "CREATE DATABASE "+string(name)); err != nil {
+		return err
+	}
+	pool, err := postgres.Open(ctx, base+string(name))
+	if err != nil {
+		return err
+	}
+	defer pool.Close() // a template cannot be copied while somebody is connected
+	if err := postgres.Migrate(ctx, pool, seed); err != nil {
+		return err
+	}
+	if _, err := pool.Exec(ctx, "VACUUM ANALYZE"); err != nil {
+		return fmt.Errorf("analyzing template: %w", err)
+	}
+	return nil
+}
+
+func onServer(ctx context.Context, sql string) error {
+	base, err := postgresURL()
+	if err != nil {
+		return err
+	}
+	conn, err := pgx.Connect(ctx, base+"postgres")
+	if err != nil {
+		return fmt.Errorf("connecting to postgres: %w", err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if _, err := conn.Exec(ctx, sql); err != nil {
+		return fmt.Errorf("running %q: %w", sql, err)
+	}
+	return nil
+}
+
+// DB is one test's own database.
+type DB struct {
+	*pgxpool.Pool
+	URL string
+}
+
+// NewDB copies a template. The copy is dropped when the test ends.
+func NewDB(t testing.TB, template Template) DB {
+	t.Helper()
+	if err := templates[template](); err != nil {
+		t.Fatal(err)
+	}
+	name := "test_" + strings.ReplaceAll(domain.NewBatchID().String(), "-", "")
+	if err := onServer(t.Context(), "CREATE DATABASE "+name+" TEMPLATE "+string(template)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := onServer(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
+			t.Error(err)
+		}
+	})
+	base, err := postgresURL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := postgres.Open(t.Context(), base+name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return DB{Pool: pool, URL: base + name}
+}
+
+// BlankDB creates a database without any table.
+func BlankDB(t testing.TB) DB {
+	t.Helper()
+	base, err := postgresURL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "blank_" + strings.ReplaceAll(domain.NewBatchID().String(), "-", "")
+	if err := onServer(t.Context(), "CREATE DATABASE "+name); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := postgres.Open(t.Context(), base+name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return DB{Pool: pool, URL: base + name}
+}
+
+// ValkeyAddr returns the package's shared Valkey. Keys hold UUIDs, so tests do not collide.
+func ValkeyAddr(t testing.TB) string {
+	t.Helper()
+	addr, err := valkeyAddr()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return addr
+}
+
+// Query reads one value and fails the test on any error.
+func Query[T any](t testing.TB, db DB, sql string, args ...any) T {
+	t.Helper()
+	var value T
+	if err := db.QueryRow(context.WithoutCancel(t.Context()), sql, args...).Scan(&value); err != nil {
+		t.Fatalf("query %s: %v", sql, err)
+	}
+	return value
+}
+
+// Exec runs one statement and fails the test on any error.
+func Exec(t testing.TB, db DB, sql string, args ...any) int64 {
+	t.Helper()
+	tag, err := db.Exec(t.Context(), sql, args...)
+	if err != nil {
+		t.Fatalf("exec %s: %v", sql, err)
+	}
+	return tag.RowsAffected()
+}
+
+// Eventually polls until check is true. It replaces sleeping for a fixed time.
+func Eventually(t testing.TB, within time.Duration, what string, check func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for !check() {
+		if time.Now().After(deadline) {
+			t.Fatalf("gave up after %v waiting for: %s", within, what)
+		}
+		const interval = 20 * time.Millisecond
+		time.Sleep(interval)
+	}
+}
+package test
+
+import (
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+const module = "smart-campaign-composer/"
+
+// external marks packages that may use any third-party library of their own.
+const external = "*"
+
+var telemetryAPI = []string{"go.opentelemetry.io/otel", "go.uber.org/zap"}
+
+// layers is the only copy of the import rule (D38). The first matching prefix decides.
+var layers = []struct {
+	path    string
+	allowed []string
+}{
+	{"internal/domain", nil},
+	{"internal/obs", telemetryAPI},
+	{"internal/application", append([]string{"internal/domain", "internal/obs"}, telemetryAPI...)},
+	{"internal/infrastructure/bootstrap", []string{
+		external, "internal/domain", "internal/application", "internal/obs", "internal/infrastructure/telemetry",
+		"internal/infrastructure/config", "internal/infrastructure/postgres", "internal/infrastructure/river",
+		"internal/infrastructure/valkey",
+	}},
+	{"internal/infrastructure/postgres", []string{
+		external, "internal/domain", "internal/application", "internal/obs", "internal/infrastructure/river",
+	}},
+	{"internal/infrastructure", []string{external, "internal/domain", "internal/application", "internal/obs"}},
+	{"internal/presentation/worker", []string{
+		external, "internal/domain", "internal/application", "internal/obs", "internal/infrastructure/river",
+	}},
+	{"internal/presentation/httpapi", []string{
+		external, "internal/domain", "internal/application", "internal/obs", "internal/infrastructure/provider",
+	}},
+	{"internal/mockprovider", []string{
+		external, "internal/obs", "internal/infrastructure/telemetry", "internal/infrastructure/config",
+	}},
+	{"internal/test", []string{external, "internal"}},
+	{"cmd", []string{external, "internal/application", "internal/domain", "internal/infrastructure",
+		"internal/mockprovider", "internal/obs", "internal/presentation"}},
+}
+
+func under(path, prefix string) bool { return path == prefix || strings.HasPrefix(path, prefix+"/") }
+
+// forbidden returns why file in dir may not import path, or "".
+func forbidden(dir, path string) string {
+	i := slices.IndexFunc(layers, func(l struct {
+		path    string
+		allowed []string
+	},
+	) bool {
+		return under(dir, l.path)
+	})
+	if i < 0 {
+		return "the package is not in the layer table"
+	}
+	local, isLocal := strings.CutPrefix(path, module)
+	if isLocal && local == dir {
+		return ""
+	}
+	if !isLocal && !strings.Contains(strings.Split(path, "/")[0], ".") {
+		return "" // standard library
+	}
+	for _, allowed := range layers[i].allowed {
+		if (allowed == external && !isLocal) || under(local, allowed) {
+			return ""
+		}
+	}
+	return "the layer does not allow it"
+}
+
+func TestArchitecture_ImportsFollowTheLayers(t *testing.T) {
+	t.Parallel()
+	root := filepath.Join("..", "..")
+	checked := 0
+	for _, top := range []string{"cmd", "internal"} {
+		err := fs.WalkDir(os.DirFS(root), top, func(name string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				return err
+			}
+			file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root, name), nil, parser.ImportsOnly)
+			if err != nil {
+				return err
+			}
+			checked++
+			dir := name[:strings.LastIndex(name, "/")]
+			for _, spec := range file.Imports {
+				path, err := strconv.Unquote(spec.Path.Value)
+				if err != nil {
+					return err
+				}
+				if why := forbidden(dir, path); why != "" {
+					t.Errorf("%s imports %s: %s", name, path, why)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no file was checked")
+	}
+}
+
+func TestArchitecture_RuleCatchesForbiddenImports(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		dir, path string
+		isAllowed bool
+	}{
+		{"internal/domain", "uuid", true},
+		{"internal/domain", "go.uber.org/zap", false},
+		{"internal/domain", module + "internal/obs", false},
+		{"internal/application/campaign", module + "internal/application/composer", false},
+		{"internal/application/delivery", module + "internal/infrastructure/postgres", false},
+		{"internal/application/delivery", "github.com/jackc/pgx/v5", false},
+		{"internal/infrastructure/llm", module + "internal/infrastructure/valkey", false},
+		{"internal/infrastructure/postgres", module + "internal/infrastructure/river", true},
+		{"internal/mockprovider", module + "internal/infrastructure/provider", false},
+		{"cmd/api", module + "internal/test/testkit", false},
+		{"internal/newlayer", module + "internal/domain", false},
+	} {
+		if got := forbidden(tt.dir, tt.path) == ""; got != tt.isAllowed {
+			t.Errorf("%s importing %s: allowed = %v, want %v", tt.dir, tt.path, got, tt.isAllowed)
+		}
+	}
+}
+package test
+
+import (
+	"net"
+	"net/http"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/wait"
+	"github.com/valkey-io/valkey-go"
+
+	"smart-campaign-composer/internal/test/testkit"
+)
+
+// The real binaries start, become ready and leave in time when asked to.
+func TestProcess_SIGTERMStopsCleanly(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("windows has no SIGTERM")
+	}
+	db := testkit.NewDB(t, testkit.Seeded)
+	cache := testkit.ValkeyAddr(t)
+	for name, env := range map[string][]string{
+		"api":           {"SCC_DATABASE_URL=" + db.URL, "SCC_VALKEY_ADDR=" + cache, "SCC_WEBHOOK_SECRET=x", "SCC_HTTP_ADDR=127.0.0.1:0"},
+		"worker":        {"SCC_DATABASE_URL=" + db.URL, "SCC_VALKEY_ADDR=" + cache, "SCC_PROVIDER_KEY=x", "SCC_CONSENT_TOGGLER=false"},
+		"mock-provider": {"SCC_WEBHOOK_SECRET=x", "SCC_PROVIDER_KEY=x", "SCC_HTTP_ADDR=127.0.0.1:0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			binary := filepath.Join(t.TempDir(), name)
+			if out, err := exec.Command("go", "build", "-o", binary, "../../cmd/"+name).CombinedOutput(); err != nil {
+				t.Fatalf("building: %v\n%s", err, out)
+			}
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr := listener.Addr().String()
+			_ = listener.Close()
+			var output strings.Builder
+			process := exec.Command(binary)
+			process.Env = append([]string{"SCC_INTERNAL_ADDR=" + addr}, env...)
+			process.Stdout, process.Stderr = &output, &output
+			if err := process.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = process.Process.Kill() })
+			testkit.Eventually(t, 30*time.Second, name+" to be ready", func() bool {
+				response, err := http.Get("http://" + addr + "/readyz")
+				if err != nil {
+					return false
+				}
+				_ = response.Body.Close()
+				return response.StatusCode == http.StatusOK
+			})
+			if err := process.Process.Signal(syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			begin := time.Now()
+			if err := process.Wait(); err != nil {
+				t.Errorf("exit: %v\n%s", err, output.String())
+			}
+			if took := time.Since(begin); took > 10*time.Second {
+				t.Errorf("an idle process took %v to stop", took)
+			}
+		})
+	}
+}
+
+// Uses the server flags of compose.yaml.
+func TestValkey_KeepsDataAfterKill(t *testing.T) {
+	t.Parallel()
+	container, err := testcontainers.GenericContainer(t.Context(), testcontainers.GenericContainerRequest{
+		ContainerRequest: testcontainers.ContainerRequest{
+			Image: "valkey/valkey:9.2.2", ExposedPorts: []string{"6379/tcp"},
+			Cmd:        []string{"valkey-server", "--appendonly", "yes", "--appendfsync", "everysec"},
+			WaitingFor: wait.ForListeningPort("6379/tcp"),
+		},
+		Started: true,
+	})
+	testcontainers.CleanupContainer(t, container)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect := func() valkey.Client {
+		addr, err := container.PortEndpoint(t.Context(), "6379/tcp", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		client, err := valkey.NewClient(valkey.ClientOption{InitAddress: []string{addr}, ForceSingleClient: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(client.Close)
+		return client
+	}
+	client := connect()
+	if err := client.Do(t.Context(), client.B().Set().Key("old").Value("kept").Build()).Error(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1200 * time.Millisecond) // the promise is about data older than one second
+	now := time.Duration(0)
+	if err := container.Stop(t.Context(), &now); err != nil { // zero grace is SIGKILL
+		t.Fatal(err)
+	}
+	if err := container.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	client = connect()
+	if got, err := client.Do(t.Context(), client.B().Get().Key("old").Build()).ToString(); err != nil || got != "kept" {
+		t.Errorf("after the kill: %q, %v", got, err)
+	}
+}
+// Package e2e tests the running docker compose setup over HTTP. `make test-e2e` starts it.
+package e2e
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+func baseURL(t *testing.T) string {
+	t.Helper()
+	url := os.Getenv("SCC_E2E_URL")
+	if url == "" {
+		t.Skip("needs docker compose, run make test-e2e")
+	}
+	return url
+}
+
+func get(t *testing.T, url string) (int, string) {
+	t.Helper()
+	response, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response.StatusCode, string(body)
+}
+
+func TestWeb_ReachesAPIAndServesPages(t *testing.T) {
+	url := baseURL(t)
+	if status, body := get(t, url+"/api/meta"); status != http.StatusOK || !strings.Contains(body, `"mode":"test"`) {
+		t.Errorf("meta: %d %s", status, body)
+	}
+	if status, body := get(t, url+"/campaigns/x"); status != http.StatusOK || !strings.Contains(body, "<html") {
+		t.Errorf("a reloaded campaign page: %d %s", status, body)
+	}
+	for _, path := range []string{"/webhooks", "/admin/scenario", "/metrics", "/livez"} {
+		if status, _ := get(t, url+path); status != http.StatusNotFound {
+			t.Errorf("%s is reachable from outside: %d", path, status)
+		}
+	}
+}
+
+// The stream has to pass nginx at once and stay open between two pings.
+func TestWeb_LiveStreamPassesThroughNginx(t *testing.T) {
+	url := baseURL(t)
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := http.Client{Jar: jar, Timeout: time.Minute}
+	id := domain.NewGenerationID().String()
+	request, err := http.NewRequest(http.MethodPost, url+"/api/campaigns", strings.NewReader(`{"prompt":`+firstExample(t, url)+`}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Idempotency-Key", id)
+	created, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = created.Body.Close()
+	if created.StatusCode != http.StatusOK {
+		t.Fatalf("creating answers %d", created.StatusCode)
+	}
+	begin := time.Now()
+	stream, err := client.Get(url + "/api/campaigns/" + id + "/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stream.Body.Close() }()
+	seen := map[string]int{}
+	lines := bufio.NewScanner(stream.Body)
+	lines.Buffer(nil, 1<<20)
+	for seen["ping"] < 2 && lines.Scan() {
+		if name, isEvent := strings.CutPrefix(lines.Text(), "event: "); isEvent {
+			if seen[name]++; name == "state" && seen[name] == 1 && time.Since(begin) > 5*time.Second {
+				t.Errorf("the first state took %v", time.Since(begin))
+			}
+		}
+	}
+	if seen["ping"] < 2 || seen["state"] < 2 || seen["draft"] < 2 {
+		t.Errorf("events after %v: %v, %v", time.Since(begin), seen, lines.Err())
+	}
+}
+
+// Runs last: it uses up the minute's requests of this address. An invented address header must not help.
+func TestWeb_InventedAddressDoesNotPassTheLimit(t *testing.T) {
+	url := baseURL(t)
+	const more = 40 // the default limit is 30
+	for i := range more {
+		request, err := http.NewRequest(http.MethodPost, url+"/api/campaigns", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		invented := fmt.Sprintf("203.0.113.%d", i)
+		for _, name := range []string{"X-Forwarded-For", "X-Real-IP", "Forwarded"} {
+			request.Header.Set(name, invented)
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode == http.StatusTooManyRequests {
+			if response.Header.Get("Retry-After") == "" {
+				t.Error("nginx drops Retry-After")
+			}
+			return
+		}
+	}
+	t.Errorf("%d requests from one address passed", more)
+}
+
+// firstExample returns the JSON text of a prompt that test mode accepts.
+func firstExample(t *testing.T, url string) string {
+	t.Helper()
+	_, body := get(t, url+"/api/meta")
+	var meta struct {
+		Prompts []struct {
+			Text json.RawMessage `json:"text"`
+		} `json:"example_prompts"`
+	}
+	if err := json.Unmarshal([]byte(body), &meta); err != nil || len(meta.Prompts) == 0 {
+		t.Fatalf("%v: %s", err, body)
+	}
+	return string(meta.Prompts[0].Text)
+}
+# Kanal başına tek zincir, tur başına tek kampanya
+
+Her kanalda aynı anda tek bir River gönderim işi çalışır. Her tur tek kampanyanın en fazla 100 kişisini gönderir, kampanyalar turları sırayla alır.
+
+Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D19.
+
+## Elenen seçenekler
+
+- Farklı kampanyaların kişilerini aynı istekte göndermek (önceki tasarım): 10 kişilik 10 kampanya tek turda giderdi. Twilio'nun toplu isteği tek içerik aldığı için bırakıldı. Karşılığında küçük kampanyalar birer tur harcar.
+- Tekrarları bütün ilk gönderimler bitince yapmak: küçük kampanyada telefon henüz açılmamıştır, bir milyon kişilik kampanyada kişi 3 saat bekler, kanal hiç boşalmazsa hiç denenmez. Toplam süre de kısalmaz, yalnızca sıra değişir.
+- Tekrarları ilk gönderimlerle aynı öncelikte seçmek: sürekli hata alan 50 kişi turun yarısını alabilir.
+- Tekrarlar için ayrı kolon ve ayrı istek: deneme sayısı ve `next_attempt_at` yeterlidir.
+- Kampanya başına ayrı zincir: kanal limiti için zincirlerin yine ortak sıra alması gerekir, kazancı yoktur.
+- Hiç kapanmayan döngü: zaman aşımına takılır ve worker'ın düzgün kapanmasını zorlaştırır.
+- Sayaçları ayrı River işiyle artırmak: iş iki kez çalışırsa sayaç iki kez artar.
+- Sırayı kampanyaya göre değil geliş zamanına göre vermek: bir milyon kişilik kampanya kanalı yaklaşık 3 saat tutar.
+- Birkaç batch'in sonucunu bellekte biriktirip yazmak: 10 batch biriktirip çökülürse 100 yerine 1.000 kişi "belki gitti" durumuna düşer. Azalttığı yük zaten küçüktür. `sending` yazımı da ertelenemez, yoksa çökmeden sonra mesajın gitmiş olabileceği bilinemez.
+
+## Ölçüm
+
+Postgres 17, 1 milyon satır, tek bağlantı, 10-15 saniyelik tek çalıştırma, başka yük yok. Süreye `sending`, sonuç ve sayaç yazımı dahildir; kampanya seçimi ve izin sorgusu dahil değildir.
+
+| Yazma | Süre | Kapasite |
+|---|---|---|
+| 100 kişi birlikte | 100 mesaj için 6,9 ms | yaklaşık 14.500 mesaj/sn |
+| Tek tek | 1 mesaj için 5,4 ms | yaklaşık 186 mesaj/sn |
+
+Limit nedeniyle kanal başına saniyede yaklaşık bir batch yazılır. İki kanal birlikte saniyede yaklaşık 14 ms yazma eder.
+{
+  "content": {"subject": "Sepetin seni bekliyor", "html": "<p>Merhaba {{first_name}}</p>"},
+  "to": [
+    {"address": "musteri1@example.com", "variables": {"first_name": "&lt;b&gt;Ayşe&lt;/b&gt;"}, "tags": {"delivery_id": "0197a3c0-1c00-7000-8000-000000000011", "batch_id": "0197a3c0-1c00-7000-8000-000000000001"}}
+  ]
+}
+{
+  "content": {"text": "Merhaba {{first_name}}, %15 indirim seni bekliyor. RET yaz 1234"},
+  "to": [
+    {"address": "+905550000001", "variables": {"first_name": "Ayşe"}, "tags": {"delivery_id": "0197a3c0-1c00-7000-8000-000000000011", "batch_id": "0197a3c0-1c00-7000-8000-000000000001"}},
+    {"address": "+905550000002", "variables": {"first_name": "Değerli müşterimiz"}, "tags": {"delivery_id": "0197a3c0-1c00-7000-8000-000000000012", "batch_id": "0197a3c0-1c00-7000-8000-000000000001"}}
+  ]
+}
+internal/test/ai_test.go:34:func (s *stack) budget() (reserved, spent float64) {
+internal/test/compose_test.go:156:func (s *stack) expectRows(campaigns, generations, jobs int) {
+internal/test/compose_test.go:371:func (s *stack) startWorker(ai *heldAI) (stop func()) {
+internal/test/compose_test.go:377:func (s *stack) passTime() {
+internal/test/compose_test.go:382:func (s *stack) waitForBlocked() { s.Helper(); s.waitForBlockedSessions(1) }
+internal/test/compose_test.go:384:func (s *stack) waitForBlockedSessions(n int) {
+internal/test/edit_test.go:17:func (v *visitor) patch(id, path string, body any, status int) state {
+internal/test/edit_test.go:27:func (v *visitor) refused(r reply, status int, code string) {
+internal/test/launch_test.go:19:func (v *visitor) launch(c state) reply {
+internal/test/launch_test.go:23:func (v *visitor) mustLaunch(c state) state {
+internal/test/launch_test.go:29:func (v *visitor) reaches(id, status string) state {
+internal/test/launch_test.go:39:func (s *stack) store() *postgres.DB {
+internal/test/launch_test.go:59:func (s *stack) hold(sql string, args ...any) (release func()) {
+internal/test/launch_test.go:203:func (s *stack) checkCounters() {
+internal/test/live_test.go:32:func (v *visitor) stream(id, lastID string) (*http.Response, context.CancelFunc) {
+internal/test/live_test.go:51:func (v *visitor) watch(id, lastID string) *screen {
+internal/test/live_test.go:209:func (v *visitor) startCampaign() string {
+internal/test/stack_test.go:244:func (s *stack) work() (stop func()) {
+internal/test/stack_test.go:277:func (s *stack) visitor() *visitor { return newVisitor(s.TB, s.addr) }
+internal/test/stack_test.go:286:func (v *visitor) send(method, path, key string, body any) reply {
+internal/test/stack_test.go:308:func (v *visitor) expect(r reply, status int) string {
+internal/test/stack_test.go:316:func (v *visitor) get(path string, status int) string {
+internal/test/stack_test.go:321:func (v *visitor) post(path, key string, body any, status int) string {
+internal/test/stack_test.go:405:func (v *visitor) campaign(id string) state {
+internal/test/stack_test.go:411:func (v *visitor) settled(id string) state {
+internal/test/stack_test.go:421:func (v *visitor) create(text string) state {
+-rw-r--r-- 1 yusuf 197609 1752 Dec 27 02:46 Makefile
+-rw-r--r-- 1 yusuf 197609 3093 Dec 27 02:56 compose.yaml
+/usr/bin/ls: cannot access 'docker-compose*': No such file or directory
+# Docker is the only requirement. Nothing here needs an API key except `make eval`.
+
+GO_IMAGE   := golang:1.27
+LINT_IMAGE := golangci/golangci-lint:v2.16.0
+E2E        := smart-campaign-composer-e2e
+
+# Git Bash on Windows would rewrite the paths inside the container.
+export MSYS_NO_PATHCONV := 1
+
+# Tests start their own Postgres and Valkey through the Docker socket. Testcontainers' reaper removes
+# them, even when the run is interrupted.
+GO_RUN := docker run --rm --init -v "$(CURDIR):/src" -w /src \
+	-e GOCACHE=/src/.cache/build -e GOMODCACHE=/src/.cache/mod -e GOFLAGS=-buildvcs=false \
+	-v /var/run/docker.sock:/var/run/docker.sock \
+	--add-host=host.docker.internal:host-gateway -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal
+
+.PHONY: test test-go test-web test-e2e eval lint
+
+test:
+	@$(MAKE) --no-print-directory -j2 --output-sync=target test-go test-web
+
+PKG ?= ./cmd/... ./internal/...
+test-go:
+	$(GO_RUN) $(GO_IMAGE) go test -race $(ARGS) $(PKG)
+
+test-web:
+	docker build -q --target test -t scc-web-test -f web/Dockerfile .
+	docker run --rm --init scc-web-test
+
+# AI_API_KEY is emptied, so the run never spends money.
+test-e2e:
+	@export AI_API_KEY= WEB_PORT=0 GRAFANA_PORT=0; \
+	cleanup() { docker compose -p $(E2E) down -v --remove-orphans; }; \
+	trap cleanup EXIT; trap 'exit 130' INT TERM; \
+	docker compose -p $(E2E) up -d --build --wait && \
+	$(GO_RUN) --network $(E2E)_default -e SCC_E2E_URL=http://web -e SCC_E2E_PROJECT=$(E2E) \
+		$(GO_IMAGE) go test -count=1 -v ./internal/test/e2e
+
+lint:
+	docker run --rm -v "$(CURDIR):/src" -w /src -e GOFLAGS=-buildvcs=false \
+		-e GOCACHE=/src/.cache/build -e GOMODCACHE=/src/.cache/mod -e GOLANGCI_LINT_CACHE=/src/.cache/lint \
+		$(LINT_IMAGE) golangci-lint run ./cmd/... ./internal/...
+internal/test/stack_test.go:51:		must(runWorker(context.Background(), os.Getenv(dbEnv), os.Getenv(valkeyEnv), remoteAI{os.Getenv(aiEnv)}, zap.NewNop()))
+internal/test/stack_test.go:100:func runWorker(ctx context.Context, url, cache string, ai composer.LLM, log *zap.Logger) error {
+internal/test/stack_test.go:247:	go func() { done <- runWorker(ctx, s.db.URL, s.options.cache, s.options.ai, s.log) }()
+626:- **Gönderim testlerinin ortak sonu:** sayaçların toplamı satır sayısına eşittir; açık kanalın işi vardır; kimse izin verilenden fazla mesaj almamıştır; izni kapalı kişiye istek gitmemiştir.
+627-- **Elle denenenler:** Yerleşim (taşma, telefona sığma, kaydırma) ve tarayıcı bağlantı sınırı otomatik sınanmaz. Kriterin yanına test adı yerine denenen genişlik ve tarih yazılır.
+628-- **Bilerek bozma:** Kanal kilidi, tekil anahtar, son izin kontrolü, `batch_id` koşulu ve saniyede 100 limiti birer kez kaldırılır; düşen testin adı ticket'a yazılır.
+629-
+630-DECISIONS.md D28'deki durumlara ek olarak kanıtlanacaklar:
+631-- Eşzamanlı iki başlatma isteğinden yalnızca biri başarılı olur.
+632-- Eşzamanlı AI istekleri günlük tavanı aşamaz.
+633-- Kural değerindeki SQL parçası parametre olarak kalır.
+634-- Hazırlama yarıda kesilip tekrarlanınca kimse eksik kalmaz.
+635-- Sayaçların toplamı her zaman `deliveries` satır sayısına eşittir.
+636-- Açık (`sending` veya `cancelling`) kanalda her zaman yapılacak iş vardır. Tek sorgu, her eşzamanlılık testinin sonunda çalışır.
+637-- Son iki sonuç aynı anda işlenince kanal ve kampanya kapanır.
+638-
+CREATE INDEX customer_behaviors_customer_idx ON customer_behaviors (customer_id, behavior_type, occurred_at);
+CREATE INDEX campaigns_owner_idx ON campaigns (owner_id, created_at DESC);
+CREATE INDEX ai_calls_campaign_idx ON ai_calls (campaign_id);
+CREATE INDEX address_blocks_open_idx ON address_blocks (customer_id, channel)
+CREATE INDEX campaign_channels_sending_idx ON campaign_channels (channel, last_served_at) WHERE status = 'sending';
+CREATE TABLE campaign_stats (
+    campaign_id uuid   NOT NULL,
+    channel     text   NOT NULL,
+    status      text   NOT NULL,
+    reason      text   NOT NULL DEFAULT '',
+    count       bigint NOT NULL CHECK (count >= 0),
+    PRIMARY KEY (campaign_id, channel, status, reason),
+    FOREIGN KEY (campaign_id, channel) REFERENCES campaign_channels
+);
+CREATE TABLE deliveries (
+    id                 uuid PRIMARY KEY DEFAULT uuidv7(),
+    campaign_id        uuid     NOT NULL,
+    customer_id        bigint   NOT NULL REFERENCES customers,
+    channel            text     NOT NULL,
+    status             text     NOT NULL CHECK (status IN
+        ('pending', 'sending', 'unknown', 'provider_sent', 'delivered', 'failed', 'skipped', 'unconfirmed')),
+    reason             text     NOT NULL DEFAULT '',
+    attempts           integer  NOT NULL DEFAULT 0,
+    ambiguous_attempts integer  NOT NULL DEFAULT 0,
+    next_attempt_at    timestamptz,
+    batch_id           uuid,
+    provider_sent_at   timestamptz,
+    next_check_at      timestamptz,
+    UNIQUE (campaign_id, customer_id, channel),
+    FOREIGN KEY (campaign_id, channel) REFERENCES campaign_channels,
+    CHECK ((next_attempt_at IS NOT NULL) = (status = 'pending' AND reason = 'retry')),
+    CHECK (status <> 'pending' OR reason IN ('', 'retry')),
+    CHECK ((status IN ('failed', 'skipped', 'unconfirmed')) = (reason NOT IN ('', 'retry'))),
+    CHECK (status NOT IN ('sending', 'unknown', 'provider_sent') OR batch_id IS NOT NULL),
+    CHECK ((status IN ('unknown', 'provider_sent')) = (next_check_at IS NOT NULL))
+);
+CREATE INDEX deliveries_pending_idx ON deliveries (channel, campaign_id, next_attempt_at) WHERE status = 'pending';
+CREATE INDEX deliveries_batch_idx ON deliveries (batch_id);
+CREATE INDEX deliveries_check_idx ON deliveries (next_check_at) WHERE next_check_at IS NOT NULL;
+CREATE INDEX deliveries_sending_idx ON deliveries (channel) WHERE status = 'sending';
+CREATE INDEX webhook_events_open_idx ON webhook_events (received_at) WHERE processed_at IS NULL;

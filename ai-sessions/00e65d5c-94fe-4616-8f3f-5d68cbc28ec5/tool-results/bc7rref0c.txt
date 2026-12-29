@@ -1,0 +1,1128 @@
+package composer
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+	"smart-campaign-composer/internal/retry"
+)
+
+// GeneratorStore is what the queued AI work needs. Its boolean results mean the same as those of Store.
+type GeneratorStore interface {
+	Campaign(ctx context.Context, id domain.CampaignID) (domain.Campaign, error)
+	// Generation also returns the database's time, because the clocks of the workers may differ.
+	Generation(ctx context.Context, id domain.GenerationID) (domain.Generation, time.Time, error)
+
+	// SaveProgress stores a running generation and adds what the call has used.
+	SaveProgress(ctx context.Context, before, after domain.Generation, spent Spent) (bool, error)
+	// ReserveBudget sets money aside for one call, unless the day's total would exceed the limit.
+	ReserveBudget(ctx context.Context, usd, dailyLimit float64) (domain.AIBudget, bool, error)
+	// FinishGeneration stores the result. next, when present, is queued and keeps the campaign locked.
+	FinishGeneration(ctx context.Context, c domain.Campaign, g domain.Generation, next *domain.Generation) (bool, error)
+
+	// OrphanGenerations lists the generations that hold a campaign while no job works for them.
+	OrphanGenerations(ctx context.Context) ([]Held, error)
+	// EndGenerations stores the end of all of them, or of none when one has changed since it was read.
+	EndGenerations(ctx context.Context, held []Held) (bool, error)
+
+	CountAudience(
+		ctx context.Context, rule domain.Rule, selected []domain.Channel, includeBlocked bool,
+	) (domain.RecipientCounts, error)
+}
+
+// Held is a campaign with the generation that locks it.
+type Held struct {
+	Campaign   domain.Campaign
+	Generation domain.Generation
+	ReadAt     time.Time
+}
+
+// Drafts holds the live text while the AI writes. It only helps: every failure is survivable.
+type Drafts interface {
+	Append(ctx context.Context, id domain.GenerationID, run int, parts []DraftPart) error
+	// Complete stores the whole answer, so it survives a crash before the database write.
+	Complete(ctx context.Context, id domain.GenerationID, run int, answer string) error
+	// Completed finds the answer of a run newer than after.
+	Completed(ctx context.Context, id domain.GenerationID, after, last int) (answer string, isFound bool, err error)
+}
+
+// Generator does the queued AI work. It runs in the worker, so a closed tab or a crashed api does not
+// stop it.
+type Generator struct {
+	store  GeneratorStore
+	drafts Drafts
+	llm    LLM
+	// dailyBudget is the most all calls of one day may cost in dollars.
+	dailyBudget float64
+	log         *zap.Logger
+}
+
+func NewGenerator(store GeneratorStore, drafts Drafts, llm LLM, dailyBudget float64, log *zap.Logger) *Generator {
+	return &Generator{store: store, drafts: drafts, llm: llm, dailyBudget: dailyBudget, log: log}
+}
+
+// errNotOurs means another run or a retry has taken the generation over. Its result counts, not ours.
+var errNotOurs = errors.New("composer: generation belongs to another run")
+
+// Generate works on one generation until it has a result. It may be called again after a crash: a stored
+// answer is used before the AI is asked once more. Only unfinished work returns an error; a refusal by
+// the AI is a result. A positive again asks for another call after that time: the last allowed run may
+// still answer, or may have died.
+func (w *Generator) Generate(ctx context.Context, id domain.GenerationID) (again time.Duration, err error) {
+	g, now, err := w.store.Generation(ctx, id)
+	if err != nil {
+		return 0, err
+	}
+	ctx, span := obs.Start(ctx, "composer.generate", obs.Campaign(g.CampaignID()), obs.Generation(id))
+	defer func() { obs.End(span, err) }()
+	c, err := w.store.Campaign(ctx, g.CampaignID())
+	if err != nil {
+		return 0, err
+	}
+	if !g.IsActive() || !c.IsLockedBy(id) {
+		return 0, nil
+	}
+	job := &generation{Generator: w, campaign: c, row: g, readAt: now, deadline: time.Now().Add(callTime)}
+	switch err := job.run(ctx); {
+	case errors.Is(err, domain.ErrStillRunning):
+		again = g.RunLeft(now)
+		w.log.Warn("ai run may still answer", obs.Ctx(ctx), zap.Duration("again_in", again))
+		return again, nil
+	case errors.Is(err, errNotOurs):
+		w.log.Warn("late ai result dropped", obs.Ctx(ctx))
+		return 0, nil
+	default:
+		return 0, err
+	}
+}
+
+// generation is the state of one run of Generate.
+type generation struct {
+	*Generator
+	campaign domain.Campaign
+	row      domain.Generation
+	readAt   time.Time
+	deadline time.Time
+	attempts int
+}
+
+// callTime is shared by the call and its correction. The job may take 2 minutes, which leaves time to
+// store the outcome.
+const callTime = 105 * time.Second
+
+func (j *generation) run(ctx context.Context) error {
+	failure, err := j.ensureAnswer(ctx)
+	if err != nil {
+		return err
+	}
+	if failure == "" {
+		failure, err = j.apply(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	if failure != "" {
+		return j.fail(ctx, failure)
+	}
+	return j.succeed(ctx)
+}
+
+// ensureAnswer leaves the raw answer in the row, asking the AI only when no earlier run left one.
+func (j *generation) ensureAnswer(ctx context.Context) (domain.GenerationError, error) {
+	if j.row.RawResponse() != nil {
+		obs.Count(ctx, obs.Recovered, 1, "by", "stored_answer")
+		return "", nil
+	}
+	isAgain := j.row.Runs() > j.row.RetryBase()
+	if isAgain {
+		answer, isFound, err := j.drafts.Completed(ctx, j.row.ID(), j.row.RetryBase(), j.row.Runs())
+		if err != nil {
+			j.log.Warn("finished draft not readable", obs.Ctx(ctx), zap.Error(err))
+		}
+		if isFound {
+			j.log.Info("ai answer recovered from draft", obs.Ctx(ctx))
+			obs.Count(ctx, obs.Recovered, 1, "by", "stored_answer")
+			return "", j.save(ctx, Spent{}, func(g *domain.Generation) { g.SetAnswer(answer) })
+		}
+	}
+	started := j.row
+	if err := started.StartRun(j.readAt); errors.Is(err, domain.ErrStillRunning) {
+		return "", err
+	} else if err != nil {
+		return domain.AIInterrupted, nil //nolint:nilerr // the failure code is the result
+	}
+	if err := j.save(ctx, Spent{}, func(g *domain.Generation) { *g = started }); err != nil {
+		return "", err
+	}
+	if isAgain {
+		obs.Count(ctx, obs.Recovered, 1, "by", "another_call")
+	}
+	return j.ask(ctx, j.call())
+}
+
+func (j *generation) save(ctx context.Context, spent Spent, change func(*domain.Generation)) error {
+	after := j.row
+	change(&after)
+	isOurs, err := j.store.SaveProgress(ctx, j.row, after, spent)
+	if err != nil {
+		return err
+	}
+	if !isOurs {
+		return errNotOurs
+	}
+	j.row = after
+	return nil
+}
+
+func (j *generation) call() Call {
+	state := j.campaign.State()
+	call := Call{Kind: j.row.Kind(), Instruction: j.row.Instruction(), Brief: state.Brief}
+	switch call.Kind {
+	case domain.RuleGeneration:
+		call.Prompt = state.Prompt
+	case domain.AudienceRevision:
+		call.Prompt, call.Rule = state.Prompt, state.Rule
+	case domain.ContentGeneration:
+		call.Channels = j.campaign.MissingTexts()
+	case domain.SMSRevision:
+		call.Channels, call.SMS = []domain.Channel{domain.SMS}, state.SMS
+	case domain.EmailRevision:
+		call.Channels, call.Email = []domain.Channel{domain.Email}, state.Email
+	}
+	return call
+}
+
+// ask calls the AI and stores the paid answer before anybody looks into it.
+func (j *generation) ask(ctx context.Context, call Call) (domain.GenerationError, error) {
+	reserved, isAffordable, err := j.reserve(ctx, call)
+	if err != nil {
+		return "", err
+	}
+	if !isAffordable {
+		return domain.AIBudgetExhausted, nil
+	}
+	draft := newDraftWriter(j.drafts, j.log, j.row.ID(), j.row.Runs())
+	onText := func(piece string) { draft.add(ctx, piece) }
+	if call.Kind.WritesRule() {
+		onText = func(string) {} // the screen shows only texts being written
+	}
+	answer, err := j.write(ctx, call, onText)
+	var failure domain.GenerationError
+	var refused *LLMError
+	switch {
+	case errors.As(err, &refused):
+		failure = refused.Code
+	case err != nil:
+		return "", err
+	case answer.Text == "":
+		failure = domain.AIInvalidOutput
+	default:
+		draft.complete(ctx, answer.Text)
+	}
+	saveErr := j.save(ctx, Spent{Usage: answer.Usage, Budget: reserved.Settled(answer.CostUSD)}, func(g *domain.Generation) {
+		if answer.Text != "" {
+			g.SetAnswer(answer.Text)
+		}
+	})
+	if saveErr != nil {
+		return "", saveErr
+	}
+	return failure, nil
+}
+
+// reserve sets the highest price aside. If this process dies during the call, the money stays set aside
+// and counts as spent, because the call may have been paid. The next day starts from zero.
+func (j *generation) reserve(ctx context.Context, call Call) (domain.AIBudget, bool, error) {
+	most := j.llm.MostUSD(call)
+	if most == 0 {
+		return domain.AIBudget{}, true, nil
+	}
+	return j.store.ReserveBudget(ctx, most, j.dailyBudget)
+}
+
+// write asks once more when the AI refused to start. A call that started may be paid already, so a
+// timeout or a broken answer is never repeated.
+func (j *generation) write(ctx context.Context, call Call, onText func(string)) (Answer, error) {
+	answer, err := j.attempt(ctx, call, onText)
+	var refused *LLMError
+	if !errors.As(err, &refused) || !refused.IsTemporary {
+		return answer, err
+	}
+	const shortestWait = time.Second
+	wait := retry.WithJitter(max(refused.RetryAfter, shortestWait))
+	if time.Until(j.deadline) <= wait {
+		return answer, err
+	}
+	j.log.Info("ai call repeated", obs.Ctx(ctx), zap.Duration("wait", wait))
+	select {
+	case <-ctx.Done():
+		return answer, ctx.Err()
+	case <-time.After(wait):
+	}
+	return j.attempt(ctx, call, onText)
+}
+
+// attempt is one call with its own span.
+func (j *generation) attempt(ctx context.Context, call Call, onText func(string)) (answer Answer, err error) {
+	ctx, span := obs.Start(ctx, "ai.call")
+	callCtx, cancel := context.WithDeadline(ctx, j.deadline)
+	defer cancel()
+	began, firstText := time.Now(), time.Duration(0)
+	answer, err = j.llm.Write(callCtx, call, func(piece string) {
+		if firstText == 0 {
+			firstText = time.Since(began)
+		}
+		onText(piece)
+	})
+	if err != nil && callCtx.Err() != nil && ctx.Err() == nil {
+		// Too slow is a result. Only a stopped worker leaves the work unfinished.
+		err = &LLMError{Code: domain.AIUnavailable}
+	}
+	j.attempts++
+	span.SetAttributes(attribute.String("kind", string(call.Kind)), attribute.Int("attempt", j.attempts),
+		attribute.String("model", answer.Model), attribute.String("finish_reason", answer.Finish),
+		attribute.Int64("input_tokens", answer.InputTokens), attribute.Int64("output_tokens", answer.OutputTokens),
+		attribute.Float64("cost_usd", answer.CostUSD), attribute.Int64("first_text_ms", firstText.Milliseconds()))
+	outcome := "answered"
+	var refused *LLMError
+	switch {
+	case errors.As(err, &refused):
+		outcome = string(refused.Code)
+		obs.Fail(span, outcome)
+		span.End()
+	case err != nil:
+		outcome = "interrupted"
+		fallthrough
+	default:
+		obs.End(span, err)
+	}
+	labels := []string{"kind", string(call.Kind), "model", answer.Model}
+	obs.Count(ctx, obs.AICalls, 1, append(labels, "outcome", outcome)...)
+	obs.Count(ctx, obs.AITokens, int(answer.InputTokens), append(labels, "direction", "input")...)
+	obs.Count(ctx, obs.AITokens, int(answer.OutputTokens), append(labels, "direction", "output")...)
+	obs.AICost.Add(ctx, answer.CostUSD, obs.Labels(labels...))
+	return answer, err
+}
+
+// checkRule reads the raw answer. A broken one is a visible step of its own.
+func (j *generation) checkRule(ctx context.Context) (ruleResult, error) {
+	_, span := obs.Start(ctx, "rule.validate")
+	defer span.End()
+	result, problem := readRule(*j.row.RawResponse())
+	if problem != nil {
+		obs.Fail(span, string(domain.AIInvalidOutput))
+	}
+	return result, problem
+}
+
+// apply checks the answer and changes the campaign with it. A broken rule gets one more call, because
+// the marketer cannot repair a rule; a broken text is stored and shown.
+func (j *generation) apply(ctx context.Context) (domain.GenerationError, error) {
+	if !j.row.Kind().WritesRule() {
+		return j.applyTexts(), nil
+	}
+	result, problem := j.checkRule(ctx)
+	if problem != nil {
+		j.log.Warn("ai rule rejected", obs.Ctx(ctx), zap.String("problem", problem.Error()))
+		claimed := j.row
+		if !claimed.StartCorrection() {
+			return domain.AIInvalidOutput, nil
+		}
+		if err := j.save(ctx, Spent{}, func(g *domain.Generation) { *g = claimed }); err != nil {
+			return "", err
+		}
+		call := j.call()
+		call.Correction = &Correction{Answer: *j.row.RawResponse(), Problem: problem.Error()}
+		if failure, err := j.ask(ctx, call); failure != "" || err != nil {
+			return failure, err
+		}
+		if result, problem = j.checkRule(ctx); problem != nil {
+			return domain.AIInvalidOutput, nil //nolint:nilerr // the failure code is the result
+		}
+	}
+	return j.applyRule(ctx, result)
+}
+
+func (j *generation) applyRule(ctx context.Context, result ruleResult) (domain.GenerationError, error) {
+	isRevision := j.row.Kind() == domain.AudienceRevision
+	if result.rejection != "" {
+		if isRevision {
+			return domain.AIRefused, nil // the previous audience stays
+		}
+		j.campaign.Reject(result.rejection)
+		return "", nil
+	}
+	if !isRevision {
+		if err := j.campaign.SetChannels(result.channels); err != nil {
+			return "", err // readRule lets only valid channels through
+		}
+	}
+	state := j.campaign.State()
+	countCtx, span := obs.Start(ctx, "audience.count")
+	counts, err := j.store.CountAudience(countCtx, result.audience.Rule, state.Channels, state.IncludeBlocked)
+	obs.End(span, err)
+	if err != nil {
+		return "", fmt.Errorf("counting the new audience: %w", err)
+	}
+	j.campaign.SetAudience(result.audience, counts)
+	return "", nil
+}
+
+func (j *generation) applyTexts() domain.GenerationError {
+	call := j.call()
+	answer, problem := readTexts(*j.row.RawResponse(), call.Channels)
+	if problem != nil {
+		return domain.AIInvalidOutput
+	}
+	for _, channel := range call.Channels {
+		if channel == domain.SMS {
+			j.campaign.SetSMS(domain.SMSContent{Text: *answer.SMSText})
+		} else {
+			j.campaign.SetEmail(*answer.Email)
+		}
+	}
+	return ""
+}
+
+func (j *generation) fail(ctx context.Context, failure domain.GenerationError) error {
+	j.row.Fail(failure)
+	j.campaign.Unlock(failure)
+	if err := j.finish(ctx, nil); err != nil {
+		return err
+	}
+	j.event(ctx, "generation_failed", zap.String("code", string(failure)))
+	return nil
+}
+
+func (j *generation) succeed(ctx context.Context) error {
+	j.row.Succeed()
+	event := "content_ready"
+	var next *domain.Generation
+	switch {
+	case j.campaign.Status() == domain.CampaignRejected:
+		event = "rejected"
+	case j.row.Kind().WritesRule():
+		event = "rule_ready"
+		if len(j.campaign.MissingTexts()) > 0 {
+			g := domain.NewGeneration(domain.NewGenerationID(), j.campaign.ID(), domain.ContentGeneration, "")
+			next = &g
+			j.campaign.Lock(g.ID())
+			break
+		}
+		j.campaign.Unlock("")
+	default:
+		j.campaign.Unlock("")
+	}
+	if err := j.finish(ctx, next); err != nil {
+		return err
+	}
+	j.event(ctx, event)
+	return nil
+}
+
+func (j *generation) finish(ctx context.Context, next *domain.Generation) error {
+	isOurs, err := j.store.FinishGeneration(ctx, j.campaign, j.row, next)
+	if err == nil && !isOurs {
+		return errNotOurs
+	}
+	return err
+}
+
+func (j *generation) event(ctx context.Context, name string, fields ...zap.Field) {
+	obs.Event(ctx, j.log, name, append(fields, zap.String("kind", string(j.row.Kind())))...)
+}
+package composer
+
+import (
+	"context"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// LLM answers one call. onText receives the answer piece by piece while it is written. The answer is
+// also returned with an error, because its tokens may have been paid. A price nobody knows, such as that
+// of a call cut off in the middle, is reported as the highest one.
+type LLM interface {
+	// MostUSD is the highest price a call can have. It is set aside before the call.
+	MostUSD(call Call) float64
+	Write(ctx context.Context, call Call, onText func(piece string)) (Answer, error)
+}
+
+// Call is everything the AI may see. It has no customer data, and content calls have no Prompt: they
+// know the campaign only through the checked brief.
+type Call struct {
+	Kind        domain.GenerationKind
+	Prompt      string
+	Instruction string
+	Rule        *domain.Rule
+	Brief       *domain.Brief
+	Channels    []domain.Channel // the texts to write
+	SMS         *domain.SMSContent
+	Email       *domain.EmailContent
+	Correction  *Correction
+}
+
+// Correction asks for a better answer after an invalid one.
+type Correction struct {
+	Answer  string
+	Problem string
+}
+
+// Usage is what calls have cost.
+type Usage struct {
+	Model        string
+	InputTokens  int64
+	OutputTokens int64
+	CostUSD      float64
+}
+
+// Spent is what a call has used, and its part of the day's budget.
+type Spent struct {
+	Usage
+
+	Budget domain.AIBudget
+}
+
+type Answer struct {
+	Text string
+	// Finish is why the AI stopped, in its own words.
+	Finish string
+	Usage
+}
+
+// LLMError is a call that gave no usable answer.
+type LLMError struct {
+	Code domain.GenerationError
+	// IsTemporary marks a refusal to start, such as 429 or 503. Repeating it cannot pay twice.
+	IsTemporary bool
+	RetryAfter  time.Duration
+}
+
+func (e *LLMError) Error() string { return "ai call: " + string(e.Code) }
+package composer
+
+import (
+	"context"
+	"errors"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// CreateCampaign opens a campaign. Its ID is the caller's idempotency key, so a repeated request finds
+// the same campaign and starts nothing.
+func (s *Service) CreateCampaign(ctx context.Context, owner domain.OwnerID, id domain.CampaignID, prompt string) (err error) {
+	ctx, span := obs.Start(ctx, "composer.create", obs.Campaign(id))
+	defer func() { obs.End(span, err) }()
+
+	if err := domain.CheckLength(prompt, domain.MaxPromptLength); err != nil {
+		return err
+	}
+	if isKnown, err := s.isCreated(ctx, owner, id); isKnown || err != nil {
+		return err
+	}
+	if _, isExample := FindExample(prompt); s.examplesOnly && !isExample {
+		return domain.ErrTestModeExampleOnly
+	}
+	g := domain.NewGeneration(domain.NewGenerationID(), id, domain.RuleGeneration, "")
+	isNew, err := s.store.CreateCampaign(ctx, domain.NewCampaign(id, owner, prompt, g.ID()), g)
+	if err != nil {
+		return err
+	}
+	if !isNew {
+		_, err := s.isCreated(ctx, owner, id)
+		return err
+	}
+	obs.Event(ctx, s.log, "created")
+	return nil
+}
+
+func (s *Service) isCreated(ctx context.Context, owner domain.OwnerID, id domain.CampaignID) (bool, error) {
+	c, err := s.store.Campaign(ctx, id)
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if c.OwnerID() != owner {
+		return false, domain.ErrInvalidKey
+	}
+	return true, nil
+}
+// Package composer runs everything that may start an AI call: creating a campaign, revising it by
+// instruction, writing missing texts and retrying.
+package composer
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// Store saves each change in one transaction, together with the job that follows from it. The boolean
+// results are false when the row is no longer in the state it was read in; then nothing was written.
+type Store interface {
+	Campaign(ctx context.Context, id domain.CampaignID) (domain.Campaign, error)
+	Generation(ctx context.Context, id domain.GenerationID) (domain.Generation, time.Time, error)
+	LatestGeneration(ctx context.Context, id domain.CampaignID) (domain.Generation, error)
+
+	// CreateCampaign reports false when the ID is taken.
+	CreateCampaign(ctx context.Context, c domain.Campaign, g domain.Generation) (bool, error)
+	SaveCampaign(ctx context.Context, c domain.Campaign) (bool, error)
+	StartGeneration(ctx context.Context, c domain.Campaign, g domain.Generation) (bool, error)
+	RestartGeneration(ctx context.Context, c domain.Campaign, before, after domain.Generation) (bool, error)
+}
+
+// Service is every use case that may lead to an AI call.
+type Service struct {
+	store        Store
+	log          *zap.Logger
+	examplesOnly bool
+}
+
+// New builds the request side. examplesOnly is test mode: only the listed examples may reach the AI.
+func New(store Store, log *zap.Logger, examplesOnly bool) *Service {
+	return &Service{store: store, log: log, examplesOnly: examplesOnly}
+}
+
+// Request names the campaign a marketer changes and the version they saw. Key becomes the ID of the
+// generation the request starts.
+type Request struct {
+	Owner    domain.OwnerID
+	Campaign domain.CampaignID
+	Key      domain.GenerationID
+	Version  int64
+}
+
+func (s *Service) revise(ctx context.Context, r Request, kind domain.GenerationKind, instruction string) error {
+	if err := domain.CheckLength(instruction, domain.MaxInstructionLength); err != nil {
+		return err
+	}
+	instruction = strings.TrimSpace(instruction)
+	return s.start(ctx, r, kind, instruction, func(c *domain.Campaign) (bool, error) {
+		state := c.State()
+		if (kind == domain.SMSRevision && state.SMS == nil) || (kind == domain.EmailRevision && state.Email == nil) {
+			return false, domain.ErrNotEditable // there is no text to change yet
+		}
+		if s.examplesOnly && !isExampleInstruction(kind, instruction) {
+			return false, domain.ErrTestModeExampleOnly
+		}
+		return true, nil
+	})
+}
+
+// start is the shared path of every request that queues a generation. prepare checks and changes the
+// campaign and tells whether a generation is needed.
+func (s *Service) start(
+	ctx context.Context, r Request, kind domain.GenerationKind, instruction string,
+	prepare func(*domain.Campaign) (bool, error),
+) (err error) {
+	ctx, span := obs.Start(ctx, "composer.start", obs.Campaign(r.Campaign), obs.Generation(r.Key))
+	defer func() { obs.End(span, err) }()
+
+	c, err := s.owned(ctx, r.Owner, r.Campaign)
+	if err != nil {
+		return err
+	}
+	// The key comes before the version: a repeated request must find its own result.
+	if isKnown, err := s.isStarted(ctx, r, kind); isKnown || err != nil {
+		return err
+	}
+	if err := c.CheckEditable(r.Version); err != nil {
+		return err
+	}
+	needsAI, err := prepare(&c)
+	if !needsAI || err != nil {
+		return err
+	}
+	if err := s.checkMode(c); err != nil {
+		return err
+	}
+	c.Lock(r.Key)
+	isStarted, err := s.store.StartGeneration(ctx, c, domain.NewGeneration(r.Key, r.Campaign, kind, instruction))
+	if isStarted || err != nil {
+		return err
+	}
+	// Somebody was faster. Nothing is written again; the same checks only find the reason.
+	if isKnown, err := s.isStarted(ctx, r, kind); isKnown || err != nil {
+		return err
+	}
+	if c, err = s.owned(ctx, r.Owner, r.Campaign); err != nil {
+		return err
+	}
+	if err := c.CheckEditable(r.Version); err != nil {
+		return err
+	}
+	return domain.ErrStaleVersion
+}
+
+// isStarted tells whether the key already opened this very generation.
+func (s *Service) isStarted(ctx context.Context, r Request, kind domain.GenerationKind) (bool, error) {
+	g, _, err := s.store.Generation(ctx, r.Key)
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if g.CampaignID() != r.Campaign || g.Kind() != kind {
+		return false, domain.ErrInvalidKey
+	}
+	return true, nil
+}
+
+func (s *Service) owned(
+	ctx context.Context, owner domain.OwnerID, id domain.CampaignID,
+) (domain.Campaign, error) {
+	c, err := s.store.Campaign(ctx, id)
+	if err != nil {
+		return c, err
+	}
+	if c.OwnerID() != owner {
+		return c, domain.ErrNotFound
+	}
+	return c, nil
+}
+
+// checkMode stops AI work on a campaign that test mode has no answers for.
+func (s *Service) checkMode(c domain.Campaign) error {
+	if _, isExample := FindExample(c.State().Prompt); s.examplesOnly && !isExample {
+		return domain.ErrTestModeExampleOnly
+	}
+	return nil
+}
+
+func isExampleInstruction(kind domain.GenerationKind, text string) bool {
+	switch kind {
+	case domain.AudienceRevision:
+		return slices.ContainsFunc(AudienceInstructions, func(a AudienceInstruction) bool { return a.Text == text })
+	case domain.SMSRevision:
+		return slices.Contains(SMSInstructions, text)
+	case domain.EmailRevision:
+		return slices.Contains(EmailInstructions, text)
+	default:
+		return false
+	}
+}
+package httpapi
+
+import (
+	"slices"
+	"time"
+
+	"smart-campaign-composer/internal/application/campaign"
+	"smart-campaign-composer/internal/domain"
+)
+
+type campaignResponse struct {
+	ID              domain.CampaignID     `json:"id"`
+	Prompt          string                `json:"prompt"`
+	Status          domain.CampaignStatus `json:"status"`
+	Version         int64                 `json:"version"`
+	ServerTime      time.Time             `json:"server_time"`
+	RejectionReason *string               `json:"rejection_reason"`
+	Failure         *failureResponse      `json:"failure"`
+	Generation      *generationResponse   `json:"generation"`
+	Audience        *audienceResponse     `json:"audience"`
+	Channels        []channelResponse     `json:"channels"`
+}
+
+type failureResponse struct {
+	Stage domain.FailureStage `json:"stage"`
+	Code  string              `json:"code"`
+}
+
+type generationResponse struct {
+	ID        domain.GenerationID     `json:"id"`
+	Kind      domain.GenerationKind   `json:"kind"`
+	Status    domain.GenerationStatus `json:"status"`
+	Run       int                     `json:"run"`
+	Restarted bool                    `json:"restarted"`
+	Error     *domain.GenerationError `json:"error"`
+}
+
+type audienceResponse struct {
+	Description    string   `json:"description"`
+	Everyone       bool     `json:"everyone"`
+	Unique         int64    `json:"unique_recipients"`
+	IncludeBlocked bool     `json:"include_blocked"`
+	Unsupported    []string `json:"unsupported"`
+	Acknowledged   bool     `json:"unsupported_acknowledged"`
+}
+
+type channelResponse struct {
+	Channel    domain.Channel    `json:"channel"`
+	Enabled    bool              `json:"enabled"`
+	Recipients int64             `json:"recipients"`
+	Blocked    []blockedResponse `json:"blocked"`
+	Content    any               `json:"content"` // smsResponse, emailResponse or null
+	Delivery   *deliveryResponse `json:"delivery"`
+}
+
+type deliveryResponse struct {
+	Status       domain.ChannelStatus `json:"status"`
+	Target       int64                `json:"target"`
+	Counts       countsResponse       `json:"counts"`
+	Reasons      []reasonResponse     `json:"reasons"`
+	Wait         *waitResponse        `json:"wait"`
+	NextRetryAt  *time.Time           `json:"next_retry_at"`
+	CancelReason *domain.CancelReason `json:"cancel_reason"`
+}
+
+// countsResponse always adds up to the target.
+type countsResponse struct {
+	Delivered   int64 `json:"delivered"`
+	Awaiting    int64 `json:"awaiting"`
+	Pending     int64 `json:"pending"`
+	Retry       int64 `json:"retry"`
+	Skipped     int64 `json:"skipped"`
+	Failed      int64 `json:"failed"`
+	Unconfirmed int64 `json:"unconfirmed"`
+}
+
+type reasonResponse struct {
+	Status domain.DeliveryStatus `json:"status"`
+	Reason string                `json:"reason"`
+	Count  int64                 `json:"count"`
+}
+
+type blockedResponse struct {
+	Reason domain.BlockReason `json:"reason"`
+	Count  int64              `json:"count"`
+}
+
+type waitResponse struct {
+	Reason domain.PauseReason `json:"reason"`
+	Until  time.Time          `json:"until"`
+}
+
+type issueResponse struct {
+	Field    string          `json:"field"`
+	Code     string          `json:"code"`
+	Severity domain.Severity `json:"severity"`
+}
+
+type smsResponse struct {
+	Text   string          `json:"text"`
+	OptOut string          `json:"opt_out_text"`
+	Issues []issueResponse `json:"issues"`
+}
+
+type emailResponse struct {
+	Subject    string          `json:"subject"`
+	Heading    string          `json:"heading"`
+	Paragraphs []string        `json:"paragraphs"`
+	ButtonText string          `json:"button_text"`
+	ButtonURL  string          `json:"button_url"`
+	OptOut     string          `json:"opt_out_text"`
+	Issues     []issueResponse `json:"issues"`
+}
+
+// view is the state the screen shows. The live stream sends exactly the same.
+func (s *server) view(snapshot campaign.Snapshot) campaignResponse {
+	state := snapshot.Campaign.State()
+	response := campaignResponse{
+		ID: state.ID, Prompt: state.Prompt, Status: state.Status, Version: state.Version,
+		ServerTime: snapshot.ReadAt, RejectionReason: state.RejectionReason,
+	}
+	if state.FailureStage != nil && state.FailureCode != nil {
+		response.Failure = &failureResponse{Stage: *state.FailureStage, Code: *state.FailureCode}
+	}
+	if g := snapshot.Generation; g != nil {
+		response.Generation = &generationResponse{
+			ID: g.ID(), Kind: g.Kind(), Status: g.Status(), Run: g.Runs(), Restarted: g.WasRestarted(),
+		}
+		if failure := g.Failure(); failure != "" {
+			response.Generation.Error = &failure
+		}
+	}
+	if state.Rule == nil || state.Counts == nil {
+		return response
+	}
+	unique := state.Counts.Unique
+	if state.UniqueRecipients != nil {
+		unique = *state.UniqueRecipients
+	}
+	response.Audience = &audienceResponse{
+		Description: state.Rule.Describe(), Everyone: state.Rule.Everyone, Unique: unique,
+		IncludeBlocked: state.IncludeBlocked, Unsupported: state.Unsupported,
+		Acknowledged: state.UnsupportedAckAt != nil,
+	}
+	for _, channel := range domain.Channels {
+		count := state.Counts.Channels[channel]
+		response.Channels = append(response.Channels, channelResponse{
+			Channel: channel, Enabled: slices.Contains(state.Channels, channel),
+			Recipients: count.Recipients, Blocked: blocked(count.Blocked), Content: s.content(state, channel),
+			Delivery: progress(snapshot.Channels, channel),
+		})
+	}
+	return response
+}
+
+func progress(list []campaign.ChannelProgress, channel domain.Channel) *deliveryResponse {
+	i := slices.IndexFunc(list, func(p campaign.ChannelProgress) bool { return p.Channel.State().Channel == channel })
+	if i < 0 {
+		return nil
+	}
+	state := list[i].Channel.State()
+	response := &deliveryResponse{
+		Status: state.Status, Target: state.Target, Reasons: []reasonResponse{}, CancelReason: state.CancelReason,
+	}
+	counts := &response.Counts
+	for _, c := range list[i].Counts {
+		switch c.Status {
+		case domain.Pending:
+			if c.Reason == domain.ReasonRetry {
+				counts.Retry += c.Count
+			} else {
+				counts.Pending += c.Count
+			}
+		case domain.Sending, domain.Unknown, domain.ProviderSent:
+			counts.Awaiting += c.Count
+		case domain.Delivered:
+			counts.Delivered += c.Count
+		case domain.Skipped:
+			counts.Skipped += c.Count
+		case domain.Failed:
+			counts.Failed += c.Count
+		case domain.Unconfirmed:
+			counts.Unconfirmed += c.Count
+		}
+		if c.Status == domain.Skipped || c.Status == domain.Failed || c.Status == domain.Unconfirmed {
+			response.Reasons = append(response.Reasons, reasonResponse(c))
+		}
+	}
+	if state.Status == domain.ChannelSending && counts.Pending+counts.Retry > 0 {
+		response.Wait = (*waitResponse)(list[i].Pause)
+	}
+	if state.Status == domain.ChannelSending && counts.Retry > 0 {
+		response.NextRetryAt = list[i].NextRetry
+	}
+	return response
+}
+
+func (s *server) content(state domain.CampaignState, channel domain.Channel) any {
+	switch {
+	case channel == domain.SMS && state.SMS != nil:
+		return smsResponse{
+			Text: state.SMS.Text, OptOut: domain.SMSOptOut, Issues: issues(state.SMS.Check(state.Brief, s.Policy)),
+		}
+	case channel == domain.Email && state.Email != nil:
+		e := *state.Email
+		return emailResponse{
+			Subject: e.Subject, Heading: e.Heading, Paragraphs: e.Paragraphs, ButtonText: e.ButtonText,
+			ButtonURL: s.ButtonURL, OptOut: domain.EmailOptOut, Issues: issues(e.Check(state.Brief, s.Policy)),
+		}
+	default:
+		return nil
+	}
+}
+
+func blocked(list []domain.BlockedCount) []blockedResponse {
+	response := make([]blockedResponse, len(list))
+	for i, b := range list {
+		response[i] = blockedResponse(b) // stops compiling when a field is missing here
+	}
+	return response
+}
+
+func issues(list []domain.Issue) []issueResponse {
+	response := make([]issueResponse, len(list))
+	for i, issue := range list {
+		response[i] = issueResponse(issue)
+	}
+	return response
+}
+
+type summaryResponse struct {
+	ID                domain.CampaignID       `json:"id"`
+	Prompt            string                  `json:"prompt"`
+	Status            domain.CampaignStatus   `json:"status"`
+	CreatedAt         time.Time               `json:"created_at"`
+	Channels          []channelTargetResponse `json:"channels"`
+	FirstAttemptsDone bool                    `json:"first_attempts_done"`
+}
+
+type channelTargetResponse struct {
+	Channel domain.Channel `json:"channel"`
+	Target  *int64         `json:"target"`
+}
+
+func summaries(list []campaign.Summary) []summaryResponse {
+	response := make([]summaryResponse, 0, len(list))
+	for _, item := range list {
+		summary := summaryResponse{
+			ID: item.ID, Prompt: item.Prompt, Status: item.Status, CreatedAt: item.CreatedAt,
+			FirstAttemptsDone: item.FirstAttemptsDone,
+		}
+		for _, target := range item.Channels {
+			summary.Channels = append(summary.Channels, channelTargetResponse(target))
+		}
+		response = append(response, summary)
+	}
+	return response
+}
+package httpapi
+
+import (
+	"context"
+
+	"github.com/gofiber/fiber/v3"
+
+	"smart-campaign-composer/internal/application/campaign"
+	"smart-campaign-composer/internal/domain"
+)
+
+// Pointers tell a missing field from an empty one: every field is required.
+type smsRequest struct {
+	Version int64   `json:"version"`
+	Text    *string `json:"text"`
+}
+
+type emailRequest struct {
+	Version    int64    `json:"version"`
+	Subject    *string  `json:"subject"`
+	Heading    *string  `json:"heading"`
+	Paragraphs []string `json:"paragraphs"`
+	ButtonText *string  `json:"button_text"`
+}
+
+type channelsRequest struct {
+	Version  int64            `json:"version"`
+	Channels []domain.Channel `json:"channels"`
+}
+
+type audienceRequest struct {
+	Version        int64 `json:"version"`
+	IncludeBlocked *bool `json:"include_blocked"`
+}
+
+func (s *server) routeEdits(api fiber.Router) {
+	api.Patch("/campaigns/:id/content/:channel", s.editText)
+	api.Patch("/campaigns/:id/channels", s.selectChannels)
+	api.Patch("/campaigns/:id/audience", s.includeBlocked)
+	api.Post("/campaigns/:id/launch", s.launch)
+	api.Post("/campaigns/:id/channels/:channel/cancel", s.cancelChannel)
+}
+
+// edit runs a change of the campaign in the address and answers with the new state.
+func (s *server) edit(c fiber.Ctx, version int64, run func(context.Context, campaign.Change) error) error {
+	visitor, id, err := target(c)
+	if err != nil {
+		return err
+	}
+	if err := run(c.Context(), campaign.Change{Owner: visitor, Campaign: id, Version: version}); err != nil {
+		return err
+	}
+	return s.answer(c, visitor, id)
+}
+
+func (s *server) editText(c fiber.Ctx) error {
+	channel, err := domain.ParseChannel(c.Params("channel"))
+	if err != nil {
+		return err
+	}
+	if channel == domain.SMS {
+		return s.editSMS(c)
+	}
+	return s.editEmail(c)
+}
+
+func (s *server) editSMS(c fiber.Ctx) error {
+	body, err := decode[smsRequest](c)
+	if err != nil {
+		return err
+	}
+	if body.Text == nil {
+		return domain.ErrInvalidRequest
+	}
+	return s.edit(c, body.Version, func(ctx context.Context, r campaign.Change) error {
+		return s.Campaigns.EditSMS(ctx, r, domain.SMSContent{Text: *body.Text})
+	})
+}
+
+func (s *server) editEmail(c fiber.Ctx) error {
+	body, err := decode[emailRequest](c)
+	if err != nil {
+		return err
+	}
+	if body.Subject == nil || body.Heading == nil || body.Paragraphs == nil || body.ButtonText == nil {
+		return domain.ErrInvalidRequest
+	}
+	return s.edit(c, body.Version, func(ctx context.Context, r campaign.Change) error {
+		return s.Campaigns.EditEmail(ctx, r, domain.EmailContent{
+			Subject: *body.Subject, Heading: *body.Heading, Paragraphs: body.Paragraphs, ButtonText: *body.ButtonText,
+		})
+	})
+}
+
+func (s *server) selectChannels(c fiber.Ctx) error {
+	body, err := decode[channelsRequest](c)
+	if err != nil {
+		return err
+	}
+	if body.Channels == nil {
+		return domain.ErrInvalidRequest
+	}
+	return s.edit(c, body.Version, func(ctx context.Context, r campaign.Change) error {
+		return s.Campaigns.SelectChannels(ctx, r, body.Channels)
+	})
+}
+
+func (s *server) includeBlocked(c fiber.Ctx) error {
+	body, err := decode[audienceRequest](c)
+	if err != nil {
+		return err
+	}
+	if body.IncludeBlocked == nil {
+		return domain.ErrInvalidRequest
+	}
+	return s.edit(c, body.Version, func(ctx context.Context, r campaign.Change) error {
+		return s.Campaigns.IncludeBlocked(ctx, r, *body.IncludeBlocked)
+	})
+}
+
+func (s *server) launch(c fiber.Ctx) error {
+	body, err := decode[versionRequest](c)
+	if err != nil {
+		return err
+	}
+	return s.edit(c, body.Version, s.Campaigns.Launch)
+}
+
+type cancelRequest struct{}
+
+// cancelChannel needs no version: whatever changed meanwhile, stopping is still what the marketer wants.
+func (s *server) cancelChannel(c fiber.Ctx) error {
+	channel, err := domain.ParseChannel(c.Params("channel"))
+	if err != nil {
+		return err
+	}
+	if _, err := decode[cancelRequest](c); err != nil {
+		return err
+	}
+	visitor, id, err := target(c)
+	if err != nil {
+		return err
+	}
+	if err := s.Canceller.CancelChannel(c.Context(), visitor, id, channel); err != nil {
+		return err
+	}
+	return s.answer(c, visitor, id)
+}

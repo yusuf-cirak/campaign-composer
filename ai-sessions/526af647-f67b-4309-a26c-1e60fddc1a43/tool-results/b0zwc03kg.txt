@@ -1,0 +1,916 @@
+| `infrastructure/bootstrap` | `telemetry`, `config`, `postgres`, `river`, `valkey`. Onu yalnızca `cmd/*` import eder |
+| `presentation/*` | `domain`, `application` ve kendi kütüphanesi. `worker` → `river` (iş tipleri), `httpapi` → `provider` (webhook gövdesi ve imza) |
+| `mockprovider` | `telemetry`, `config`. Provider istemcisini import etmez; sözleşme hatası iki tarafta birden gizlenmesin (D59) |
+| `cmd/*`, `test/*` | Hepsi. `test/*` paketlerini yalnızca `_test.go` dosyaları import eder |
+
+`make test` içindeki bir Go testi import'ları bu tabloyla karşılaştırır ve tabloda olmayanı reddeder. Kuralın tek yeri o testtir, linter'da kopyası tutulmaz.
+
+## Domain modeli
+
+| Nesne | Tablo | Koruduğu kural |
+|---|---|---|
+| `Campaign` | `campaigns` | Düzenleme, başlatma koşulları, üretim kilidi, `version` |
+| `Generation` | `ai_calls` | En fazla 2 çalıştırma, tekrar dene |
+| `CampaignChannel` | `campaign_channels` | İptal ve kapanış |
+| `Delivery` | `deliveries` | Bir mesajın durumu ve tekrar hakkı |
+
+- Kural, metin, `brief` ve sayılar `Campaign` içindeki değerlerdir.
+- Kampanya, üretim, müşteri, gönderim ve batch ID'leri ayrı Go tipleridir: `type ID[T any] uuid.UUID`, `type CampaignID = ID[campaignTag]`. `String`, `MarshalText` ve `UnmarshalText` bir kez yazılır; bunlar olmazsa JSON'a base64 yazılır.
+- `Campaign`, `Generation` ve `CampaignChannel` alanları gizlidir. Durum yalnızca `Launch`, `Cancel(reason)` gibi metotlarla değişir. Satırdan nesneyi kuran fonksiyon, çelişkili satırda hata döner.
+- `Delivery` düz değerdir. Yeni durumu saf bir fonksiyon hesaplar; webhook ve kontrol işi aynı fonksiyonu kullanır.
+- Sonuç `Skipped(SkipReason)` veya `Failed(FailReason)` ile kurulur; `failed` + `consent_revoked` derlenmez.
+- Metin her zaman kurulabilir. `Check(brief)` sorunları döner, `Launch` hata düzeyindekini reddeder.
+- **Satırlar `domain`'e yüklenir:** gönderim turu (en fazla 100), webhook (en fazla 1.000), kontrol işi. Tek toplu `UPDATE` ile yazılır.
+- **Yalnızca SQL çalışır:** hazırlama, iptalde kalanlar, süresi dolanlar. Eski ve yeni durumu `domain` verir, SQL'e parametre olarak gider.
+- Göndermeden önceki izin, adres ve kural kontrolü SQL'dedir, çünkü kural zaten SQL'e çevrilir.
+
+## Interface'ler
+
+- Onu kullanan `application` paketi tanımlar. Küçüktür ve use case'in ihtiyacına göredir; tablo başına repository yazılmaz.
+- Metot adı bir iş adımıdır: `ClaimBatch`, `SaveTurn`.
+- "Bu olay bu durumu neye çevirir?" kararını `domain` verir. SQL yalnızca seçer, kilitler ve koşullu yazar.
+- LLM'in gerçek ve mock hali aynı interface'i uygular; `AI_API_KEY` varsa `cmd` gerçeğini bağlar (D37). Mesaj provider'ının tek uygulaması HTTP istemcisidir; her iki modda da `mock-provider` programına gider. Sözleşme örnekleri `internal/contract/testdata/provider/` altındaki elle yazılmış JSON dosyaları ve sabit bir imza örneğidir; istemci, webhook girişi ve mock bunlara karşı test edilir. Ekranla ortak örnekler `internal/contract/testdata/api/` altındadır: yanıtları Go testi, istekleri `web/` testi üretir, öteki taraf okur (D60).
+
+## Kurulum ve yaşam döngüsü
+
+```go
+func run() error {
+	base, err := bootstrap.Open(ctx, cfg.Base) // telemetry, Postgres, migrations, seed, Valkey
+	if err != nil {
+		return err
+	}
+	defer base.Close() // reverse order, telemetry last
+	// wire use cases, adapters and presentation by hand
+	return bootstrap.Run(ctx, components...)
+}
+```
+
+- `bootstrap.Open` yalnızca `api` ve `worker`'ın ortak parçalarını açar. Fiber'ı `api`, River worker'larını ve LLM'i `worker` kendi `main` dosyasında bağlar. `mock-provider` yalnızca `Run`'ı kullanır.
+- River sırası: pool, yalnızca ekleyen client, use case'ler, worker'lar, çalışan client.
+- `Run`; `signal.NotifyContext`, `WithCancelCause` ve `WaitGroup.Go` ile yazılır. İlk hata hepsini durdurur. Kapanma süresi, iptal edilmiş context'ten değil `WithoutCancel` üzerinden kurulur. Süreler [spec §2](../spec.md)'dedir.
+- SSE okuyucusu isteğin context'ine bağlıdır. Arka plan yazmaları (kabul kaydı) `WaitGroup` ile beklenir.
+- Her programın kendi config tipi vardır. Use case config almaz, gereken değeri alır; testler süreleri de böyle verir.
+
+## Hatalar
+
+```go
+// domain: no HTTP here
+var ErrStaleVersion = &Error{Kind: Conflict, Code: "stale_version"}
+```
+
+| `Kind` | HTTP |
+|---|---|
+| `Invalid` | 400 |
+| `NotFound` | 404 |
+| `Conflict` | 409 |
+| `Unprocessable` | 422 |
+| Diğer her hata | 500 `internal` |
+
+- **Çeviri** yalnızca `httpapi`'deki Fiber `ErrorHandler`'dadır; Fiber'ın 404 ve 413 yanıtları da oradan geçer. Kodlar [spec §8](../spec.md)'dedir.
+- **Provider sonucu Go hatası değil, `domain` değeridir:** `Accepted`, `RateLimited`, `Unavailable`, `AuthFailed`, `Misconfigured`, `RecipientInvalid`, `RequestRejected`, `Unknown`. `infrastructure/provider` HTTP yanıtını buna çevirir, sonraki durumu `domain` seçer. Varsayılan `Unknown`'dır.
+- **AI hatası** `infrastructure/llm`'de tipli hale gelir. Tek tekrara `application/composer` karar verir, çünkü metnin akmaya başlayıp başlamadığını o bilir.
+- **River:** Hata yalnızca veritabanı hatası, beklenmeyen hata veya kapanmada döner. `JobSnooze` ve `JobCancel` kullanılmaz. İş içindeki tek veritabanı tekrarı, provider yanıtından sonraki kayıttır; HTTP isteğinde tekrar yoktur.
+- **Log:** Alt katman `%w` ile sarar, loglamaz. HTTP `ErrorHandler`, worker middleware'i veya hatayı bilerek yutan kod loglar.
+
+| Durum | Düzey |
+|---|---|
+| Beklenen 4xx | `info`, yalnızca kod |
+| River'ın yeniden deneyeceği hata; yutulan Valkey hatası (sayaçla) | `warn` |
+| 500, işin son denemesi, panic | `error` |
+
+- **Kişisel veri:** `json/v2` hatası ve provider'ın hata gövdesi `%w` veya `%v` ile sarılmaz; yerine kod ve bayt konumu yazılır.
+- **Panic:** HTTP'de `recover` middleware'i, işte River yakalar. `Run`'ın parçalarında yakalanmaz; Compose süreci yeniden başlatır (`restart: unless-stopped`). Tek istisna kabul kaydını yazan goroutine'dir: yakalar, loglar ve sayar. Kodumuz `panic` çağırmaz.
+
+## İz ve log
+
+```go
+func (s *Service) SendTurn(ctx context.Context, channel domain.Channel) (err error) {
+	ctx, span := obs.Start(ctx, "delivery.turn", obs.Channel(channel)) // fields reach child spans and logs
+	defer func() { obs.End(span, err) }()
+```
+
+- **Nerede:** Dışarıdan çağrılan her use case metodu ve [spec §11](../spec.md)'deki anlamlı adımlar. `domain`'de ve elle yazılmış SQL metotlarında span açılmaz.
+- **Kurulum** `infrastructure/telemetry`'dedir: iz başlatma kuralı (sampler), `batch_id`'yi iz kimliği yapan üretici ve ortak alanları span'e ve loga kopyalayan işleyiciler.
+- **River:** Logger'ı `warn` düzeyindedir; iş hatasını bizim middleware'imiz iziyle bir kez loglar. Aynı middleware işi, onu ekleyen isteğin izine bağlar ve `otelriver`'dan önce durur.
+- **Fiber:** OTel eklentisinde `WithClientIP(false)`.
+
+## Testler
+
+- Domain ve use case testleri kendi paketinde, süreç testleri `internal/test/`, uçtan uca testler `internal/test/e2e/` altındadır. `make test` ikincisini çalıştırmaz. Ortak yardımcılar `internal/test/testkit`'tedir: şablondan veritabanı, kilitle yarış, worker süreci, ortak son kontrol. Yalnızca `_test.go` dosyaları import eder.
+- Türler ve kurallar [spec §12](../spec.md)'dedir.
+
+## Kütüphane ayarları
+
+- **JSON:** `encoding/json/v2`, Fiber'a `JSONEncoder` ve `JSONDecoder`, pgx'e `JSONBCodec` ile bağlanır. `RejectUnknownMembers` AI çıktısında ve ekran isteklerinde açık, webhook ve provider yanıtında kapalıdır. Eksik alanı hiçbir ayar yakalamaz, doğrulama kodu kontrol eder.
+- **valkey-go:** `ForceSingleClient`, `DisableRetry` ve `valkeyotel.WithClient`. İlk kurulumda client ile birlikte dönen bağlantı hatası loglanır, açılışı durdurmaz.
+- **Provider istemcisi:** Süreç başına tek `http.Client`, `CheckRedirect` yönlendirmeyi izlemez.
+
+## Transaction
+
+pgx ile elle yazılır, ORM yoktur. Use case transaction görmez: değişikliğin tamamını hazırlar ve tek metotla kaydeder. `BEGIN` ve `COMMIT` o metodun içindedir.
+
+```go
+// SaveTurn locks the channel, loads the batch, runs decide, writes, commits.
+err := s.store.SaveTurn(ctx, batchID, func(ch domain.CampaignChannel, rows []domain.Delivery) domain.TurnResult {
+	return domain.CloseTurn(ch, rows, response) // pure: decides, does no I/O
+})
+```
+
+- **Gönderim sırasında** kayıt metodu bir karar fonksiyonu alır: önce kilitler, sonra okur, fonksiyonu çağırır ve yazar. Tur sonucu, webhook ve kontrol işi aynı kalıbı kullanır. Fonksiyon I/O yapmaz.
+- **Hazırlıkta** kilit alınmaz: use case okur, `domain` karar verir, kayıt `version` koşuluyla yazılır.
+- Kilit sırası ve kapanış kontrolü `postgres` paketinde tek yerdedir; kural [spec §6](../spec.md)'dadır.
+- Durum, sayaç, biten iş ve sonraki iş aynı değerin içindedir; biri unutulup transaction dışında kalamaz.
+- Her yazma, okunan eski durumu koşul olarak taşır (D40).
+- River işi aynı transaction'a `infrastructure/river` üzerinden eklenir. Sıra `JobCompleteTx`, bekleyene bakış, `InsertTx`'tir. Bu sıra `postgres` içinde tek yerdedir.
+- Aynı kayıttaki kendi sorgularımız pgx `SendBatch` ile birlikte gönderilebilir. River çağrıları, `BEGIN` ve `COMMIT` ayrı round trip'tir.
+- `JobCompleteTx`, client'ı River'ın worker context'inden alır. Onu çağıran metotların testi gerçek bir River worker'ı içinde çalışır.
+
+## Sorgular ve migration'lar
+
+- Bütün SQL `infrastructure/postgres` içinde pgx ile elle yazılır, sqlc yoktur. Her sorgu gerçek Postgres'le test edilir.
+- Segment kuralını SQL'e çeviren tek fonksiyon vardır. Sayım, hazırlama ve son kontrol onun ürettiği parçayı kullanır.
+- Kolon ve operatör adları koddaki sabitlerden, değerler `$1` parametrelerinden gelir.
+- Migration dosyaları `infrastructure/postgres/migrations/` altındadır ve binary'ye gömülür. River'ın tabloları `rivermigrate` ile, `Schema: "river"` ayarıyla kurulur.
+- Açılış sırası tek fonksiyondadır; `api` ve `worker` aynısını çağırır: kilit, goose, River, seed, kilidi bırakma.
+
+## Üç akış
+
+| Adım | Kampanya oluşturma | 100 kişilik gönderim | Webhook işleme |
+|---|---|---|---|
+| Giriş | `httpapi` | `worker` | `httpapi` olayları kaydeder, `worker` işler |
+| Use case | `composer` | `delivery` | `delivery` |
+| Karar (`domain`) | İstek geçerli mi | Yanıtın sınıfı, satırların yeni durumu | Olayın her satırı neye çevirdiği |
+| Tek transaction | `campaigns`, `ai_calls`, AI işi | Provider'dan önce: son kontrol ve `sending`. Sonra: durumlar, sayaçlar, biten iş, sonraki iş | Gönderim, sayaç, izin, kapalı adres, kanal, kampanya, `processed_at` |
+| Transaction dışı | Yok | Provider çağrısı, Valkey kabul kaydı | Yok |
+// Package obs carries the shared fields of a unit of work to every span and log below it.
+package obs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+)
+
+const scope = "smart-campaign-composer"
+
+type (
+	fieldsKey struct{}
+	rootKey   struct{}
+)
+
+// Fields returns the shared fields of ctx. The telemetry processors read them.
+func Fields(ctx context.Context) []attribute.KeyValue {
+	fields, _ := ctx.Value(fieldsKey{}).([]attribute.KeyValue)
+	return fields
+}
+
+// With adds fields to the current span, to all child spans and to all logs of ctx.
+func With(ctx context.Context, fields ...attribute.KeyValue) context.Context {
+	trace.SpanFromContext(ctx).SetAttributes(fields...)
+	old := Fields(ctx)
+	merged := make([]attribute.KeyValue, 0, len(old)+len(fields))
+	for _, f := range old {
+		if !hasKey(fields, f.Key) {
+			merged = append(merged, f)
+		}
+	}
+	return context.WithValue(ctx, fieldsKey{}, append(merged, fields...))
+}
+
+func hasKey(fields []attribute.KeyValue, key attribute.Key) bool {
+	for _, f := range fields {
+		if f.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+func Campaign(id fmt.Stringer) attribute.KeyValue   { return attribute.Stringer("campaign_id", id) }
+func Generation(id fmt.Stringer) attribute.KeyValue { return attribute.Stringer("generation_id", id) }
+func Batch(id fmt.Stringer) attribute.KeyValue      { return attribute.Stringer("batch_id", id) }
+func Job(id int64) attribute.KeyValue               { return attribute.Int64("job_id", id) }
+
+func Channel[T ~string](channel T) attribute.KeyValue {
+	return attribute.String("channel", string(channel))
+}
+
+// Start opens a span whose fields also reach its children and logs.
+func Start(ctx context.Context, name string, fields ...attribute.KeyValue) (context.Context, trace.Span) {
+	ctx = context.WithValue(ctx, fieldsKey{}, Fields(With(withoutSpan(ctx), fields...)))
+	return otel.Tracer(scope).Start(ctx, name)
+}
+
+// withoutSpan keeps With from writing the new span's fields to its parent.
+func withoutSpan(ctx context.Context) context.Context {
+	return trace.ContextWithSpan(ctx, nil)
+}
+
+// StartRoot opens a span in its own trace and links it to the span of ctx. A zero traceID means a
+// random one.
+func StartRoot(
+	ctx context.Context, name string, traceID [16]byte, fields ...attribute.KeyValue,
+) (context.Context, trace.Span) {
+	options := []trace.SpanStartOption{trace.WithNewRoot()}
+	if parent := trace.SpanContextFromContext(ctx); parent.IsSampled() {
+		options = append(options, trace.WithLinks(trace.Link{SpanContext: parent}))
+	}
+	ctx = context.WithValue(ctx, fieldsKey{}, Fields(With(withoutSpan(ctx), fields...)))
+	started, span := otel.Tracer(scope).Start(
+		context.WithValue(ctx, rootKey{}, trace.TraceID(traceID)), name, options...)
+	// Spans below belong to this trace; the request to start a root must not reach them.
+	return context.WithValue(started, rootKey{}, nil), span
+}
+
+// RootRequest tells the sampler and the ID generator that StartRoot is opening this span.
+func RootRequest(ctx context.Context) (traceID trace.TraceID, isRoot bool) {
+	traceID, isRoot = ctx.Value(rootKey{}).(trace.TraceID)
+	return traceID, isRoot
+}
+
+// LinkToTrace links the current span to a trace known only by its ID, such as a batch.
+func LinkToTrace(ctx context.Context, traceID [16]byte) {
+	trace.SpanFromContext(ctx).AddLink(trace.Link{SpanContext: trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: traceID, SpanID: trace.SpanID(traceID[8:]), TraceFlags: trace.FlagsSampled,
+	})})
+}
+
+// expected is implemented by errors that are a normal answer, such as a conflict.
+type expected interface{ IsExpected() bool }
+
+// End closes a span with its outcome. An expected error does not mark the span as failed.
+func End(span trace.Span, err error) {
+	defer span.End()
+	if err == nil {
+		return
+	}
+	var known expected
+	if errors.As(err, &known) && known.IsExpected() {
+		span.SetAttributes(attribute.String("result", err.Error()))
+		return
+	}
+	span.SetStatus(codes.Error, err.Error())
+}
+
+// Fail marks a step that ended badly without a Go error, such as a refused AI call.
+func Fail(span trace.Span, code string) {
+	span.SetAttributes(attribute.String("error_code", code))
+	span.SetStatus(codes.Error, code)
+}
+
+// Ctx is the log field that ties a log line to the trace and the shared fields of ctx.
+func Ctx(ctx context.Context) zap.Field {
+	return zap.Field{Key: "ctx", Type: zapcore.SkipType, Interface: ctx}
+}
+
+// Untraced returns a context whose database and Valkey calls open no spans. Fields stay for logs.
+func Untraced(ctx context.Context) context.Context { return withoutSpan(ctx) }
+// Package telemetry builds the exporters and processors of traces, metrics and logs.
+package telemetry
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.opentelemetry.io/contrib/bridges/otelzap"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
+	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+	otelprom "go.opentelemetry.io/otel/exporters/prometheus"
+	"go.opentelemetry.io/otel/propagation"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/resource"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+
+	"smart-campaign-composer/internal/obs"
+)
+
+// Telemetry owns the providers of one process.
+type Telemetry struct {
+	Log     *zap.Logger
+	Metrics http.Handler
+	stop    []func(context.Context) error
+}
+
+// Setup installs the global providers. An empty endpoint exports nothing, but /metrics still works.
+func Setup(ctx context.Context, service, endpoint string, stdout io.Writer) (*Telemetry, error) {
+	res := resource.NewSchemaless(attribute.String("service.name", service))
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(collectors.NewGoCollector())
+	promReader, err := otelprom.New(otelprom.WithRegisterer(registry), otelprom.WithoutScopeInfo())
+	if err != nil {
+		return nil, fmt.Errorf("creating prometheus exporter: %w", err)
+	}
+
+	traces := TraceOptions(res)
+	metrics := []sdkmetric.Option{sdkmetric.WithResource(res), sdkmetric.WithReader(promReader)}
+	logs := []sdklog.LoggerProviderOption{sdklog.WithResource(res), sdklog.WithProcessor(logFields{})}
+	if endpoint != "" {
+		endpoint = strings.TrimRight(endpoint, "/")
+		spanExporter, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(endpoint+"/v1/traces"))
+		if err != nil {
+			return nil, fmt.Errorf("creating trace exporter: %w", err)
+		}
+		metricExporter, err := otlpmetrichttp.New(ctx, otlpmetrichttp.WithEndpointURL(endpoint+"/v1/metrics"))
+		if err != nil {
+			return nil, fmt.Errorf("creating metric exporter: %w", err)
+		}
+		logExporter, err := otlploghttp.New(ctx, otlploghttp.WithEndpointURL(endpoint+"/v1/logs"))
+		if err != nil {
+			return nil, fmt.Errorf("creating log exporter: %w", err)
+		}
+		const metricInterval = 15 * time.Second
+		traces = append(traces, sdktrace.WithBatcher(spanExporter, sdktrace.WithBatchTimeout(time.Second)))
+		metrics = append(metrics, sdkmetric.WithReader(
+			sdkmetric.NewPeriodicReader(metricExporter, sdkmetric.WithInterval(metricInterval))))
+		logs = append(logs, sdklog.WithProcessor(sdklog.NewBatchProcessor(logExporter)))
+	}
+
+	tracerProvider := sdktrace.NewTracerProvider(traces...)
+	meterProvider := sdkmetric.NewMeterProvider(metrics...)
+	loggerProvider := sdklog.NewLoggerProvider(logs...)
+	otel.SetTracerProvider(tracerProvider)
+	otel.SetMeterProvider(meterProvider)
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+
+	console := stdoutCore{consoleCore(stdout)}
+	// Exporter failures go to stdout only: sending them to the broken exporter would loop.
+	exporterLog := zap.New(zapcore.NewSamplerWithOptions(console, time.Minute, 1, 0))
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
+		exporterLog.Warn("telemetry export failed", zap.Error(err))
+	}))
+	core := zapcore.NewTee(console, &levelCore{
+		Core: otelzap.NewCore(service, otelzap.WithLoggerProvider(loggerProvider)), level: zapcore.InfoLevel,
+	})
+	return &Telemetry{
+		Log:     zap.New(core),
+		Metrics: promhttp.HandlerFor(registry, promhttp.HandlerOpts{}),
+		stop:    []func(context.Context) error{tracerProvider.Shutdown, meterProvider.Shutdown, loggerProvider.Shutdown},
+	}, nil
+}
+
+// Close flushes what is left. It gives up after a few seconds when the collector is down.
+func (t *Telemetry) Close(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	problems := make([]error, 0, len(t.stop))
+	for _, stop := range t.stop {
+		problems = append(problems, stop(ctx))
+	}
+	return errors.Join(problems...)
+}
+
+// TraceOptions are the trace rules of the application, shared with tests.
+func TraceOptions(res *resource.Resource) []sdktrace.TracerProviderOption {
+	return []sdktrace.TracerProviderOption{
+		sdktrace.WithResource(res),
+		sdktrace.WithSampler(sdktrace.ParentBased(rootSampler{})),
+		sdktrace.WithIDGenerator(idGenerator{}),
+		sdktrace.WithSpanProcessor(spanFields{}),
+	}
+}
+
+// PeriodicPrefix marks the jobs that run on a timer. An empty run of them starts no trace.
+const PeriodicPrefix = "periodic."
+
+// rootSampler lets only requests, real jobs and our own roots start a trace, so that ownerless SQL
+// and idle timers do not bury the traces somebody looks for.
+type rootSampler struct{}
+
+func (rootSampler) ShouldSample(p sdktrace.SamplingParameters) sdktrace.SamplingResult {
+	job, isJob := strings.CutPrefix(p.Name, "river.work/")
+	_, isOurs := obs.RootRequest(p.ParentContext)
+	isRealJob := isJob && !strings.HasPrefix(job, PeriodicPrefix)
+	if p.Kind == trace.SpanKindServer || isRealJob || isOurs {
+		return sdktrace.SamplingResult{Decision: sdktrace.RecordAndSample}
+	}
+	return sdktrace.SamplingResult{Decision: sdktrace.Drop}
+}
+
+func (rootSampler) Description() string { return "requests, jobs and batches" }
+
+// idGenerator uses the ID that obs.StartRoot asked for, which makes batch_id the trace ID.
+type idGenerator struct{}
+
+func (g idGenerator) NewIDs(ctx context.Context) (trace.TraceID, trace.SpanID) {
+	id, _ := obs.RootRequest(ctx)
+	if !id.IsValid() {
+		_, _ = rand.Read(id[:]) // crypto/rand never returns an error
+	}
+	return id, g.NewSpanID(ctx, id)
+}
+
+func (idGenerator) NewSpanID(context.Context, trace.TraceID) trace.SpanID {
+	var id trace.SpanID
+	_, _ = rand.Read(id[:])
+	return id
+}
+
+// spanFields copies the shared fields of the context to every span, library spans included.
+type spanFields struct{}
+
+func (spanFields) OnStart(ctx context.Context, s sdktrace.ReadWriteSpan) {
+	s.SetAttributes(obs.Fields(ctx)...)
+}
+func (spanFields) OnEnd(sdktrace.ReadOnlySpan)      {}
+func (spanFields) Shutdown(context.Context) error   { return nil }
+func (spanFields) ForceFlush(context.Context) error { return nil }
+
+// logFields does the same for exported logs.
+type logFields struct{}
+
+func (logFields) OnEmit(ctx context.Context, r *sdklog.Record) error {
+	r.AddAttributes(obs.Fields(ctx)...)
+	return nil
+}
+func (logFields) Enabled(context.Context, sdklog.EnabledParameters) bool { return true }
+func (logFields) Shutdown(context.Context) error                         { return nil }
+func (logFields) ForceFlush(context.Context) error                       { return nil }
+
+func consoleCore(w io.Writer) zapcore.Core {
+	encoder := zapcore.NewJSONEncoder(zapcore.EncoderConfig{
+		TimeKey: "time", LevelKey: "level", MessageKey: "msg", StacktraceKey: "stack",
+		EncodeTime: zapcore.RFC3339NanoTimeEncoder, EncodeLevel: zapcore.LowercaseLevelEncoder,
+		EncodeDuration: zapcore.StringDurationEncoder,
+	})
+	return zapcore.NewCore(encoder, zapcore.Lock(zapcore.AddSync(w)), zapcore.InfoLevel)
+}
+
+// stdoutCore writes the trace and the shared fields of the context field, which the exporter gets
+// from its own processor.
+type stdoutCore struct{ zapcore.Core }
+
+func (c stdoutCore) With(fields []zap.Field) zapcore.Core {
+	return stdoutCore{c.Core.With(expand(fields))}
+}
+
+func (c stdoutCore) Write(e zapcore.Entry, fields []zap.Field) error {
+	return c.Core.Write(e, expand(fields))
+}
+
+func (c stdoutCore) Check(e zapcore.Entry, checked *zapcore.CheckedEntry) *zapcore.CheckedEntry {
+	if c.Enabled(e.Level) {
+		return checked.AddCore(e, c)
+	}
+	return checked
+}
+
+func expand(fields []zap.Field) []zap.Field {
+	const extra = 6
+	out := make([]zap.Field, 0, len(fields)+extra)
+	for _, field := range fields {
+		ctx, ok := field.Interface.(context.Context)
+		if !ok {
+			out = append(out, field)
+			continue
+		}
+		if sc := trace.SpanContextFromContext(ctx); sc.IsSampled() {
+			out = append(out, zap.Stringer("trace_id", sc.TraceID()), zap.Stringer("span_id", sc.SpanID()))
+		}
+		for _, attr := range obs.Fields(ctx) {
+			out = append(out, zap.Any(string(attr.Key), attr.Value.AsInterface()))
+		}
+	}
+	return out
+}
+
+// levelCore limits a core that would otherwise accept every level.
+type levelCore struct {
+	zapcore.Core
+	level zapcore.Level
+}
+
+func (c *levelCore) Enabled(level zapcore.Level) bool {
+	return level >= c.level && c.Core.Enabled(level)
+}
+
+func (c *levelCore) With(fields []zap.Field) zapcore.Core {
+	return &levelCore{Core: c.Core.With(fields), level: c.level}
+}
+
+func (c *levelCore) Check(e zapcore.Entry, checked *zapcore.CheckedEntry) *zapcore.CheckedEntry {
+	if c.Enabled(e.Level) {
+		return checked.AddCore(e, c)
+	}
+	return checked
+}
+	}
+	if b.ValkeyAddr == "" {
+		problems = append(problems, errors.New("SCC_VALKEY_ADDR is required"))
+	}
+	if len(b.AllowedDomains) == 0 {
+		problems = append(problems, errors.New("SCC_ALLOWED_DOMAINS needs at least one domain"))
+	}
+	return problems
+}
+
+// API holds the settings of cmd/api.
+type API struct {
+	Base          `koanf:",squash"`
+	HTTPAddr      string `koanf:"http_addr"`
+	LiveMode      bool   `koanf:"live_mode"`
+	WebhookSecret Secret `koanf:"webhook_secret"`
+	// AI requests allowed per minute.
+	OwnerRateLimit int `koanf:"owner_rate_limit"`
+	IPRateLimit    int `koanf:"ip_rate_limit"`
+}
+
+func LoadAPI(environ []string) (API, error) {
+	c := API{Base: baseDefaults(), HTTPAddr: ":8080", OwnerRateLimit: 10, IPRateLimit: 30}
+	problems := load(environ, &c)
+	problems = append(problems, c.validate()...)
+	if !c.WebhookSecret.IsSet() {
+		problems = append(problems, errors.New("SCC_WEBHOOK_SECRET is required"))
+	}
+	problems = append(problems, positive("SCC_OWNER_RATE_LIMIT", c.OwnerRateLimit), positive("SCC_IP_RATE_LIMIT", c.IPRateLimit))
+	return c, errors.Join(problems...)
+}
+
+// Worker holds the settings of cmd/worker.
+type Worker struct {
+	Base           `koanf:",squash"`
+	AIKey          Secret          `koanf:"AI_API_KEY"`
+	AIModel        string          `koanf:"ai_model"`
+	AIDailyBudget  float64         `koanf:"ai_daily_budget_usd"`
+	ProviderURL    string          `koanf:"provider_url"`
+	ProviderKey    Secret          `koanf:"provider_key"`
+	RetryWaits     []time.Duration `koanf:"retry_waits"`
+	ConsentToggler bool            `koanf:"consent_toggler"`
+}
+
+func LoadWorker(environ []string) (Worker, error) {
+	c := Worker{
+		Base:           baseDefaults(),
+		AIModel:        "claude-opus-5-6",
+		AIDailyBudget:  5,
+		ProviderURL:    "http://mock-provider:8090",
+		RetryWaits:     []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute},
+		ConsentToggler: true,
+	}
+	problems := load(environ, &c)
+	problems = append(problems, c.validate()...)
+	if !c.ProviderKey.IsSet() {
+		problems = append(problems, errors.New("SCC_PROVIDER_KEY is required"))
+	}
+	if c.AIDailyBudget <= 0 {
+		problems = append(problems, errors.New("SCC_AI_DAILY_BUDGET_USD must be positive"))
+	}
+	if len(c.RetryWaits) == 0 || slices.ContainsFunc(c.RetryWaits, func(d time.Duration) bool { return d <= 0 }) {
+		problems = append(problems, errors.New("SCC_RETRY_WAITS needs positive durations"))
+	}
+	return c, errors.Join(problems...)
+}
+
+// MockProvider holds the settings of cmd/mock-provider. Rates are between 0 and 1.
+type MockProvider struct {
+	HTTPAddr      string        `koanf:"http_addr"`
+	InternalAddr  string        `koanf:"internal_addr"`
+	OTLPEndpoint  string        `koanf:"otlp_endpoint"`
+	WebhookURL    string        `koanf:"webhook_url"`
+	WebhookSecret Secret        `koanf:"webhook_secret"`
+	ProviderKey   Secret        `koanf:"provider_key"`
+	RequestErrors float64       `koanf:"request_error_rate"`
+	RateLimited   float64       `koanf:"rate_limited_rate"`
+	PersonErrors  float64       `koanf:"person_error_rate"`
+	WebhookFaults float64       `koanf:"webhook_fault_rate"`
+	WebhookDelay  time.Duration `koanf:"webhook_delay"`
+	// The same seed repeats the same faults.
+	RandomSeed uint64 `koanf:"random_seed"`
+}
+
+func LoadMockProvider(environ []string) (MockProvider, error) {
+	c := MockProvider{
+		HTTPAddr:      ":8090",
+		InternalAddr:  ":9090",
+		WebhookURL:    "http://api:8080/webhooks",
+		RequestErrors: 0.02,
+		RateLimited:   0.02,
+		PersonErrors:  0.08,
+		WebhookFaults: 0.05,
+		WebhookDelay:  2 * time.Second,
+	}
+	problems := load(environ, &c)
+	if !c.WebhookSecret.IsSet() {
+		problems = append(problems, errors.New("SCC_WEBHOOK_SECRET is required"))
+	}
+	if !c.ProviderKey.IsSet() {
+		problems = append(problems, errors.New("SCC_PROVIDER_KEY is required"))
+	}
+	for name, rate := range map[string]float64{
+		"SCC_REQUEST_ERROR_RATE": c.RequestErrors, "SCC_RATE_LIMITED_RATE": c.RateLimited,
+		"SCC_PERSON_ERROR_RATE": c.PersonErrors, "SCC_WEBHOOK_FAULT_RATE": c.WebhookFaults,
+	} {
+		if rate < 0 || rate > 1 {
+			problems = append(problems, fmt.Errorf("%s must be between 0 and 1", name))
+		}
+	}
+	return c, errors.Join(problems...)
+}
+
+func positive(name string, n int) error {
+	if n <= 0 {
+		return fmt.Errorf("%s must be positive", name)
+package mockprovider
+
+import (
+	"hash/fnv"
+	"math/rand/v2"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	delivered   = "delivered"
+	undelivered = "undelivered"
+	deferred    = "deferred"
+	failed      = "failed"
+	spamReport  = "spamreport"
+	sent        = "sent"
+
+	maxPerSecond = 100
+)
+
+// channel is the state of SMS or email. The two never affect each other.
+type channel struct {
+	name string
+
+	mu       sync.Mutex
+	rnd      *rand.Rand
+	window   []sending
+	batches  map[string][]*message
+	order    []*message
+	scenario *scenario
+	refusals int
+}
+
+type sending struct {
+	at    time.Time
+	count int
+}
+
+// message is one accepted person. shortcut: kept in memory until restart, fine for a demo provider.
+type message struct {
+	received
+	errorCode string
+}
+
+// outcome is what will be reported about a person, in order.
+type outcome struct{ status, code string }
+
+func newChannel(name string, seed uint64) *channel {
+	return &channel{
+		name: name, batches: map[string][]*message{},
+		rnd: rand.New(rand.NewPCG(seed, uint64(len(name)))), //nolint:gosec // repeatable on purpose
+	}
+}
+
+func (c *channel) set(s *scenario) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.scenario = s
+}
+
+// take removes and returns the next scripted answer. It reports whether the channel has a scenario.
+func (c *channel) take(from func(*scenario) *[]scenarioResponse) (next scenarioResponse, hasNext, hasScenario bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.scenario == nil {
+		return scenarioResponse{}, false, false
+	}
+	queue := from(c.scenario)
+	if len(*queue) == 0 {
+		return scenarioResponse{}, false, true
+	}
+	next = (*queue)[0]
+	*queue = (*queue)[1:]
+	return next, true, true
+}
+
+func (c *channel) roll() float64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.rnd.Float64()
+}
+
+// allow applies the limit of 100 recipients in any window of one second.
+func (c *channel) allow(count int, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.window = slices.DeleteFunc(c.window, func(s sending) bool { return now.Sub(s.at) >= time.Second })
+	total := count
+	for _, s := range c.window {
+		total += s.count
+	}
+	if total > maxPerSecond {
+		return false
+	}
+	c.window = append(c.window, sending{at: now, count: count})
+	return true
+}
+
+// retryAfter alternates between the two forms HTTP allows.
+func (c *channel) retryAfter(now time.Time) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.refusals++
+	if c.refusals%2 == 1 {
+		return "1"
+	}
+	const httpDate = "Mon, 02 Jan 2006 15:04:05 GMT"
+	return now.Add(2 * time.Second).UTC().Format(httpDate)
+}
+
+// accept records the batch and decides every person's fate.
+func (c *channel) accept(request sendRequest, personErrors float64, now time.Time) ([]*message, [][]outcome) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	messages := make([]*message, len(request.To))
+	fates := make([][]outcome, len(request.To))
+	for i, to := range request.To {
+		text := request.Content.Text
+		if c.name == "email" {
+			text = request.Content.HTML
+		}
+		m := &message{received: received{
+			Channel: c.name, Address: to.Address, Tags: to.Tags, Status: sent, AcceptedAt: now,
+			Subject: fill(request.Content.Subject, to.Variables), Text: fill(text, to.Variables),
+		}}
+		messages[i], fates[i] = m, c.fate(to.Address, personErrors)
+		c.order = append(c.order, m)
+		batch := to.Tags["batch_id"]
+		c.batches[batch] = append(c.batches[batch], m)
+	}
+	return messages, fates
+}
+
+func fill(text string, variables map[string]string) string {
+	for name, value := range variables {
+		text = strings.ReplaceAll(text, "{{"+name+"}}", value)
+	}
+	return text
+}
+
+// faults lists what goes wrong and how much of the error rate it takes. Address faults come first:
+// they depend on the address alone, so a landline is a landline in every campaign.
+var faults = map[string][]struct {
+	share     float64
+	isAddress bool
+	outcomes  []outcome
+}{
+	"sms": {
+		{0.15, true, []outcome{{undelivered, "30006"}}}, // landline
+		{0.05, true, []outcome{{undelivered, "30005"}}}, // unknown number
+		{0.60, false, []outcome{{undelivered, "30003"}}},
+		{0.10, false, []outcome{{undelivered, "30007"}}},
+		{0.10, false, []outcome{{failed, "21610"}}},
+	},
+	"email": {
+		{0.20, true, []outcome{{undelivered, "5.1.1"}}}, // no such mailbox
+		{0.50, false, []outcome{{deferred, "4.2.1"}, {delivered, ""}}},
+		{0.10, false, []outcome{{undelivered, "5.2.2"}}}, // mailbox full
+		{0.10, false, []outcome{{undelivered, "5.7.1"}}},
+		{0.10, false, []outcome{{delivered, ""}, {spamReport, ""}}},
+	},
+}
+
+func (c *channel) fate(address string, errorRate float64) []outcome {
+	if c.scenario != nil {
+		return c.scriptedFate(address)
+	}
+	hash := fnv.New32a()
+	_, _ = hash.Write([]byte(address))
+	const buckets = 1 << 16
+	fixed, random := float64(hash.Sum32()%buckets)/buckets, c.rnd.Float64()
+	for _, f := range faults[c.name] {
+		share := f.share * errorRate
+		position := &random
+		if f.isAddress {
+			position = &fixed
+		}
+		if *position < share {
+			return f.outcomes
+		}
+		*position -= share
+	}
+	return []outcome{{delivered, ""}}
+}
+
+func (c *channel) scriptedFate(address string) []outcome {
+	for i := range c.scenario.Outcomes {
+		o := &c.scenario.Outcomes[i]
+		if (o.Address != "" && o.Address != address) || o.Times < 0 {
+			continue
+		}
+		if o.Times > 0 {
+			if o.Times--; o.Times == 0 {
+				o.Times = -1 // used up
+			}
+		}
+		switch {
+		case o.Status == deferred:
+			return []outcome{{deferred, o.ErrorCode}, {delivered, ""}}
+		case o.Status == spamReport:
+			return []outcome{{delivered, ""}, {spamReport, ""}}
+		case o.Status != "":
+			return []outcome{{o.Status, o.ErrorCode}}
+		case o.ErrorCode == "":
+			return []outcome{{delivered, ""}}
+		default:
+			return []outcome{{undelivered, o.ErrorCode}}
+		}
+	}
+	return []outcome{{delivered, ""}}
+}
+
+// report changes what a query answers. A spam complaint does not undo the delivery.
+func (c *channel) report(m *message, o outcome) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if o.status == deferred || o.status == spamReport {
+		return
+	}
+	m.Status, m.errorCode = o.status, o.code
+}
+
+// page reads a part of a batch. It reports false for a batch never seen here.
+func (c *channel) page(batch string, offset, size int) (queryResponse, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.scenario != nil && c.scenario.Queries.MaxPageSize > 0 {
+		size = min(size, c.scenario.Queries.MaxPageSize)
+	}
+	all, isKnown := c.batches[batch]
+	response := queryResponse{Messages: []messageStatus{}}
+	for _, m := range all[min(offset, len(all)):min(offset+size, len(all))] {
+		status := messageStatus{Tags: m.Tags, Status: m.Status}
+		if m.errorCode != "" {
+			code := m.errorCode
+			status.ErrorCode = &code
+		}
+		response.Messages = append(response.Messages, status)
+	}
+	if offset+size < len(all) {
+		response.Pagination.Next = new(strconv.Itoa(offset + size))
+	}
+	return response, isKnown
+}
+
+func (c *channel) all() []received {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	list := make([]received, 0, len(c.order))
+	for _, m := range c.order {
+		list = append(list, m.received)
+	}
+	return list
+}
+
+// plan decides how the reports of one batch travel.
+func (c *channel) plan(faultRate float64, delay time.Duration) webhookPlan {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.scenario != nil {
+		return c.scenario.Webhooks
+	}
+	p := webhookPlan{DelayMS: int(delay / time.Millisecond)}
+	if c.rnd.Float64() >= faultRate {
+		return p
+	}
+	const late = 15
+	switch c.rnd.IntN(4) {
+	case 0:
+		p.DelayMS *= late
+	case 1:
+		p.Duplicate = true
+	case 2:
+		p.Shuffle = true
+	default:
+		p.Drop = true
+	}
+	return p
+}

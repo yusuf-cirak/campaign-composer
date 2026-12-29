@@ -1,0 +1,888 @@
+package test
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/postgres"
+	"smart-campaign-composer/internal/infrastructure/valkey"
+	"smart-campaign-composer/internal/test/testkit"
+)
+
+// rescue does what River does a minute after a worker died.
+func (s *stack) rescue() {
+	s.Helper()
+	testkit.Eventually(s, testWait, "the killed worker's session to end", func() bool {
+		return testkit.Query[int](s, s.db, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+			AND (state LIKE 'idle in transaction%' OR cardinality(pg_blocking_pids(pid)) > 0)`) == 0
+	})
+	testkit.Exec(s, s.db, "UPDATE river.river_job SET state = 'available', scheduled_at = now() WHERE state = 'running'")
+}
+
+func (s *stack) receipts() *valkey.Receipts {
+	s.Helper()
+	client, err := valkey.Open(testkit.ValkeyAddr(s), zap.NewNop())
+	if err != nil {
+		s.Fatal(err)
+	}
+	s.Cleanup(client.Close)
+	return valkey.NewReceipts(client)
+}
+
+func batchOf(t testing.TB, p post) domain.BatchID {
+	t.Helper()
+	var id domain.BatchID
+	for text := range p.batches {
+		if err := id.UnmarshalText([]byte(text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return id
+}
+
+func (s *stack) completes(id string) {
+	s.Helper()
+	testkit.Eventually(s, 2*testWait, "the campaign to complete", func() bool { return s.visitorStatus(id) == "completed" })
+}
+
+// A worker is killed at every step of a turn. Everybody gets exactly one message in the end; the common
+// check of every test looks at that too.
+func TestCrash_KilledSenderLosesNobody(t *testing.T) {
+	t.Parallel()
+	const size = 130
+	for name, tt := range map[string]struct {
+		// kill waits for the moment and ends the worker.
+		kill    func(s *stack, kill func())
+		asks    bool // the provider has to be asked
+		script  fields
+		isBlind bool // no receipt can be written
+	}{
+		"after choosing": {kill: func(s *stack, kill func()) {
+			release := s.hold("SELECT 1 FROM campaign_channels FOR UPDATE")
+			s.begin()
+			s.waitForBlocked()
+			kill()
+			release()
+		}},
+		"after claiming": {asks: true, kill: func(s *stack, kill func()) {
+			s.provider.hold()
+			s.begin()
+			s.provider.waitForRequests(1)
+			kill()
+			s.provider.open()
+		}},
+		"after the acceptance": {asks: true, script: fields{"webhooks": fields{"delay_ms": 8000}, "responses": []fields{{"status": 202, "no_reply": true}}}, kill: func(s *stack, kill func()) {
+			s.begin()
+			testkit.Eventually(s, testWait, "the acceptance", func() bool { return len(s.provider.messages()) == domain.TurnSize })
+			kill()
+		}},
+		"while saving":                   {kill: killWhileSaving(true)},
+		"while saving without a receipt": {asks: true, isBlind: true, kill: killWhileSaving(false)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := sendStack(t)
+			script := tt.script
+			if script == nil {
+				script = fields{}
+			}
+			s.provider.scenario(domain.SMS, script)
+			s.pause(domain.SMS) // the timer must not start before the test is ready
+			id := s.addCampaign(people{domain.SMS: size})
+			cache := testkit.ValkeyAddr(t)
+			if tt.isBlind {
+				cache = "127.0.0.1:1"
+			}
+			process := startSelf(t, "worker", dbEnv+"="+s.db.URL, valkeyEnv+"="+cache, aiEnv+"=http://127.0.0.1:1", sendEnv+"="+s.provider.URL)
+			testkit.Eventually(t, testWait, "the worker to run", func() bool {
+				return testkit.Query[int](t, s.db, "SELECT count(*) FROM river.river_job WHERE kind = 'periodic.cleanup' AND state = 'completed'") > 0
+			})
+			tt.kill(s, func() { kill(process) })
+			s.rescue()
+			s.work()
+			if tt.asks {
+				testkit.Eventually(t, testWait, "the provider's word", func() bool {
+					s.hurry()
+					return s.provider.lookups() > 0 && s.count("status IN ('sending', 'unknown')") == 0
+				})
+			}
+			s.completes(id)
+			if n := s.count("status = 'delivered' AND attempts = 1"); n != size {
+				t.Errorf("%d people reached", n)
+			}
+			if asked := s.provider.lookups(); (asked > 0) != tt.asks {
+				t.Errorf("the provider was asked %d times", asked)
+			}
+			if got := len(s.provider.messages()); got != size {
+				t.Errorf("%d messages for %d people", got, size)
+			}
+		})
+	}
+}
+
+// wake starts the chain of every channel.
+func (s *stack) wake() {
+	s.Helper()
+	for _, channel := range domain.Channels {
+		if _, err := s.store().WakeChannel(s.Context(), channel); err != nil {
+			s.Fatal(err)
+		}
+	}
+}
+
+// begin ends the pause of a test and starts the chains.
+func (s *stack) begin() {
+	s.Helper()
+	testkit.Exec(s, s.db, "UPDATE channel_state SET paused_until = NULL, pause_reason = NULL")
+	s.wake()
+}
+
+// killWhileSaving stops the worker between the provider's answer and its commit. The results come late, so
+// nothing but a receipt or a question can tell what happened.
+func killWhileSaving(hasReceipt bool) func(*stack, func()) {
+	return func(s *stack, kill func()) {
+		s.Helper()
+		s.provider.scenario(domain.SMS, fields{"webhooks": fields{"delay_ms": 8000}})
+		next := s.provider.hold()
+		s.begin()
+		batch := batchOf(s, s.provider.waitForRequests(1)[0])
+		release := s.hold("LOCK TABLE campaign_stats IN SHARE MODE")
+		next()
+		s.waitForBlocked()
+		if receipts := s.receipts(); hasReceipt {
+			testkit.Eventually(s, testWait, "the receipt", func() bool {
+				_, isFound, err := receipts.Find(s.Context(), batch)
+				return err == nil && isFound
+			})
+		}
+		if s.count("status = 'provider_sent'") != 0 {
+			s.Fatal("the result is saved already")
+		}
+		kill()
+		s.provider.open()
+		release()
+	}
+}
+
+func TestCrash_RestartedRunLeavesFinishedPeopleAlone(t *testing.T) {
+	t.Parallel()
+	s, _ := acceptedStack(t, people{domain.Email: 20})
+	testkit.Exec(t, s.db, "UPDATE deliveries SET status = 'delivered', next_check_at = NULL WHERE id IN (SELECT id FROM deliveries ORDER BY id LIMIT 5)")
+	testkit.Exec(t, s.db, "UPDATE campaign_stats SET count = 15 WHERE status = 'provider_sent'")
+	testkit.Exec(t, s.db, "INSERT INTO campaign_stats (campaign_id, channel, status, count) SELECT campaign_id, channel, 'delivered', 5 FROM campaign_channels")
+	testkit.Exec(t, s.db, "UPDATE river.river_job SET state = 'available', finalized_at = NULL, scheduled_at = now() WHERE id = (SELECT max(id) FROM river.river_job WHERE kind = 'delivery.send')")
+	s.work()
+	s.waitForChainEnd(domain.Email)
+	if posts, asked := len(s.provider.requests()), s.provider.lookups(); posts != 1 || asked != 0 {
+		t.Errorf("%d requests and %d questions", posts, asked)
+	}
+}
+
+func TestCrash_ReceiptOfAnOlderAttemptIsNoProof(t *testing.T) {
+	t.Parallel()
+	s := sendStack(t)
+	s.options.messagesPerPerson = 2
+	s.provider.scenario(domain.SMS, fields{"webhooks": fields{"drop": true}, "responses": []fields{{"status": 202}, {"status": 500}}})
+	stop := s.work()
+	id := s.sending(people{domain.SMS: 5})
+	s.waitForStatus(id, domain.ProviderSent)
+	first := batchOf(t, s.provider.requests()[0])
+	if _, isFound, err := s.receipts().Find(t.Context(), first); err != nil || !isFound {
+		t.Fatalf("the first attempt left no receipt: %v", err)
+	}
+	stop()
+	// The phone was off, and the second attempt gets no usable answer.
+	testkit.Exec(t, s.db, "UPDATE deliveries SET status = 'pending', reason = 'retry', next_check_at = NULL, next_attempt_at = now()")
+	testkit.Exec(t, s.db, "UPDATE campaign_stats SET status = 'pending', reason = 'retry' WHERE count > 0")
+	s.wake()
+	s.work()
+	s.provider.waitForRequests(2)
+	testkit.Eventually(t, testWait, "the second attempt to stay unclear", func() bool { return s.count("status = 'unknown' AND attempts = 1 AND batch_id <> $1", first) == 5 })
+	testkit.Eventually(t, testWait, "a question to the provider", func() bool { return s.provider.lookups() > 0 })
+}
+
+func TestValkey_SendingDoesNotNeedIt(t *testing.T) {
+	t.Parallel()
+	for name, breaks := range map[string]bool{"stopped": false, "hanging": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := sendStack(t)
+			proxy := testkit.NewProxy(t, testkit.ValkeyAddr(t))
+			proxy.Open(t)
+			s.options.cache = proxy.Addr
+			stop := s.work()
+			s.waitForStatus(s.sending(people{domain.SMS: 1}), domain.ProviderSent) // the connection works
+			if breaks {
+				defer proxy.Stall()()
+			} else {
+				proxy.Close()
+			}
+			before := len(s.provider.requests())
+			id := s.sending(people{domain.SMS: 500})
+			s.waitForStatus(id, domain.ProviderSent)
+			posts, accepted := s.provider.requests()[before:], 0
+			for _, p := range posts {
+				if p.status == http.StatusAccepted {
+					accepted++
+				}
+			}
+			const longest = 6 * time.Second // four slots of 1.05 seconds, and one that a busy computer missed
+			// A jump of the clock may get a request refused. The pause after it says nothing about Valkey.
+			wasPaused := accepted < len(posts)
+			if took := posts[len(posts)-1].at.Sub(posts[0].at); accepted != 5 || took > longest && !wasPaused {
+				t.Errorf("%d of %d requests were accepted in %v", accepted, len(posts), took)
+			}
+			if !strings.Contains(s.logged.String(), "receipt not written") {
+				t.Error("the lost receipts are not logged")
+			}
+			stop()
+		})
+	}
+}
+
+func (s *stack) dbURL() *url.URL {
+	s.Helper()
+	parsed, err := url.Parse(s.db.URL)
+	if err != nil {
+		s.Fatal(err)
+	}
+	return parsed
+}
+
+// hurry makes the next question due.
+func (s *stack) hurry() {
+	s.Helper()
+	testkit.Exec(s, s.db, "UPDATE deliveries SET next_check_at = now() WHERE status = 'unknown'")
+	s.wake()
+}
+
+func TestUnclear_AcceptedWithoutAnAnswerIsFound(t *testing.T) {
+	t.Parallel()
+	s := sendStack(t)
+	// Pages of 50, and the second page of the first question fails.
+	s.provider.scenario(domain.SMS, fields{"webhooks": fields{"delay_ms": 3_600_000}, "responses": []fields{{"status": 202, "no_reply": true}},
+		"queries": fields{"max_page_size": 50, "responses": []fields{{"status": 200}, {"status": 503}, {"status": 404}}}})
+	s.work()
+	id := s.sending(people{domain.SMS: 100})
+	testkit.Eventually(t, testWait, "the request to end without an answer", func() bool { return s.count("status = 'unknown'") == 100 })
+	if n := s.count("next_check_at > now() + interval '8 seconds'"); n != 100 {
+		t.Errorf("%d people are asked about after ten seconds", n)
+	}
+	for _, questions := range []int{2, 3} {
+		s.hurry()
+		testkit.Eventually(t, testWait, "a failed question", func() bool { return s.provider.lookups() == questions })
+		testkit.Eventually(t, testWait, "its note", func() bool {
+			return s.count("status = 'unknown' AND not_found_answers = 0 AND next_check_at > now()") == 100
+		})
+	}
+	s.hurry()
+	s.waitForStatus(id, domain.ProviderSent)
+	if n := len(s.provider.requests()); n != 1 || s.count("attempts = 1") != 100 {
+		t.Errorf("%d requests", n)
+	}
+}
+
+func TestUnclear_LostMessageGoesOutTwiceMoreAtMost(t *testing.T) {
+	t.Parallel()
+	s := sendStack(t)
+	s.provider.scenario(domain.Email, fields{"responses": []fields{{"status": 500}, {"status": 502}, {"status": 504}}})
+	before := counted(t, "scc_possible_duplicates", attribute.String("channel", "email"))
+	s.work()
+	id := s.sending(people{domain.Email: 7})
+	for resends := range 3 {
+		s.provider.waitForRequests(resends + 1)
+		for asked := range 2 {
+			testkit.Eventually(t, testWait, "the unclear answer", func() bool {
+				return s.count("status = 'unknown' AND ambiguous_attempts = $1 AND not_found_answers = $2", resends, asked) == 7
+			})
+			if n := len(s.provider.requests()); n != resends+1 {
+				t.Fatalf("%d requests after %d questions", n, asked)
+			}
+			s.hurry()
+		}
+	}
+	s.completes(id)
+	if n := s.count("status = 'failed' AND reason = 'unknown_outcome' AND attempts = 0"); n != 7 || len(s.provider.requests()) != 3 {
+		t.Errorf("%d people failed after %d requests", n, len(s.provider.requests()))
+	}
+	if n := counted(t, "scc_possible_duplicates", attribute.String("channel", "email")) - before; n < 14 {
+		t.Errorf("%d possible duplicates counted, want 14", n)
+	}
+}
+
+func TestUnclear_ResultWhileWaitingIsEnough(t *testing.T) {
+	t.Parallel()
+	s := sendStack(t)
+	s.provider.scenario(domain.SMS, fields{"webhooks": fields{"drop": true}, "responses": []fields{{"status": 500}}})
+	s.work()
+	id := s.sending(people{domain.SMS: 2})
+	testkit.Eventually(t, testWait, "the unclear answer", func() bool { return s.count("status = 'unknown'") == 2 })
+	rows := s.rows("true")
+	s.webhook(domain.SMS, toJSON(t, []fields{resultEvent("a", rows[0], "delivered", ""), resultEvent("b", rows[1], "undelivered", "30006")}), time.Now())
+	s.completes(id)
+	s.waitForChainEnd(domain.SMS)
+	if n := len(s.provider.requests()); n != 1 || s.count("status = 'delivered'") != 1 || s.count("reason = 'landline'") != 1 {
+		t.Errorf("%d requests", n)
+	}
+}
+
+func TestUnclear_AnHourWithoutAnAnswerEndsIt(t *testing.T) {
+	t.Parallel()
+	s := sendStack(t)
+	s.provider.scenario(domain.Email, fields{"webhooks": fields{"drop": true}, "responses": []fields{{"status": 500}},
+		"queries": fields{"responses": []fields{{"status": 503}, {"status": 503}, {"status": 503}, {"status": 503}}}})
+	s.work()
+	id := s.sending(people{domain.Email: 3})
+	testkit.Eventually(t, testWait, "the unclear answer", func() bool { return s.count("status = 'unknown'") == 3 })
+	s.hurry()
+	testkit.Eventually(t, testWait, "the first question", func() bool { return s.provider.lookups() == 1 })
+	if s.count("status = 'unknown'") != 3 {
+		t.Fatal("a failed question decided something")
+	}
+	// The batch id carries its time: an hour ago.
+	testkit.Exec(t, s.db, "UPDATE deliveries SET batch_id = uuidv7(interval '-61 minutes')")
+	testkit.Exec(t, s.db, "UPDATE deliveries SET batch_id = (SELECT min(batch_id::text)::uuid FROM deliveries)")
+	s.hurry()
+	s.completes(id)
+	if n := s.count("status = 'unconfirmed' AND reason = 'no_result'"); n != 3 || len(s.provider.requests()) != 1 {
+		t.Fatalf("%d people given up after %d requests", n, len(s.provider.requests()))
+	}
+	s.webhook(domain.Email, toJSON(t, []fields{resultEvent("a", s.rows("true")[0], "delivered", "")}), time.Now())
+	testkit.Eventually(t, testWait, "the late result", func() bool { return s.count("status = 'delivered'") == 1 })
+}
+
+func TestUnclear_RestartedProviderSaysItDoesNotKnow(t *testing.T) {
+	t.Parallel()
+	s := sendStack(t)
+	s.provider.scenario(domain.SMS, fields{"webhooks": fields{"drop": true}, "responses": []fields{{"status": 202, "no_reply": true}}})
+	s.work()
+	s.sending(people{domain.SMS: 5})
+	testkit.Eventually(t, testWait, "the acceptance", func() bool { return len(s.provider.messages()) == 5 })
+	s.provider.restart()
+	testkit.Eventually(t, testWait, "the unclear answer", func() bool { return s.count("status = 'unknown'") == 5 })
+	for n := range 3 {
+		s.hurry()
+		testkit.Eventually(t, testWait, "a question", func() bool { return s.provider.lookups() > n })
+		testkit.Eventually(t, testWait, "its note", func() bool { return s.count("status = 'unknown' AND next_check_at > now()") == 5 })
+	}
+	if n := len(s.provider.requests()); n != 1 || s.count("not_found_answers = 0") != 5 {
+		t.Errorf("%d requests, a provider without memory counts as an answer", n)
+	}
+}
+
+func TestUnclear_DatabaseOutageAfterTheAnswerHeals(t *testing.T) {
+	t.Parallel()
+	s := sendStack(t)
+	s.provider.scenario(domain.SMS, fields{"webhooks": fields{"drop": true}})
+	proxy := testkit.NewProxy(t, s.dbURL().Host)
+	proxy.Open(t)
+	next := s.provider.hold()
+	through := s.dbURL()
+	through.Host = proxy.Addr
+	stop := s.workOn(through.String())
+	id := s.sending(people{domain.SMS: 5})
+	s.provider.waitForRequests(1)
+	proxy.Close()
+	next()
+	testkit.Eventually(t, testWait, "five failed tries", func() bool {
+		return strings.Count(s.logged.String(), "saving a batch failed") >= 4 // the fifth goes to River's own log
+	})
+	if s.count("status = 'sending'") != 5 {
+		t.Fatal("something was written")
+	}
+package postgres
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"smart-campaign-composer/internal/application/delivery"
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/river"
+)
+
+// TakeSlot implements delivery.SendStore. All workers share the row, so their number changes nothing.
+func (db *DB) TakeSlot(ctx context.Context, channel domain.Channel) (time.Duration, error) {
+	var wait time.Duration
+	err := db.pool.QueryRow(ctx, `UPDATE channel_state
+		SET next_send_at = greatest(next_send_at, clock_timestamp()) + interval '1.05 seconds', turn_no = turn_no + 1
+		WHERE channel = $1 RETURNING next_send_at - interval '1.05 seconds' - clock_timestamp()`, channel).Scan(&wait)
+	if err != nil {
+		return 0, fmt.Errorf("taking a slot: %w", err)
+	}
+	return wait, nil
+}
+
+// LockSendChain implements delivery.Tx. The outer query runs after the lock, and so does its clock.
+func (tx *transaction) LockSendChain(
+	ctx context.Context, channel domain.Channel,
+) (chain domain.SendChain, now time.Time, err error) {
+	if err := tx.enter(atSendChain); err != nil {
+		return chain, now, err
+	}
+	s := domain.SendChainState{Channel: channel}
+	err = tx.QueryRow(ctx, `SELECT pause_reason, paused_until, consecutive_failures, clock_timestamp()
+		FROM (SELECT * FROM channel_state WHERE channel = $1 FOR NO KEY UPDATE) locked`, channel).
+		Scan(&s.PauseReason, &s.PausedUntil, &s.Failures, &now)
+	if err != nil {
+		return chain, now, fmt.Errorf("locking send chain: %w", err)
+	}
+	return domain.RestoreSendChain(s), now, nil
+}
+
+// SaveSendChain implements delivery.Tx.
+func (tx *transaction) SaveSendChain(ctx context.Context, chain domain.SendChain) error {
+	if err := tx.enter(atSendChain); err != nil {
+		return err
+	}
+	s := chain.State()
+	if _, err := tx.Exec(ctx, `UPDATE channel_state SET pause_reason = $2, paused_until = $3, consecutive_failures = $4
+		WHERE channel = $1`, s.Channel, s.PauseReason, s.PausedUntil, s.Failures); err != nil {
+		return fmt.Errorf("saving send chain: %w", err)
+	}
+	return nil
+}
+
+// ResetFailures implements delivery.Tx.
+func (tx *transaction) ResetFailures(ctx context.Context, channel domain.Channel) error {
+	if err := tx.enter(atSendChain); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE channel_state SET consecutive_failures = 0
+		WHERE channel = $1 AND consecutive_failures > 0`, channel); err != nil {
+		return fmt.Errorf("resetting failures: %w", err)
+	}
+	return nil
+}
+
+// SkipWaitingLater implements delivery.Tx.
+func (tx *transaction) SkipWaitingLater(ctx context.Context, channels ...delivery.ChannelRef) error {
+	if err := tx.enter(atJobs); err != nil {
+		return err
+	}
+	return tx.jobs.InsertMany(ctx, tx, column(channels, func(c delivery.ChannelRef) river.CancelArgs {
+		return river.CancelArgs{CampaignID: c.Campaign, Channel: c.Channel}
+	}))
+}
+
+// ContinueChain implements delivery.Tx. The job must be complete before the look at who waits: somebody
+// added in between either is seen here or finds the way free for a job of their own.
+func (tx *transaction) ContinueChain(ctx context.Context, job delivery.Job, channel domain.Channel) error {
+	if err := tx.enter(atJobs); err != nil {
+		return err
+	}
+	isOurs, err := river.Current{ID: job.ID, Attempt: job.Attempt}.Complete(ctx, tx)
+	if err != nil || !isOurs {
+		return err
+	}
+	at, isAny, err := nextWork(ctx, tx, channel)
+	if err != nil || !isAny {
+		return err
+	}
+	return tx.jobs.Follow(ctx, tx, river.SendArgs{Channel: channel}, at)
+}
+
+// nextWork reads who waits and lets the chain decide. The time is zero for work that is due: a database
+// clock slightly ahead of ours would send the job through River's slow scheduler.
+// OFFSET 0 keeps Postgres from running the check for first messages twice.
+func nextWork(ctx context.Context, tx *transaction, channel domain.Channel) (at time.Time, isAny bool, err error) {
+	s := domain.SendChainState{Channel: channel}
+	var w domain.ChainWork
+	err = tx.QueryRow(ctx, `SELECT s.paused_until, statement_timestamp(), work.has_first, work.next_retry,
+			(SELECT d.next_check_at FROM deliveries d WHERE d.channel = s.channel AND d.status = 'unknown'
+				ORDER BY d.next_check_at LIMIT 1),
+			EXISTS (SELECT 1 FROM deliveries d WHERE d.channel = s.channel AND d.status = 'sending')
+		FROM channel_state s CROSS JOIN LATERAL (
+			SELECT coalesce(bool_or(f.has_first), false) AS has_first,
+				min(CASE WHEN NOT f.has_first THEN (SELECT d.next_attempt_at FROM deliveries d WHERE d.channel = c.channel
+					AND d.campaign_id = c.campaign_id AND d.status = 'pending' AND d.next_attempt_at IS NOT NULL
+					ORDER BY d.next_attempt_at LIMIT 1) END) AS next_retry
+			FROM campaign_channels c CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM deliveries d
+				WHERE d.channel = c.channel AND d.campaign_id = c.campaign_id
+					AND d.status = 'pending' AND d.next_attempt_at IS NULL) AS has_first OFFSET 0) f
+			WHERE c.channel = s.channel AND c.status = 'sending') work
+		WHERE s.channel = $1`, channel).
+		Scan(&s.PausedUntil, &w.Now, &w.HasFirst, &w.NextRetry, &w.NextCheck, &w.HasStranded)
+	if err != nil {
+		return at, false, fmt.Errorf("looking for waiting people: %w", err)
+	}
+	at, isAny = domain.RestoreSendChain(s).Next(w)
+	if !at.After(w.Now) {
+		at = time.Time{}
+	}
+	return at, isAny, nil
+}
+
+// WakeChannel implements delivery.SendStore.
+func (db *DB) WakeChannel(ctx context.Context, channel domain.Channel) (isWoken bool, err error) {
+	err = db.inTx(ctx, func(tx *transaction) error {
+		isWoken, err = tx.WakeChain(ctx, channel)
+		return err
+	})
+	return isWoken, err
+}
+
+// StartChain implements delivery.Tx.
+func (tx *transaction) StartChain(ctx context.Context, channel domain.Channel) error {
+	if err := tx.enter(atJobs); err != nil {
+		return err
+	}
+	_, err := tx.jobs.Wake(ctx, tx, river.SendArgs{Channel: channel})
+	return err
+}
+
+// WakeChain implements delivery.Tx.
+func (tx *transaction) WakeChain(ctx context.Context, channel domain.Channel) (isWoken bool, err error) {
+	if err := tx.enter(atJobs); err != nil {
+		return false, err
+	}
+	at, isAny, err := nextWork(ctx, tx, channel)
+	if err != nil || !isAny {
+		return false, err
+	}
+	args := river.SendArgs{Channel: channel}
+	if !at.IsZero() {
+		return false, tx.jobs.InsertAt(ctx, tx, args, at)
+	}
+	return tx.jobs.Wake(ctx, tx, args)
+}
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"smart-campaign-composer/internal/application/delivery"
+	"smart-campaign-composer/internal/domain"
+)
+
+// LockChannel implements delivery.Tx.
+func (tx *transaction) LockChannel(
+	ctx context.Context, id domain.CampaignID, channel domain.Channel,
+) (domain.CampaignChannel, error) {
+	if err := tx.enter(atChannels); err != nil {
+		return domain.CampaignChannel{}, err
+	}
+	return lockChannel(ctx, tx, id, channel)
+}
+
+// LockChannels implements delivery.Tx.
+// They come in the order of their key, which is also the order in which all others lock them.
+func (tx *transaction) LockChannels(
+	ctx context.Context, batch domain.BatchID, people []domain.DeliveryID,
+) ([]domain.CampaignChannel, error) {
+	if err := tx.enter(atChannels); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `SELECT campaign_id, channel, status, target_count, cancel_reason, finished_at FROM campaign_channels
+		WHERE (campaign_id, channel) IN (SELECT campaign_id, channel FROM deliveries WHERE id = ANY($1) OR batch_id = $2)
+		ORDER BY campaign_id, channel FOR NO KEY UPDATE`, people, batch)
+	if err != nil {
+		return nil, fmt.Errorf("locking channels: %w", err)
+	}
+	return pgx.CollectRows(rows, scanChannel)
+}
+
+// NoteTurn implements delivery.Tx.
+func (tx *transaction) NoteTurn(ctx context.Context, id domain.CampaignID, channel domain.Channel) error {
+	if err := tx.enter(atChannels); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE campaign_channels SET last_served_at = clock_timestamp()
+		WHERE campaign_id = $1 AND channel = $2`, id, channel); err != nil {
+		return fmt.Errorf("noting the turn: %w", err)
+	}
+	return nil
+}
+
+// Counters implements delivery.Tx. They change only under the lock of the channel.
+func (tx *transaction) Counters(
+	ctx context.Context, channels ...domain.CampaignChannel,
+) (map[delivery.ChannelRef][]domain.StatusCount, error) {
+	rows, err := tx.Query(ctx, `SELECT campaign_id, channel, status, reason, count FROM campaign_stats
+		WHERE (campaign_id, channel) IN (SELECT * FROM unnest($1::uuid[], $2::text[]))`,
+		column(channels, campaignOf), column(channels, channelOf))
+	if err != nil {
+		return nil, fmt.Errorf("reading counters: %w", err)
+	}
+	counts := make(map[delivery.ChannelRef][]domain.StatusCount, len(channels))
+	var ref delivery.ChannelRef
+	var n domain.StatusCount
+	if _, err := pgx.ForEachRow(rows, []any{&ref.Campaign, &ref.Channel, &n.Status, &n.Reason, &n.Count}, func() error {
+		counts[ref] = append(counts[ref], n)
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("reading counters: %w", err)
+	}
+	return counts, nil
+}
+
+func campaignOf(ch domain.CampaignChannel) domain.CampaignID { return ch.State().CampaignID }
+func channelOf(ch domain.CampaignChannel) domain.Channel     { return ch.State().Channel }
+
+// SaveChannels implements delivery.Tx.
+func (tx *transaction) SaveChannels(ctx context.Context, channels ...domain.CampaignChannel) error {
+	if err := tx.enter(atCounters); err != nil {
+		return err
+	}
+	var moves []move
+	var changed []domain.CampaignChannel
+	for _, ch := range channels {
+		if err := tx.checkChannel(ch); err != nil {
+			return err
+		}
+		for _, n := range ch.Moves() {
+			moves = append(moves, move{ch.State().CampaignID, ch.State().Channel, n})
+		}
+		if ch.IsChanged() {
+			changed = append(changed, ch)
+		}
+	}
+	if err := moveCounters(ctx, tx, moves); err != nil {
+		return err
+	}
+	if err := writeChannels(ctx, tx, changed); err != nil {
+		return err
+	}
+	for _, ch := range channels {
+		delete(tx.unsettled, channelKey{campaignOf(ch), channelOf(ch)})
+		if ch.IsChanged() && !ch.IsOpen() {
+			tx.closed[campaignOf(ch)] = true
+		}
+	}
+	return nil
+}
+
+// checkChannel refuses a channel whose use case forgot a step.
+func (tx *transaction) checkChannel(ch domain.CampaignChannel) error {
+	s := ch.State()
+	if saved := tx.unsettled[channelKey{s.CampaignID, s.Channel}]; saved != ch.Settled() {
+		return fmt.Errorf("campaign %s: %s counted %d people, %d were saved", s.CampaignID, s.Channel, ch.Settled(), saved)
+	}
+	if ch.IsOpen() && !ch.IsCounted() {
+		return fmt.Errorf("campaign %s: the counters of %s were not read", s.CampaignID, s.Channel)
+	}
+	if ch.IsOpen() && ch.IsDone() {
+		return fmt.Errorf("campaign %s: %s is done but still open", s.CampaignID, s.Channel)
+	}
+	return nil
+}
+
+// CampaignChannels implements delivery.Tx.
+func (tx *transaction) CampaignChannels(ctx context.Context, ids ...domain.CampaignID) ([]domain.CampaignChannel, error) {
+	rows, err := tx.Query(ctx, `SELECT campaign_id, channel, status, target_count, cancel_reason, finished_at
+		FROM campaign_channels WHERE campaign_id = ANY($1)`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("reading channels: %w", err)
+	}
+	channels, err := pgx.CollectRows(rows, scanChannel)
+	if err != nil {
+		return nil, fmt.Errorf("reading channels: %w", err)
+	}
+	return channels, nil
+}
+
+// SendingCampaigns implements delivery.Tx.
+func (tx *transaction) SendingCampaigns(ctx context.Context, channel domain.Channel) ([]domain.CampaignID, error) {
+	rows, err := tx.Query(ctx, "SELECT campaign_id FROM campaign_channels WHERE channel = $1 AND status = 'sending'", channel)
+	if err != nil {
+		return nil, fmt.Errorf("looking for sending campaigns: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[domain.CampaignID])
+	if err != nil {
+		return nil, fmt.Errorf("looking for sending campaigns: %w", err)
+	}
+	return ids, nil
+}
+
+// OverdueChannels implements delivery.ResultStore.
+func (db *DB) OverdueChannels(ctx context.Context, launchedBefore time.Time) ([]delivery.ChannelRef, error) {
+	rows, err := db.pool.Query(ctx, `SELECT cc.campaign_id, cc.channel FROM campaign_channels cc JOIN campaigns c ON c.id = cc.campaign_id
+		WHERE cc.status = 'sending' AND c.launched_at < $1 AND EXISTS (SELECT 1 FROM deliveries d
+			WHERE d.channel = cc.channel AND d.campaign_id = cc.campaign_id AND d.status = 'pending')`, launchedBefore)
+	if err != nil {
+		return nil, fmt.Errorf("looking for old campaigns: %w", err)
+	}
+	channels, err := pgx.CollectRows(rows, pgx.RowToStructByPos[delivery.ChannelRef])
+	if err != nil {
+		return nil, fmt.Errorf("looking for old campaigns: %w", err)
+	}
+	return channels, nil
+}
+
+func scanChannel(row pgx.CollectableRow) (domain.CampaignChannel, error) {
+	s, err := pgx.RowToStructByPos[domain.CampaignChannelState](row)
+	if err != nil {
+		return domain.CampaignChannel{}, err
+	}
+	return domain.RestoreCampaignChannel(s)
+}
+
+func lockChannel(
+	ctx context.Context, tx *transaction, id domain.CampaignID, channel domain.Channel,
+) (domain.CampaignChannel, error) {
+	s := domain.CampaignChannelState{CampaignID: id, Channel: channel}
+	err := tx.QueryRow(ctx, `SELECT status, target_count, cancel_reason, finished_at FROM campaign_channels
+		WHERE campaign_id = $1 AND channel = $2 FOR NO KEY UPDATE`, id, channel).
+		Scan(&s.Status, &s.Target, &s.CancelReason, &s.FinishedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.CampaignChannel{}, domain.ErrNotFound
+	}
+	if err != nil {
+		return domain.CampaignChannel{}, fmt.Errorf("locking channel: %w", err)
+	}
+	return domain.RestoreCampaignChannel(s)
+}
+
+// move is the change of one counter.
+type move struct {
+	campaign domain.CampaignID
+	channel  domain.Channel
+	by       domain.StatusCount
+}
+
+// moveCounters runs under the lock of the channels, so a missing counter cannot appear in between. A
+// counter that would become negative fails the check of the table.
+func moveCounters(ctx context.Context, tx *transaction, moves []move) error {
+	if len(moves) == 0 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `WITH moves AS (SELECT * FROM unnest($1::uuid[], $2::text[], $3::text[], $4::text[], $5::bigint[])
+				AS m(campaign_id, channel, status, reason, count)),
+			moved AS (UPDATE campaign_stats s SET count = s.count + m.count FROM moves m
+				WHERE (s.campaign_id, s.channel, s.status, s.reason) = (m.campaign_id, m.channel, m.status, m.reason)
+				RETURNING s.campaign_id, s.channel, s.status, s.reason)
+		INSERT INTO campaign_stats (campaign_id, channel, status, reason, count)
+		SELECT * FROM moves WHERE (campaign_id, channel, status, reason) NOT IN (SELECT * FROM moved)`,
+		column(moves, func(m move) domain.CampaignID { return m.campaign }),
+		column(moves, func(m move) domain.Channel { return m.channel }),
+		column(moves, func(m move) domain.DeliveryStatus { return m.by.Status }),
+		column(moves, func(m move) string { return m.by.Reason }),
+		column(moves, func(m move) int64 { return m.by.Count })); err != nil {
+		return fmt.Errorf("moving counters: %w", err)
+	}
+	return nil
+}
+
+func writeChannels(ctx context.Context, tx *transaction, channels []domain.CampaignChannel) error {
+	if len(channels) == 0 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `UPDATE campaign_channels c SET status = n.status, target_count = n.target,
+			cancel_reason = n.cancel_reason, finished_at = n.finished_at
+		FROM unnest($1::uuid[], $2::text[], $3::text[], $4::bigint[], $5::text[], $6::timestamptz[])
+			AS n(campaign_id, channel, status, target, cancel_reason, finished_at)
+		WHERE c.campaign_id = n.campaign_id AND c.channel = n.channel`,
+		column(channels, campaignOf), column(channels, channelOf),
+		column(channels, func(ch domain.CampaignChannel) domain.ChannelStatus { return ch.State().Status }),
+		column(channels, func(ch domain.CampaignChannel) int64 { return ch.State().Target }),
+		column(channels, func(ch domain.CampaignChannel) *domain.CancelReason { return ch.State().CancelReason }),
+		column(channels, func(ch domain.CampaignChannel) *time.Time { return ch.State().FinishedAt })); err != nil {
+		return fmt.Errorf("writing channels: %w", err)
+	}
+	return nil
+}
+e2e/
+testkit/
+ai_test.go  8.5K
+architecture_test.go  5.2K
+blocks_test.go  5.9K
+cancel_test.go  11.0K
+compose_file_test.go  1.5K
+compose_test.go  18.9K
+consent_test.go  7.1K
+crash_test.go  17.0K
+edit_test.go  18.5K
+errors_test.go  24.9K
+eval_cases_test.go  11.3K
+eval_test.go  17.4K
+launch_test.go  16.5K
+live_test.go  16.8K
+models_test.go  5.6K
+process_test.go  3.8K
+provider_plan_test.go  2.1K
+provider_test.go  9.5K
+results_test.go  19.6K
+round_trips_test.go  4.7K
+send_test.go  20.6K
+stack_test.go  17.1K
+telemetry_test.go  22.5K
+tracking_test.go  8.3K
+transaction_test.go  8.0K
+campaign_test.go  2.9K
+clock_test.go  3.9K
+crash_test.go  2.3K
+dashboard_test.go  6.6K
+e2e_test.go  4.1K
+claude.go  3.3K
+containers.go  6.7K
+proxy.go  1.9K
+# Docker is the only requirement. Nothing here needs an API key except `make eval`.
+
+GO_IMAGE   := golang:1.27
+LINT_IMAGE := golangci/golangci-lint:v2.16.0
+E2E        := smart-campaign-composer-e2e
+
+# Git Bash on Windows would rewrite the paths inside the container.
+export MSYS_NO_PATHCONV := 1
+
+# Tests start their own Postgres and Valkey through the Docker socket. Testcontainers' reaper removes
+# them, even when the run is interrupted.
+GO_RUN := docker run --rm --init -v "$(CURDIR)/backend:/src" -v "$(CURDIR)/compose.yaml:/compose.yaml:ro" -w /src \
+	-e GOCACHE=/src/.cache/build -e GOMODCACHE=/src/.cache/mod -e GOFLAGS=-buildvcs=false \
+	-v /var/run/docker.sock:/var/run/docker.sock \
+	--add-host=host.docker.internal:host-gateway -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal
+
+.PHONY: test test-go test-web test-e2e eval lint
+
+test:
+	@$(MAKE) --no-print-directory -j2 --output-sync=target test-go test-web
+
+PKG ?= ./cmd/... ./internal/...
+# Each test has its own database and sends in real time slots. A computer that runs too many of them at
+# once misses the slots, and the exact order that some tests check changes.
+PARALLEL ?= 12
+test-go:
+	$(GO_RUN) $(GO_IMAGE) go test -race -parallel $(PARALLEL) $(ARGS) $(PKG)
+
+test-web:
+	docker build -q --target test -t scc-web-test -f web/Dockerfile .
+	docker run --rm --init scc-web-test
+
+# The AI settings of .env are emptied, so the run never spends money and does not depend on them.
+test-e2e:
+	@export AI_API_KEY= SCC_AI_PROVIDER= SCC_AI_MODEL= WEB_PORT=0 GRAFANA_PORT=0; \
+	cleanup() { docker compose -p $(E2E) down -v --remove-orphans; }; \
+	trap cleanup EXIT; trap 'exit 130' INT TERM; \
+	docker compose -p $(E2E) up -d --build --wait && \
+	$(GO_RUN) --network $(E2E)_default -e SCC_E2E_URL=http://web -e SCC_E2E_GRAFANA=http://otel-lgtm:3000 -e SCC_E2E_PROJECT=$(E2E) \
+		-e SCC_E2E_PROVIDER=http://mock-provider:8091 -e "SCC_E2E_DATABASE=postgres://scc:scc@postgres:5432/scc?sslmode=disable" \
+		$(GO_IMAGE) go test -count=1 -v ./internal/test/e2e
+
+# Costs money: shows the estimate first and goes on only after "e". ONAY=e answers in advance.
+# PROVIDER and MODEL choose the service and the model. The key comes from the environment or from .env.
+EVAL := $(GO_RUN) $(if $(wildcard .env),--env-file .env) $(if $(AI_API_KEY),-e AI_API_KEY) $(if $(PROVIDER),-e SCC_AI_PROVIDER=$(PROVIDER)) $(if $(MODEL),-e SCC_AI_MODEL=$(MODEL))
+EVAL_TEST := $(GO_IMAGE) go test -count=1 -timeout 60m -v -run TestEval_RealAI ./internal/test
+eval:
+	@$(EVAL) -e SCC_EVAL=estimate $(EVAL_TEST)
+	@answer="$(ONAY)"; if [ -z "$$answer" ]; then printf 'Devam edilsin mi? [e/H] '; read -r answer || true; fi; \
+	[ "$$answer" = e ] || { echo 'Eval calistirilmadi.'; exit 1; }
+	@$(EVAL) -e SCC_EVAL=run $(EVAL_TEST)
+
+lint:
+	docker run --rm -v "$(CURDIR)/backend:/src" -w /src -e GOFLAGS=-buildvcs=false \
+		-e GOCACHE=/src/.cache/build -e GOMODCACHE=/src/.cache/mod -e GOLANGCI_LINT_CACHE=/src/.cache/lint \
+		$(LINT_IMAGE) golangci-lint run ./cmd/... ./internal/...

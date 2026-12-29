@@ -1,0 +1,397 @@
+761 matches in 40 files:
+
+./.../issues/07-canli-mod.md:22:- [ ] Case'teki İstanbul isteği gerçek LLM ile uçtan uca taslak üretir
+./.../agent-ae5517f1cadf9c97f/DECISIONS.md:484:- **Test:** Vitest, Playwright ile gerçek tarayıcıda. Backend gelince birkaç ...
+./.../agent-ae5517f1cadf9c97f/DECISIONS.md:489:**Bilinen sınır:** Test imajı `node:24-slim` ve yalnızca Chromium ile kurulur...
+./.../issues/07-canli-mod.md:22:- [ ] Case'teki İstanbul isteği gerçek LLM ile uçtan uca taslak üretir
+./.../docs/spec.md:28:**Teknolojiler:** Go 1.27.4+, Fiber v3, pgx, goose, River, valkey-go, Bifrost...
+./.../research/kutuphaneler.md:197:- Gerçek OTLP exporter ve collector ile uçtan uca gönderim.
+./.../issues/09-iskelet-ve-sahte-api.md:58:- `node:24-slim` ve yalnızca Chromium headless shell yetti. İmaj, paketler da...
+./DECISIONS.md:542:- **Test:** Vitest, Playwright ile gerçek tarayıcıda. Backend gelince birkaç ...
+./DECISIONS.md:547:**Bilinen sınır:** Test imajı `node:24-slim` ve yalnızca Chromium ile kurulur...
+./docs/issues/07-canli-mod.md:22:- [ ] Case'teki İstanbul isteği gerçek LLM ile uçtan uca taslak üretir
+./docs/spec.md:28:**Teknolojiler:** Go 1.27.4+, Fiber v3, pgx, goose, River, valkey-go, Bifrost...
+./.../issues/09-iskelet-ve-sahte-api.md:58:- `node:24-slim` ve yalnızca Chromium headless shell yetti. İmaj, paketler da...
+./.../browser-playwright/README.md:1:# @vitest/browser-playwright
+./.../browser-playwright/README.md:3:[![NPM version](https://img.shields.io/npm/v/@vitest/browser-playwright?color...
+./.../browser-playwright/README.md:5:Run your Vitest [browser tests](https://vitest.dev/guide/browser/) using [pla...
+./.../browser-playwright/README.md:7:We recommend using this package if you are already using playwright in your p...
+./.../browser-playwright/README.md:14:npm install -D @vitest/browser-playwright
+./.../browser-playwright/README.md:16:yarn add -D @vitest/browser-playwright
+./.../browser-playwright/README.md:18:pnpm add -D @vitest/browser-playwright
+./.../browser-playwright/README.md:26:import { playwright } from '@vitest/browser-playwright'
+./.../browser-playwright/README.md:31:provider: playwright({
+./.../browser-playwright/README.md:32:// ...custom playwright options
+./.../browser-playwright/README.md:48:[GitHub](https://github.com/vitest-dev/vitest/tree/main/packages/browser-play...
+./.../playwright-cli/SKILL.md:2:name: playwright-cli
+./.../playwright-cli/SKILL.md:3:description: Automate browser interactions, test web pages and work with Play...
+./.../playwright-cli/SKILL.md:4:allowed-tools: Bash(playwright-cli:*) Bash(npx playwright:*) Bash(npx --no-in...
+./.../playwright-cli/SKILL.md:7:# Browser Automation with playwright-cli
+./.../playwright-cli/SKILL.md:13:playwright-cli open
+./.../playwright-cli/SKILL.md:15:playwright-cli goto https://playwright.dev
+./.../playwright-cli/SKILL.md:17:playwright-cli click e15
+./.../playwright-cli/SKILL.md:18:playwright-cli type "page.click"
+./.../playwright-cli/SKILL.md:19:playwright-cli press Enter
+./.../playwright-cli/SKILL.md:21:playwright-cli screenshot
+./.../playwright-cli/SKILL.md:23:playwright-cli close
+./.../playwright-cli/SKILL.md:31:playwright-cli open
+./.../playwright-cli/SKILL.md:33:playwright-cli open https://example.com/
+./.../playwright-cli/SKILL.md:34:playwright-cli goto https://playwright.dev
+./.../playwright-cli/SKILL.md:35:playwright-cli type "search query"
+./.../playwright-cli/SKILL.md:36:playwright-cli click e3
+./.../playwright-cli/SKILL.md:37:playwright-cli dblclick e7
+./.../playwright-cli/SKILL.md:39:playwright-cli fill e5 "user@example.com"  --submit
+./.../playwright-cli/SKILL.md:40:playwright-cli drag e2 e8
+./.../playwright-cli/SKILL.md:42:playwright-cli drop e4 --path=./image.png
+./.../playwright-cli/SKILL.md:43:playwright-cli drop e4 --data="text/plain=hello world"
+./.../playwright-cli/SKILL.md:44:playwright-cli hover e4
+./.../playwright-cli/SKILL.md:45:playwright-cli select e9 "option-value"
+./.../playwright-cli/SKILL.md:46:playwright-cli upload ./document.pdf
+./.../playwright-cli/SKILL.md:47:playwright-cli check e12
+  +200 more in ./.../playwright-cli/SKILL.md [see remaining: tail -n +26 ~/AppData\Local\rtk\tee\1798326915_grep_14_s_skills_playwright_cli_SKILL_md.log]
+./.../references/element-attributes.md:8:playwright-cli snapshot
+./.../references/element-attributes.md:12:playwright-cli eval "el => el.id" e7
+./.../references/element-attributes.md:15:playwright-cli eval "el => el.className" e7
+./.../references/element-attributes.md:18:playwright-cli eval "el => el.getAttribute('data-testid')" e7
+./.../references/element-attributes.md:19:playwright-cli eval "el => el.getAttribute('aria-label')" e7
+./.../references/element-attributes.md:22:playwright-cli eval "el => getComputedStyle(el).display" e7
+./.../references/playwright-tests.md:1:# Running Playwright Tests
+./.../references/playwright-tests.md:3:To run Playwright tests, use the `npx playwright test` command, or a package ...
+./.../references/playwright-tests.md:7:PLAYWRIGHT_HTML_OPEN=never npx playwright test
+./.../references/playwright-tests.md:10:PLAYWRIGHT_HTML_OPEN=never npm run special-test-command
+./.../references/playwright-tests.md:13:# Debugging Playwright Tests
+./.../references/playwright-tests.md:15:To debug a failing Playwright test, run it with `--debug=cli` option. This co...
+./.../references/playwright-tests.md:19:Once instructions containing a session name are printed, use `playwright-cli`...
+./.../references/playwright-tests.md:23:PLAYWRIGHT_HTML_OPEN=never npx playwright test --debug=cli
+./.../references/playwright-tests.md:29:playwright-cli attach tw-abcdef
+./.../references/playwright-tests.md:36:Every action you perform with `playwright-cli` generates corresponding Playwr...
+./.../references/pr-attachments.md:3:`gh` 2.99+ uploads local images and videos with the repeatable `--attach` fla...
+./.../references/pr-attachments.md:13:playwright-cli open http://localhost:3000/settings
+./.../references/pr-attachments.md:14:playwright-cli screenshot --filename=settings-after.png
+./.../references/pr-attachments.md:15:playwright-cli video-start settings-flow.webm
+./.../references/pr-attachments.md:16:playwright-cli click e5
+./.../references/pr-attachments.md:17:playwright-cli fill e7 "New name" --submit
+./.../references/pr-attachments.md:18:playwright-cli video-stop
+./.../references/pr-attachments.md:40:Attach the screenshots and videos Playwright Test already saves under `test-r...
+./.../references/pr-attachments.md:46:- run: npx playwright test
+./.../references/request-mocking.md:9:playwright-cli route "**/*.jpg" --status=404
+./.../references/request-mocking.md:12:playwright-cli route "**/api/users" --body='[{"id":1,"name":"Alice"}]' --cont...
+./.../references/request-mocking.md:15:playwright-cli route "**/api/data" --body='{"ok":true}' --header="X-Custom: v...
+./.../references/request-mocking.md:18:playwright-cli route "**/api/users" --body-file=users.json
+./.../references/request-mocking.md:21:playwright-cli route "**/*" --remove-header=cookie,authorization
+./.../references/request-mocking.md:24:playwright-cli route "**/analytics/**" --abort
+./.../references/request-mocking.md:25:playwright-cli route "**/api/slow" --abort=timedout
+./.../references/request-mocking.md:28:playwright-cli route "**/api/**" --resource-type=fetch --status=500
+./.../references/request-mocking.md:31:playwright-cli route "https://api.example.com/**" --allow-origin="*"
+./.../references/request-mocking.md:34:playwright-cli route "https://cdn.example.com/app.js" --upstream=http://local...
+./.../references/request-mocking.md:37:playwright-cli route-list
+./.../references/request-mocking.md:40:playwright-cli unroute "**/*.jpg"
+./.../references/request-mocking.md:41:playwright-cli unroute
+./.../references/request-mocking.md:66:playwright-cli run-code "async page => {
+./.../references/request-mocking.md:81:playwright-cli run-code "async page => {
+./.../references/request-mocking.md:94:playwright-cli run-code "async page => {
+./.../references/running-code.md:1:# Running Custom Playwright Code
+./.../references/running-code.md:3:Use `run-code` to execute arbitrary Playwright code for advanced scenarios no...
+./.../references/running-code.md:8:playwright-cli run-code "async page => {
+./.../references/running-code.md:9:// Your Playwright code here
+./.../references/running-code.md:17:playwright-cli run-code --filename=./my-script.js
+./.../references/running-code.md:32:playwright-cli run-code "async page => {
+./.../references/running-code.md:38:playwright-cli run-code "async page => {
+./.../references/running-code.md:44:playwright-cli run-code "async page => {
+./.../references/running-code.md:53:playwright-cli run-code "async page => {
+./.../references/running-code.md:63:playwright-cli run-code "async page => {
+./.../references/running-code.md:74:playwright-cli run-code "async page => {
+./.../references/running-code.md:79:playwright-cli run-code "async page => {
+./.../references/running-code.md:84:playwright-cli run-code "async page => {
+./.../references/running-code.md:89:playwright-cli run-code "async page => {
+./.../references/running-code.md:98:playwright-cli run-code "async page => {
+./.../references/running-code.md:103:playwright-cli run-code "async page => {
+./.../references/running-code.md:108:playwright-cli run-code "async page => {
+./.../references/running-code.md:113:playwright-cli run-code "async page => {
+./.../references/running-code.md:122:playwright-cli run-code "async page => {
+./.../references/running-code.md:128:playwright-cli run-code "async page => {
+./.../references/running-code.md:138:playwright-cli run-code "async page => {
+./.../references/running-code.md:151:playwright-cli run-code "async page => {
+./.../references/running-code.md:157:playwright-cli run-code "async page => {
+./.../references/running-code.md:166:playwright-cli run-code "async page => {
+./.../references/running-code.md:171:playwright-cli run-code "async page => {
+  +7 more in ./.../references/running-code.md [see remaining: tail -n +26 ~/AppData\Local\rtk\tee\1798326915_grep_19_t_cli_references_running_code_md.log]
+./.../references/session-management.md:11:playwright-cli -s=auth open https://app.example.com/login
+./.../references/session-management.md:14:playwright-cli -s=public open https://example.com
+./.../references/session-management.md:17:playwright-cli -s=auth fill e1 "user@example.com"
+./.../references/session-management.md:18:playwright-cli -s=public snapshot
+./.../references/session-management.md:35:playwright-cli list
+./.../references/session-management.md:38:playwright-cli close                # stop the default browser
+./.../references/session-management.md:39:playwright-cli -s=mysession close   # stop a named browser
+./.../references/session-management.md:42:playwright-cli close-all
+./.../references/session-management.md:45:playwright-cli kill-all
+./.../references/session-management.md:48:playwright-cli delete-data                # delete default browser data
+./.../references/session-management.md:49:playwright-cli -s=mysession delete-data   # delete named browser data
+./.../references/session-management.md:59:export PLAYWRIGHT_CLI_SESSION="mysession"
+./.../references/session-management.md:60:playwright-cli open example.com  # Uses "mysession" automatically
+./.../references/session-management.md:72:playwright-cli -s=site1 open https://site1.com &
+./.../references/session-management.md:73:playwright-cli -s=site2 open https://site2.com &
+./.../references/session-management.md:74:playwright-cli -s=site3 open https://site3.com &
+./.../references/session-management.md:78:playwright-cli -s=site1 snapshot
+./.../references/session-management.md:79:playwright-cli -s=site2 snapshot
+./.../references/session-management.md:80:playwright-cli -s=site3 snapshot
+./.../references/session-management.md:83:playwright-cli close-all
+./.../references/session-management.md:90:playwright-cli -s=variant-a open "https://app.com?variant=a"
+./.../references/session-management.md:91:playwright-cli -s=variant-b open "https://app.com?variant=b"
+./.../references/session-management.md:94:playwright-cli -s=variant-a screenshot
+./.../references/session-management.md:95:playwright-cli -s=variant-b screenshot
+./.../references/session-management.md:104:playwright-cli open https://example.com --persistent
+  +35 more in ./.../references/session-management.md [see remaining: tail -n +26 ~/AppData\Local\rtk\tee\1798326915_grep_20_references_session_management_md.log]
+./.../references/storage-state.md:13:playwright-cli state-save
+./.../references/storage-state.md:16:playwright-cli state-save my-auth-state.json
+./.../references/storage-state.md:23:playwright-cli state-load my-auth-state.json
+./.../references/storage-state.md:26:playwright-cli open https://example.com
+./.../references/storage-state.md:64:playwright-cli cookie-list
+./.../references/storage-state.md:70:playwright-cli cookie-list --domain=example.com
+./.../references/storage-state.md:76:playwright-cli cookie-list --path=/api
+./.../references/storage-state.md:82:playwright-cli cookie-get session_id
+./.../references/storage-state.md:89:playwright-cli cookie-set session abc123
+./.../references/storage-state.md:92:playwright-cli cookie-set session abc123 --domain=example.com --path=/ --http...
+./.../references/storage-state.md:95:playwright-cli cookie-set remember_me token123 --expires=1893456000
+./.../references/storage-state.md:101:playwright-cli cookie-delete session_id
+./.../references/storage-state.md:104:playwright-cli cookie-delete session_id --domain=example.com
+./.../references/storage-state.md:110:playwright-cli cookie-clear
+./.../references/storage-state.md:118:playwright-cli run-code "async page => {
+./.../references/storage-state.md:131:playwright-cli localstorage-list
+./.../references/storage-state.md:137:playwright-cli localstorage-get token
+./.../references/storage-state.md:143:playwright-cli localstorage-set theme dark
+./.../references/storage-state.md:149:playwright-cli localstorage-set user_settings '{"theme":"dark","language":"en"}'
+./.../references/storage-state.md:155:playwright-cli localstorage-delete token
+./.../references/storage-state.md:161:playwright-cli localstorage-clear
+./.../references/storage-state.md:169:playwright-cli run-code "async page => {
+./.../references/storage-state.md:183:playwright-cli sessionstorage-list
+./.../references/storage-state.md:189:playwright-cli sessionstorage-get form_data
+./.../references/storage-state.md:195:playwright-cli sessionstorage-set step 3
+  +17 more in ./.../references/storage-state.md [see remaining: tail -n +26 ~/AppData\Local\rtk\tee\1798326915_grep_21__cli_references_storage_state_md.log]
+./.../references/test-generation.md:3:End-to-end workflow for authoring and maintaining Playwright tests with `play...
+./.../references/test-generation.md:7:- **Generate** — turn a spec into Playwright test files. Update the spec if i...
+./.../references/test-generation.md:10:Plan / generate / heal lean on the same mechanic: run `npx playwright test --...
+./.../references/test-generation.md:16:Every action you perform with `playwright-cli` generates corresponding Playwr...
+./.../references/test-generation.md:20:playwright-cli open https://example.com/login
+./.../references/test-generation.md:23:playwright-cli snapshot
+./.../references/test-generation.md:27:playwright-cli fill e1 "user@example.com"
+./.../references/test-generation.md:28:# Ran Playwright code:
+./.../references/test-generation.md:31:playwright-cli fill e2 "password123"
+./.../references/test-generation.md:32:# Ran Playwright code:
+./.../references/test-generation.md:35:playwright-cli click e3
+./.../references/test-generation.md:36:# Ran Playwright code:
+./.../references/test-generation.md:42:Collect the generated code into a Playwright test:
+./.../references/test-generation.md:45:import { test, expect } from '@playwright/test';
+./.../references/test-generation.md:48:// Generated code from playwright-cli session:
+./.../references/test-generation.md:76:playwright-cli open https://example.com
+./.../references/test-generation.md:77:playwright-cli snapshot
+./.../references/test-generation.md:79:playwright-cli click e5
+./.../references/test-generation.md:92:Use `playwright-cli generate-locator <target>` to produce the locator express...
+./.../references/test-generation.md:100:playwright-cli --raw generate-locator e5
+./.../references/test-generation.md:104:playwright-cli --raw eval "el => el.textContent" e5
+./.../references/test-generation.md:107:playwright-cli --raw eval "el => el.value" e5
+./.../references/test-generation.md:111:playwright-cli --raw snapshot
+./.../references/test-generation.md:112:playwright-cli --raw snapshot e5
+./.../references/test-generation.md:148:Check the workspace has Playwright installed before anything else:
+  +37 more in ./.../references/test-generation.md [see remaining: tail -n +26 ~/AppData\Local\rtk\tee\1798326915_grep_22_li_references_test_generation_md.log]
+./.../references/tracing.md:9:playwright-cli open
+./.../references/tracing.md:12:playwright-cli tracing-start
+./.../references/tracing.md:15:playwright-cli goto https://example.com
+./.../references/tracing.md:16:playwright-cli click e1
+./.../references/tracing.md:17:playwright-cli fill e2 "test"
+./.../references/tracing.md:20:playwright-cli tracing-stop
+./.../references/tracing.md:25:When you start tracing, Playwright creates a `.playwright-cli/traces/` direct...
+  +22 more in ./.../references/tracing.md [see remaining: tail -n +8 ~/AppData\Local\rtk\tee\1798326915_grep_23_wright_cli_references_tracing_md.log]
++16 more files [see remaining: tail -n +1 ~/AppData\Local\rtk\tee\1798326915_grep_skipped.log]
+./.claude/worktrees/agent-a49eb9c192eb45c42/CLAUDE.md:24:| `make test` | Bütün testler. Docker ve Go yeterlidir, API key gerekmez. Bitince açtığı container, ağ ve volume'ları siler |
+./.claude/worktrees/agent-a49eb9c192eb45c42/docs/spec.md:384:- `make test`: birim ve entegrasyon testleri. Docker ve Go gerekir, API key gerekmez. Container'lar sonunda silinir.
+./.claude/worktrees/agent-ae5517f1cadf9c97f/CLAUDE.md:24:| `make test` | Bütün testler. Docker ve Go yeterlidir, API key gerekmez. Bitince açtığı container, ağ ve volume'ları siler |
+./.claude/worktrees/agent-ae5517f1cadf9c97f/docs/spec.md:477:- `make test`: birim ve entegrasyon testleri; arayüz testleri de tarayıcı içeren bir container'da burada çalışır. Docker ve Go gere
+./CLAUDE.md:24:| `make test` | Bütün testler. Docker ve Go yeterlidir, API key gerekmez. Bitince açtığı container, ağ ve volume'ları siler |
+./docs/adr/0012-modular-monolith.md:21:- `depguard` linter kuralı: `make test` yalnızca Docker ve Go ister; linter çalıştırılmazsa kural sessizce devre dışı kalır.
+./docs/spec.md:608:- `make test`: birim ve entegrasyon testleri; arayüz testleri de tarayıcı içeren bir container'da burada çalışır. Docker ve Go gerekir, API key gerekmez. Container'lar sonun
+FROM node:24-slim AS deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+FROM deps AS test
+RUN npx playwright install --with-deps --only-shell chromium && rm -rf /var/lib/apt/lists/*
+COPY . .
+CMD ["npm", "test"]
+import { fileURLToPath } from 'node:url'
+import tailwindcss from '@tailwindcss/vite'
+import { tanstackRouter } from '@tanstack/router-plugin/vite'
+import react from '@vitejs/plugin-react'
+import { playwright } from '@vitest/browser-playwright'
+import { defineConfig } from 'vitest/config'
+
+export default defineConfig({
+  plugins: [tanstackRouter({ target: 'react', autoCodeSplitting: true }), react(), tailwindcss()],
+  resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
+  // public/ only holds the MSW worker, which must never ship to production.
+  build: { copyPublicDir: false },
+  server: { proxy: { '/api': 'http://localhost:8080' } },
+  test: {
+    browser: {
+      enabled: true,
+      headless: true,
+      provider: playwright(),
+      instances: [{ browser: 'chromium' }],
+    },
+  },
+})
+35:    "@vitest/browser-playwright": "5.1.2",
+37:    "playwright": "1.66.1",
+### D28. Testler mock LLM, eval gerçek Claude kullanır
+**Karar:** `make test` API key istemez. `make eval` yaklaşık 40 Türkçe örneği gerçek Claude'a yollar. Kural örneklerinde seçilen müşteriler karşılaştırılır. İçerikte limit, indirim oranı ve yasak değişken; ayrıca prompt injection örnekleri kontrol edilir. Eşikler: güvenlik %100, kural doğruluğu en az %90.
+
+**Neden:** Testler ücretsiz ve tekrarlanabilir olmalıdır. Aynı kitle farklı JSON'larla yazılabildiği için metin karşılaştırması yanlış hata verirdi.
+
+**Test ortamı:** `make test` gerçek Postgres ve Valkey'i geçici container'da açar. Testler bitince container, ağ ve volume'lar silinir; test süreci çökse bile temizlik ayrı bir yardımcı container (Ryuk) tarafından yapılır.
+
+**Kanıtlanacak durumlar:**
+- Worker gönderim ortasında ölünce kimse kaybolmaz; provider sorgusu çalışırken kimse iki mesaj almaz.
+- 5 worker birlikte çalışırken kanal saniyede 100 mesajı aşmaz.
+- `Retry-After` iki formatta da uygulanır.
+- İzni gönderimden önce kapanan kişiye mesaj gitmez.
+- Webhook iki kez, sırasız veya hiç gelmese de sonuç ve sayaçlar doğru kalır.
+- Sürekli hata alan 50 kişi, diğerlerinin gönderimini durdurmaz.
+- Hazırlama işi iki kez çalışınca kampanya iki kez başlamaz.
+- `api` veya `worker` AI üretimi sırasında ölünce sonuç kaybolmaz; AI en fazla iki kez çağrılır.
+
+**Neden gerçek servisler:** Bu hataların çoğu sahte veritabanında görünmez.
+
+433:## Arayüz
+523:### D60. API sözleşmesi spec'tedir, iki taraf aynı örnekleri okur
+551:## Test
+572:## Platform
+656:### D61. Bir kampanyaya ne olduğu, kampanya kimliğiyle tek ekrandan görülür
+693:## Kapsam dışı
+== 09
+## Kabul kriterleri
+
+- [ ] 20 eşzamanlı başlatma isteğinden tam biri başarılı olur, diğerleri 409 alır
+- [ ] Geçersiz metin, onaysız desteklenmeyen koşul veya seçili bir kanalda 0 kişi varken API de başlatmayı 422 `not_launchable` ile reddeder
+- [ ] Hazırlama bitince `unique_recipient_count`, `deliveries` satırlarındaki farklı müşteri sayısına eşittir
+- [ ] Kontrol adımı kanal başına kişi sayısını, farklı kişi sayısını, ret metni dahil son metinleri ve uyarıları gösterir (D50)
+- [ ] Onay penceresi kanal başına kişi sayısını ve mesajın geri alınamayacağını gösterir; **Kontrole geç** düğmesine çift tıklamak gönderimi başlatmaz
+- [ ] Başlatma yanıtı kaybolunca ekran kampanyanın gerçek durumunu gösterir; başlatma otomatik tekrarlanmaz
+- [ ] Hiç worker yokken başlatılan kampanya, worker açılınca kendiliğinden ilerler
+- [ ] Hazırlama işi iki kez çalışınca gönderim sayısı değişmez
+- [ ] Hazırlama yarıda öldürülünce en geç 6 dakikada yeniden başlar; kimse eksik veya çift olmaz
+- [ ] Hazırlama yarıda öldürülünce geriye hiçbir gönderim, kanal veya sayaç satırı kalmaz
+- [ ] Hazırlamanın iki kopyası aynı anda çalışınca ikincisi hiçbir şey yazmadan çıkar
+- [ ] Başlatmadan sonra herkes bir kanalın iznini kapatırsa o kanal hedef 0 ile `completed` olur; bütün kanallar öyleyse kampanya da `completed` olur
+- [ ] Hazırlama süresi 10.000 müşteri ve gerçek segment kuralıyla ölçülür
+- [ ] Yalnızca o kanala izni olan müşteriler için gönderim oluşur
+- [ ] Hazırlama 5 kez başarısız olursa kampanya nedeniyle birlikte `failed` olur; son denemede worker ölse bile
+- [ ] Üretim ve başlatma aynı anda istenince yalnızca biri başarılı olur
+- [ ] Başlatılmış kampanya düzenlenemez ve hangi key gelirse gelsin yeniden gönderilemez
+- [ ] `queued`, `sending`, `completed` ve `failed` kampanyada bütün düzenleme istekleri 409 alır; kural ve metin değişmez
+- [ ] Hazırlama bitince kampanya, `expanded_at` ile aynı anda `sending` olur
+- [ ] Hazırlaması başarısız olmuş kampanyada, eski bir başarısız üretim için gelen **Tekrar dene** 409 alır ve AI çağrılmaz
+== 10
+## Kabul kriterleri
+
+- [ ] İsmi `<a href=…>` veya `{{last_name}}` olan müşteriye giden email'de isim düz metin görünür
+- [ ] İstek ortak örnek dosyasına uyar (D59)
+- [ ] Bağlantı istek ortasında koparsa veya provider 307 dönerse HTTP istemcisi isteği kendiliğinden tekrar yollamaz
+- [ ] 5.000 email'lik kampanyada provider tam 5.000 farklı mesaj alır ve bütün gönderimler `provider_sent` olur
+- [ ] Bir istekte yalnızca tek kampanyanın tek kanalının kişileri bulunur
+- [ ] 5 worker ile herhangi bir 1 saniyede kanal başına en fazla 100 mesaj gönderilir
+- [ ] Sırasına geç kalan worker'ın göndermediği testle gösterilir
+- [ ] 3 worker açıkken bir kanalda aynı anda tek gönderim işi çalışır
+- [ ] Yerine başka iş başlamış, sonradan uyanan işin sonucu yazılmaz ve sayaç iki kez artmaz
+- [ ] Donup uyanan iş, yerine başlayan işin zincirini bitirmez ve ikinci bir zincir açmaz
+- [ ] Periyodik iş kapalıyken, zincir tam biterken eklenen kişi yine gönderilir; iki yarış sırası da testte zorlanır
+- [ ] Sonraki tur 15 dakika sonraya kuruluyken hazırlanan kampanya hemen gönderilmeye başlar
+- [ ] Zincir tam biterken başlatılan kampanya en geç 10 saniyede gönderilmeye başlar
+- [ ] SMS kanalı beklemedeyken email devam eder
+- [ ] 1 milyon satırda bir batch'in bütün veritabanı süresi ölçülür (kampanya seçimi ve izin sorgusu dahil) ve [ADR 0008](../adr/0008-kanal-basina-tek-zincir.md) dosyasına yazıl�
+- [ ] 5.000 kişilik kampanya sürerken başlatılan 50 kişilik kampanyanın mesajları 10 saniyede provider'a gider
+- [ ] İki büyük kampanya turları sırayla alır
+- [ ] Sayaçların toplamı her an gönderim satırı sayısına eşittir
+- [ ] Son kontrol, sayımla aynı kural SQL'ini kullanır; veri değişmediyse sayılan herkes son kontrolden geçer
+- [ ] İsmi boş müşteriye "Değerli Müşterimiz" yazılır; işlenmemiş değişken içeren mesaj gitmez
+- [ ] İşlenmemiş değişken içeren mesajın nedeni `unresolved_variable` olur
+== 11
+## Kabul kriterleri
+
+- [ ] Hazırlamadan sonra izni kapanan müşteri `skipped` olur ve provider ona ait istek almaz
+- [ ] Tekrar denemesini beklerken izni kapanan müşteriye de mesaj gitmez
+- [ ] Başlatmadan sonra alışveriş yapan müşteri sepet hatırlatması almaz
+- [ ] Bir kanalın izninin kapanması diğer kanalı etkilemez
+- [ ] İzin değiştirici ayarla kapanır; birden çok worker'da tek kopya çalışır
+- [ ] Yeniden başlatmadan sonra da değişiklikler geri alınır
+- [ ] İzin değiştirici izni kapattıktan sonra başka bir yazma `updated_at` değerini yenilerse geri alma işi izni açmaz
+- [ ] 1 saat hızlandırılmış çalışmada izin oranı başlangıçtan en fazla %3 sapar
+== 12
+## Kabul kriterleri
+
+- [ ] `Retry-After` iki formatta da uygulanır; süre dolmadan o kanala hiçbir kampanyadan istek gitmez
+- [ ] Eksik, bozuk veya geçmiş tarihli `Retry-After` varsayılan beklemeye düşer
+- [ ] 429, 503 ve bağlantı hatası kimsenin deneme hakkını azaltmaz
+- [ ] 503 sürerken kanalın bekleme süresi 60 saniyeye kadar uzar; düzelince gönderim sürer
+- [ ] Telefona ulaşılamayan kişi 1, 5 ve 15 dakika sonra denenir, sonra `failed` olur
+- [ ] Geciken email için ikinci istek gitmez
+- [ ] 50 kişi sürekli hata alırken, ilk gönderim bekleyen her turda en az 90 ilk gönderim gider
+- [ ] Kanal hep doluyken de zamanı gelen tekrarlar yapılır
+- [ ] Yalnızca tekrarı kalan kampanyalar, ilk gönderim bekleyen varken 10 turdan en fazla birini alır
+- [ ] Kalıcı adres hatası tekrar denenmez ve `failed` olur
+- [ ] STOP `skipped` olur, spam şikâyetinde gönderim `delivered` kalır; ikisi de yalnızca o kanalın iznini kapatır
+- [ ] Üç kişiyi gösteren 400'de yalnızca o üçü `failed` olur, diğer 97 kişiye mesaj gider
+- [ ] İstekte olmayan bir kişiyi gösteren 400 kanalı iptal etmez, durdurur
+- [ ] 503'teki `Retry-After` kendi beklememizden uzunsa uygulanır
+- [ ] Provider'ın hata biçiminde olup kişiyi göstermeyen 400'de yalnızca o kampanyanın o kanalı iptal edilir
+- [ ] HTML gövdeli 400, 3xx ve listede olmayan 4xx kanalı durdurur; kanal iptal edilmez, kimsenin hakkı yanmaz, düzelince gönderim sürer
+- [ ] Kanalda hiç teslim yokken batch'in tamamı tanınmayan hata alırsa kanal bir dakika durur; bir teslim varsa durmaz
+- [ ] 408 ve tanınmayan sonuç belirsiz sayılır; gövdesi okunamayan 202 kabul sayılır ve ikinci istek gitmez
+- [ ] 400 gövdesindeki telefon ve email loglarda, span'lerde ve River'ın hata kaydında bulunmaz
+- [ ] Başlatmadan 24 saat sonra bekleyen kişi `failed` olur
+- [ ] 401 kanalı bekletir, kimseyi `failed` yapmaz; düzelince gönderim sürer
+== 13
+## Kabul kriterleri
+
+- [ ] Worker şu anların her birinde öldürülür: seçimden sonra, `sending` yazıldıktan sonra, provider kabul ettikten sonra, sonuç yazılırken. Hepsinde kampanya tamamlanır ve herk
+- [ ] Provider yanıt verip Postgres yazması engellenmişken worker öldürülünce kabul Valkey'deki kayıttan yazılır, provider'a sorulmaz
+- [ ] Aynı durumda kayıt da yoksa provider'a sorulur; kaydın yokluğu tekrar gönderim başlatmaz
+- [ ] Valkey kapalı veya yavaşken gönderim hızı düşmez ve herkes tam bir mesaj alır
+- [ ] Önceki denemenin kabul kaydı yeni deneme için kullanılmaz
+- [ ] Yeniden başlayan iş `provider_sent` ve kesinleşmiş kişiler için provider'a hiç istek atmaz
+- [ ] Çökmeden sonra kanal en geç 2 dakikada gönderime devam eder
+- [ ] Provider kabul edip yanıt vermezse `batch_id` sorgusuyla `provider_sent` olur ve ikinci mesaj gitmez
+- [ ] İki sorguda da bulunmayan mesaj en fazla 2 kez yeniden gönderilir ve olası çift gönderim metrikte sayılır
+- [ ] Satır `unknown` iken gelen webhook sonucu geçerli sayılır ve yeniden gönderim yapılmaz
+- [ ] Sorgunun hata alması, 404 dahil, "bulunamadı" sayılmaz
+- [ ] 100 kişilik batch 50'şer kişilik sayfalarla dönse de herkes bulunur; ikinci sayfa hata alırsa kimse yeniden gönderilmez
+- [ ] Sorgu bir saat yanıt vermezse kişi `unconfirmed` olur, kampanya tamamlanır; geç gelen `delivered` düzeltir
+- [ ] Mock provider yeniden başlayınca kimseye ikinci mesaj gitmez
+- [ ] 500, 502 ve 504 belirsiz, bağlantı kurulamaması kesin gönderilmemiş sayılır
+- [ ] Gönderimden sonra DB'ye 5 kez yazılamazsa gönderim belirsiz sonuca düşer ve düzelir
+- [ ] Normal kapanma belirsiz gönderim bırakmaz
+- [ ] Bitişten 7 gün sonra gönderim satırları silinir, sayaçlar kalır
+== 19
+## Kabul kriterleri
+
+- [ ] Bilinmeyen alan taşıyan webhook işlenir, tekrar eden alan taşıyan reddedilir
+- [ ] Bozuk webhook gövdesindeki telefon ve email loglarda ve span'lerde bulunmaz
+- [ ] Dizideki bozuk tek olay atlanır ve sayılır, diğerleri işlenir
+- [ ] İmzası yanlış veya 5 dakikadan eski webhook 403 alır ve hiçbir şey yazmaz
+- [ ] Aynı olay 20 kez eşzamanlı gelince tek kez işlenir, sayaç bir kez değişir
+- [ ] Sonuç, kabul kaydımızdan önce gelirse kaybolmaz ve sonradan ezilmez
+- [ ] Kesin sonuç, geç gelen eski olayla geri alınmaz
+- [ ] Eski denemeye ait hata yeni denemeyi etkilemez, eski denemeye ait `delivered` geçerli sayılır
+- [ ] Olay yazılıp worker işlerken öldürülünce sonuç kaybolmaz ve sayaç iki kez artmaz
+- [ ] Hiç webhook gelmeyince kontrol işi sonuçları bulur
+- [ ] Süresi dolan gönderim `unconfirmed` olur ve yeniden gönderilmez; sonuç sonradan gelirse güncellenir
+- [ ] Webhook, gönderim ve kontrol işleri aynı kampanyayı birlikte yazarken deadlock oluşmaz ve sayaçların toplamı satır sayısına eşit kalır
+- [ ] SMS kanalı bütün sonuçlar gelince, email kanalı bekleyen gönderim kalmayınca `completed` olur
+- [ ] Tanınmayan hata kodu gönderimi `unrecognized_error` nedeniyle `failed` yapar; kod logda ve metrikte görünür
+- [ ] Aynı sonuç webhook'tan ve kontrol işinden gelince tek kez uygulanır
+- [ ] Tamamlandıktan sonra gelen email sonucu sayıları günceller
+- [ ] Saniyede 200 olayda webhook yanıt süresi ölçülür ve ticket'a yazılır
+- [ ] `webhook_events` telefon, email veya mesaj metni içermez; işlenmiş olaylar 7 gün sonra silinir
+- [ ] Son iki sonuç aynı anda işlenince kanal ve kampanya kapanır; aynı kanalda ve iki ayrı kanalda en az 100 tekrar denenir
+- [ ] Tur, webhook ve kontrol işi aynı kampanyada aynı anda çalışırken kilitlenme (deadlock) olmaz ve açık kanalda yapılacak iş kalır (spec §12)
+- [ ] İzin değiştiricinin geçici kapattığı izne STOP veya spam şikâyeti gelirse izin 2 dakika sonra geri açılmaz

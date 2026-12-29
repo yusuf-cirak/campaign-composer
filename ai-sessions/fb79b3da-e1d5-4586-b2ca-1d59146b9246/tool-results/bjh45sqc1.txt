@@ -1,0 +1,907 @@
+package delivery
+
+import (
+	"context"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// Transactor runs steps in one transaction: all of them are saved, or none. The steps are a plain
+// function, so they cannot reach the store or the provider while the transaction is open.
+type Transactor interface {
+	Transact(ctx context.Context, steps func(tx Tx) error) error
+}
+
+// Tx is what a use case may do inside a transaction. The steps lock in the order of this list (D55); one
+// out of order fails, and so does the commit when a step that has to follow is missing.
+type Tx interface {
+	LockChannel(ctx context.Context, id domain.CampaignID, channel domain.Channel) (domain.CampaignChannel, error)
+	// LockChannels returns the channels of a batch.
+	LockChannels(ctx context.Context, batch domain.BatchID) ([]domain.CampaignChannel, error)
+	// NoteTurn sends the campaign to the back of the queue.
+	NoteTurn(ctx context.Context, id domain.CampaignID, channel domain.Channel) error
+
+	// LockWaiting returns those of the people who still wait.
+	LockWaiting(ctx context.Context, people []domain.DeliveryID) ([]domain.Delivery, error)
+	// LockBatch returns the people of the batch who are in one of the states.
+	LockBatch(ctx context.Context, batch domain.BatchID, states ...domain.DeliveryStatus) ([]domain.Delivery, error)
+	// Recipients reads what the last check needs to know about the people.
+	Recipients(ctx context.Context, turn Turn, people []domain.Delivery) ([]domain.Recipient, error)
+	SaveDeliveries(ctx context.Context, people []domain.Delivery) error
+
+	// Counters are needed before an open channel is saved.
+	Counters(ctx context.Context, ch domain.CampaignChannel) ([]domain.StatusCount, error)
+	// SaveChannel has to follow SaveDeliveries. It also writes the counters.
+	SaveChannel(ctx context.Context, ch domain.CampaignChannel) error
+
+	// LockCampaign has to follow when a channel was closed. Read the channels after it.
+	LockCampaign(ctx context.Context, id domain.CampaignID) (domain.Campaign, error)
+	CampaignChannels(ctx context.Context, id domain.CampaignID) ([]domain.CampaignChannel, error)
+	SaveCampaign(ctx context.Context, c domain.Campaign) error
+
+	// LockSendChain also returns the time of the database, read once the lock is held.
+	LockSendChain(ctx context.Context, channel domain.Channel) (domain.SendChain, time.Time, error)
+	SaveSendChain(ctx context.Context, chain domain.SendChain) error
+	// ResetFailures ends a series of failures without reading the chain first.
+	ResetFailures(ctx context.Context, channel domain.Channel) error
+	SendingCampaigns(ctx context.Context, channel domain.Channel) ([]domain.CampaignID, error)
+
+	// SkipWaitingLater queues the job that skips everybody still waiting in a cancelled channel.
+	SkipWaitingLater(ctx context.Context, id domain.CampaignID, channel domain.Channel) error
+	// ContinueChain is the only end of a send job: it completes the job, then looks who waits, then adds
+	// the next job. In another order somebody could be left without a job (ADR 0028).
+	ContinueChain(ctx context.Context, job Job, channel domain.Channel) error
+}
+package delivery
+
+import (
+	"context"
+	"time"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// settled is what a transaction did to one campaign channel, reported after the commit.
+type settled struct {
+	channel             domain.CampaignChannelState
+	isCancelled         bool
+	isClosed            bool
+	isCampaignCompleted bool
+}
+
+// settle saves the new state of locked people together with their channel, and ends the channel and the
+// campaign when nothing is left to do.
+func settle(
+	ctx context.Context, tx Tx, ch domain.CampaignChannel, before, after []domain.Delivery, now time.Time,
+) (s settled, err error) {
+	if err := ch.Settle(before, after); err != nil {
+		return s, err
+	}
+	if ch.IsOpen() { // a closed channel does not end again
+		counts, err := tx.Counters(ctx, ch)
+		if err != nil {
+			return s, err
+		}
+		ch.ReadCounters(counts)
+	}
+	s.isClosed = ch.CloseIfDone(now)
+	s.channel = ch.State()
+	if err := tx.SaveDeliveries(ctx, after); err != nil {
+		return s, err
+	}
+	if err := tx.SaveChannel(ctx, ch); err != nil || !s.isClosed {
+		return s, err
+	}
+	s.isCampaignCompleted, err = completeCampaign(ctx, tx, s.channel.CampaignID, now)
+	return s, err
+}
+
+// completeCampaign follows a closed channel. Locking first lets the last two channels see each other.
+func completeCampaign(ctx context.Context, tx Tx, id domain.CampaignID, now time.Time) (isCompleted bool, err error) {
+	campaign, err := tx.LockCampaign(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	channels, err := tx.CampaignChannels(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	if !campaign.CompleteIfDone(channels, now) {
+		return false, nil
+	}
+	return true, tx.SaveCampaign(ctx, campaign)
+}
+
+// pause is an interruption that made the channel wait longer than before.
+type pause struct {
+	channel   domain.Channel
+	reason    domain.PauseReason
+	wait      time.Duration
+	campaigns []domain.CampaignID // everybody who waits for the channel now
+}
+
+// pauseChain returns nil when an older, longer pause stays.
+func pauseChain(ctx context.Context, tx Tx, channel domain.Channel, why domain.Interruption) (*pause, error) {
+	chain, now, err := tx.LockSendChain(ctx, channel)
+	if err != nil {
+		return nil, err
+	}
+	wait, isPaused := chain.Interrupt(why, now)
+	if err := tx.SaveSendChain(ctx, chain); err != nil || !isPaused {
+		return nil, err
+	}
+	campaigns, err := tx.SendingCampaigns(ctx, channel)
+	return &pause{channel: channel, reason: why.Reason, wait: wait, campaigns: campaigns}, err
+}
+
+// report tells the story of the campaign.
+func (s settled) report(ctx context.Context, log *zap.Logger) {
+	campaign, channel := obs.Campaign(s.channel.CampaignID), obs.Channel(s.channel.Channel)
+	if s.isCancelled {
+		reason := string(*s.channel.CancelReason)
+		obs.Event(obs.Tag(ctx, campaign, channel), log, "channel_cancelled", zap.String("reason", reason))
+		obs.Count(ctx, obs.Cancellations, 1, "channel", string(s.channel.Channel), "reason", reason)
+	}
+	if s.isClosed && s.channel.Status == domain.ChannelCompleted {
+		obs.Event(obs.Tag(ctx, campaign, channel), log, "channel_completed")
+	}
+	if s.isCampaignCompleted {
+		obs.Event(obs.Tag(ctx, campaign), log, "completed")
+	}
+}
+
+// report tells everybody who waits. There may be no pause.
+func (p *pause) report(ctx context.Context, log *zap.Logger) {
+	if p == nil {
+		return
+	}
+	for _, id := range p.campaigns {
+		obs.Event(obs.Tag(ctx, obs.Campaign(id), obs.Channel(p.channel)), log, "channel_paused",
+			zap.String("reason", string(p.reason)), zap.Duration("for", p.wait))
+	}
+}
+package delivery
+
+import (
+	"context"
+	"time"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// savedTurn is what one transaction changed, reported after the commit.
+type savedTurn struct {
+	settled
+
+	people []domain.Delivery
+	pause  *pause
+}
+
+// SaveTurn tries hard: after an answer the database is the only thing between a person and "maybe sent".
+func (s *Sender) SaveTurn(
+	ctx context.Context, job Job, turn Turn, batch domain.BatchID, o domain.Outcome,
+) ([]domain.Delivery, error) {
+	const tries, firstWait, longest = 5, 200 * time.Millisecond, 15 * time.Second
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), longest)
+	defer cancel()
+	now := time.Now()
+	for try, wait := 1, firstWait; ; try, wait = try+1, wait*2 {
+		var saved savedTurn
+		err := s.store.Transact(ctx, func(tx Tx) (err error) {
+			saved, err = closeTurn(ctx, tx, job, turn, batch, o, now)
+			return err
+		})
+		if err == nil {
+			saved.report(ctx, s.log)
+			saved.pause.report(ctx, s.log)
+			return saved.people, nil
+		}
+		if try == tries {
+			return nil, err
+		}
+		s.log.Warn("saving a batch failed", obs.Ctx(ctx), zap.Int("try", try), zap.Error(err))
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(wait):
+		}
+	}
+}
+
+// closeTurn writes what the provider's answer means and continues the chain.
+func closeTurn(
+	ctx context.Context, tx Tx, job Job, turn Turn, batch domain.BatchID, o domain.Outcome, now time.Time,
+) (saved savedTurn, err error) {
+	ch, err := tx.LockChannel(ctx, turn.Campaign.ID, turn.Channel)
+	if err != nil {
+		return saved, err
+	}
+	// A run that froze may find its people settled, on their way with a newer batch, or called unclear by
+	// its replacement. Its answer is still the truth about this batch.
+	people, err := tx.LockBatch(ctx, batch, domain.Sending, domain.Unknown)
+	if err != nil {
+		return saved, err
+	}
+
+	result := domain.CloseTurn(ch, people, o, now)
+	isCancelled := result.Cancel != nil && ch.IsSending()
+	if isCancelled {
+		ch.Cancel(*result.Cancel)
+	}
+	if saved.settled, err = settle(ctx, tx, ch, people, result.Rows, now); err != nil {
+		return saved, err
+	}
+	saved.people, saved.isCancelled = result.Rows, isCancelled
+
+	if result.IsHealthy {
+		if err := tx.ResetFailures(ctx, turn.Channel); err != nil {
+			return saved, err
+		}
+	}
+	if result.Interruption != nil {
+		if saved.pause, err = pauseChain(ctx, tx, turn.Channel, *result.Interruption); err != nil {
+			return saved, err
+		}
+	}
+	if isCancelled {
+		if err := tx.SkipWaitingLater(ctx, turn.Campaign.ID, turn.Channel); err != nil {
+			return saved, err
+		}
+	}
+	return saved, tx.ContinueChain(ctx, job, turn.Channel)
+}
+
+// endTurn completes a job that sent nothing and adds the next one if anybody waits.
+func (s *Sender) endTurn(ctx context.Context, job Job, channel domain.Channel) error {
+	return s.store.Transact(ctx, func(tx Tx) error { return tx.ContinueChain(ctx, job, channel) })
+}
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"smart-campaign-composer/internal/application/delivery"
+	"smart-campaign-composer/internal/domain"
+)
+
+// Conditions on status are written out in this file because a partial index is not used for a parameter.
+
+// NextTurn implements delivery.SendStore. Campaigns take turns, the one that waited longest first. A
+// campaign with only retries left goes behind the others except in every tenth turn.
+func (db *DB) NextTurn(ctx context.Context, channel domain.Channel) (*delivery.Turn, error) {
+	var id domain.CampaignID
+	err := db.pool.QueryRow(ctx, `SELECT c.campaign_id
+		FROM channel_state s
+		JOIN campaign_channels c ON c.channel = s.channel AND c.status = 'sending'
+		CROSS JOIN LATERAL (SELECT
+			EXISTS (SELECT 1 FROM deliveries d WHERE d.channel = c.channel AND d.campaign_id = c.campaign_id
+				AND d.status = 'pending' AND d.next_attempt_at IS NULL) AS first,
+			EXISTS (SELECT 1 FROM deliveries d WHERE d.channel = c.channel AND d.campaign_id = c.campaign_id
+				AND d.status = 'pending' AND d.next_attempt_at <= statement_timestamp()) AS retry) has
+		WHERE s.channel = $1 AND (s.paused_until IS NULL OR s.paused_until <= statement_timestamp())
+			AND (has.first OR has.retry)
+		ORDER BY (has.first OR s.turn_no % 10 = 0) DESC, c.last_served_at NULLS FIRST, c.campaign_id
+		LIMIT 1`, channel).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil //nolint:nilnil // nobody to serve is a normal answer
+	}
+	if err != nil {
+		return nil, fmt.Errorf("choosing campaign: %w", err)
+	}
+	c, err := db.Campaign(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	first, err := db.waiting(ctx, id, channel, "next_attempt_at IS NULL")
+	if err != nil {
+		return nil, err
+	}
+	retries, err := db.waiting(ctx, id, channel, "next_attempt_at <= statement_timestamp()")
+	if err != nil {
+		return nil, err
+	}
+	return &delivery.Turn{Campaign: c.State(), Channel: channel, People: domain.ShareTurn(first, retries)}, nil
+}
+
+func (db *DB) waiting(
+	ctx context.Context, id domain.CampaignID, channel domain.Channel, condition string,
+) ([]domain.DeliveryID, error) {
+	rows, err := db.pool.Query(ctx, `SELECT id FROM deliveries WHERE channel = $1 AND campaign_id = $2
+		AND status = 'pending' AND `+condition+` ORDER BY next_attempt_at LIMIT $3`, channel, id, domain.TurnSize)
+	if err != nil {
+		return nil, fmt.Errorf("choosing people: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[domain.DeliveryID])
+	if err != nil {
+		return nil, fmt.Errorf("choosing people: %w", err)
+	}
+	return ids, nil
+}
+
+// InterruptedBatches implements delivery.SendStore.
+func (db *DB) InterruptedBatches(ctx context.Context, channel domain.Channel) ([]domain.BatchID, error) {
+	return db.batches(ctx, "SELECT DISTINCT batch_id FROM deliveries WHERE status = 'sending' AND channel = $1", channel)
+}
+
+// LockWaiting implements delivery.Tx.
+func (tx *transaction) LockWaiting(ctx context.Context, people []domain.DeliveryID) ([]domain.Delivery, error) {
+	if err := tx.enter(atDeliveries); err != nil {
+		return nil, err
+	}
+	return lockDeliveries(ctx, tx, "id = ANY($1) AND status = 'pending'", people)
+}
+
+// LockBatch implements delivery.Tx.
+func (tx *transaction) LockBatch(
+	ctx context.Context, batch domain.BatchID, states ...domain.DeliveryStatus,
+) ([]domain.Delivery, error) {
+	if err := tx.enter(atDeliveries); err != nil {
+		return nil, err
+	}
+	return lockDeliveries(ctx, tx, "batch_id = $1 AND status = ANY($2)", batch, states)
+}
+
+// Recipients implements delivery.Tx. It reads consent, address and rule in one query, just before sending.
+// The rule uses the same SQL as the count, with its time windows still starting at the launch.
+func (tx *transaction) Recipients(
+	ctx context.Context, turn delivery.Turn, rows []domain.Delivery,
+) ([]domain.Recipient, error) {
+	if err := tx.enter(atDeliveries); err != nil {
+		return nil, err
+	}
+	customers := make([]domain.CustomerID, len(rows))
+	position := make(map[domain.CustomerID]int, len(rows))
+	people := make([]domain.Recipient, len(rows))
+	for i, row := range rows {
+		customers[i], position[row.CustomerID], people[i].Delivery = row.CustomerID, i, row
+	}
+	var args sqlArgs
+	matching, err := segment(*turn.Campaign.Rule, *turn.Campaign.LaunchedAt, customers, &args)
+	if err != nil {
+		return nil, err
+	}
+	channel := args.add(turn.Channel)
+	found, err := tx.Query(ctx, `WITH matching AS (SELECT c.id FROM customers c`+matching+`)
+		SELECT c.id, k.allowed, blocked.reason IS NOT NULL, matching.id IS NOT NULL,
+			CASE `+channel+`::text WHEN 'sms' THEN c.phone ELSE c.email END, c.first_name, c.last_name
+		FROM customers c
+		JOIN customer_consents k ON k.customer_id = c.id AND k.channel = `+channel+`
+		LEFT JOIN matching ON matching.id = c.id `+openBlock+`
+		WHERE c.id = ANY(`+args.add(customers)+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("checking recipients: %w", err)
+	}
+	var id domain.CustomerID
+	var r domain.Recipient
+	_, err = pgx.ForEachRow(found, []any{
+		&id, &r.IsAllowed, &r.IsBlocked, &r.MatchesRule, &r.Address, &r.FirstName, &r.LastName,
+	}, func() error {
+		i := position[id]
+		r.Delivery = people[i].Delivery
+		people[i] = r
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("checking recipients: %w", err)
+	}
+	return people, nil // whoever was not found has no consent
+}
+
+// SaveDeliveries implements delivery.Tx.
+func (tx *transaction) SaveDeliveries(ctx context.Context, rows []domain.Delivery) error {
+	if err := tx.enter(atDeliveries); err != nil {
+		return err
+	}
+	for _, d := range rows {
+		tx.unsettled[channelKey{d.CampaignID, d.Channel}]++
+	}
+	return writeDeliveries(ctx, tx, rows)
+}
+
+func lockDeliveries(ctx context.Context, tx *transaction, condition string, args ...any) ([]domain.Delivery, error) {
+	rows, err := tx.Query(ctx, `SELECT id, campaign_id, channel, customer_id, status, reason, attempts, ambiguous_attempts, not_found_answers,
+		next_attempt_at, batch_id, provider_sent_at, next_check_at FROM deliveries WHERE `+condition+` ORDER BY id FOR NO KEY UPDATE`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("locking deliveries: %w", err)
+	}
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[domain.Delivery])
+	if err != nil {
+		return nil, fmt.Errorf("locking deliveries: %w", err)
+	}
+	return list, nil
+}
+
+func writeDeliveries(ctx context.Context, tx *transaction, rows []domain.Delivery) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	tag, err := tx.Exec(ctx, `UPDATE deliveries d SET status = n.status, reason = n.reason, attempts = n.attempts,
+		ambiguous_attempts = n.ambiguous, next_attempt_at = n.next_attempt, batch_id = n.batch,
+		provider_sent_at = n.sent, next_check_at = n.next_check, not_found_answers = n.not_found
+		FROM unnest($1::uuid[], $2::text[], $3::text[], $4::int[], $5::int[], $6::timestamptz[], $7::uuid[],
+			$8::timestamptz[], $9::timestamptz[], $10::int[])
+			AS n(id, status, reason, attempts, ambiguous, next_attempt, batch, sent, next_check, not_found)
+		WHERE d.id = n.id`,
+		column(rows, func(d domain.Delivery) domain.DeliveryID { return d.ID }),
+		column(rows, func(d domain.Delivery) string { return string(d.Status) }),
+		column(rows, func(d domain.Delivery) string { return d.Reason }),
+		column(rows, func(d domain.Delivery) int { return d.Attempts }),
+		column(rows, func(d domain.Delivery) int { return d.AmbiguousAttempts }),
+		column(rows, func(d domain.Delivery) *time.Time { return d.NextAttemptAt }),
+		column(rows, func(d domain.Delivery) *domain.BatchID { return d.BatchID }),
+		column(rows, func(d domain.Delivery) *time.Time { return d.ProviderSentAt }),
+		column(rows, func(d domain.Delivery) *time.Time { return d.NextCheckAt }),
+		column(rows, func(d domain.Delivery) int { return d.NotFoundAnswers }))
+	if err != nil {
+		return fmt.Errorf("writing deliveries: %w", err)
+	}
+	if tag.RowsAffected() != int64(len(rows)) {
+		return fmt.Errorf("wrote %d of %d deliveries", tag.RowsAffected(), len(rows))
+	}
+	return nil
+}
+
+func column[T any](rows []domain.Delivery, value func(domain.Delivery) T) []T {
+	values := make([]T, len(rows))
+	for i, row := range rows {
+		values[i] = value(row)
+	}
+	return values
+}
+package postgres
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"smart-campaign-composer/internal/application/delivery"
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/river"
+)
+
+// TakeSlot implements delivery.SendStore. All workers share the row, so their number changes nothing.
+func (db *DB) TakeSlot(ctx context.Context, channel domain.Channel) (time.Duration, error) {
+	var wait time.Duration
+	err := db.pool.QueryRow(ctx, `UPDATE channel_state
+		SET next_send_at = greatest(next_send_at, clock_timestamp()) + interval '1.05 seconds', turn_no = turn_no + 1
+		WHERE channel = $1 RETURNING next_send_at - interval '1.05 seconds' - clock_timestamp()`, channel).Scan(&wait)
+	if err != nil {
+		return 0, fmt.Errorf("taking a slot: %w", err)
+	}
+	return wait, nil
+}
+
+// LockSendChain implements delivery.Tx. The outer query runs after the lock, and so does its clock.
+func (tx *transaction) LockSendChain(
+	ctx context.Context, channel domain.Channel,
+) (chain domain.SendChain, now time.Time, err error) {
+	if err := tx.enter(atSendChain); err != nil {
+		return chain, now, err
+	}
+	s := domain.SendChainState{Channel: channel}
+	err = tx.QueryRow(ctx, `SELECT pause_reason, paused_until, consecutive_failures, clock_timestamp()
+		FROM (SELECT * FROM channel_state WHERE channel = $1 FOR NO KEY UPDATE) locked`, channel).
+		Scan(&s.PauseReason, &s.PausedUntil, &s.Failures, &now)
+	if err != nil {
+		return chain, now, fmt.Errorf("locking send chain: %w", err)
+	}
+	return domain.RestoreSendChain(s), now, nil
+}
+
+// SaveSendChain implements delivery.Tx.
+func (tx *transaction) SaveSendChain(ctx context.Context, chain domain.SendChain) error {
+	if err := tx.enter(atSendChain); err != nil {
+		return err
+	}
+	s := chain.State()
+	if _, err := tx.Exec(ctx, `UPDATE channel_state SET pause_reason = $2, paused_until = $3, consecutive_failures = $4
+		WHERE channel = $1`, s.Channel, s.PauseReason, s.PausedUntil, s.Failures); err != nil {
+		return fmt.Errorf("saving send chain: %w", err)
+	}
+	return nil
+}
+
+// ResetFailures implements delivery.Tx.
+func (tx *transaction) ResetFailures(ctx context.Context, channel domain.Channel) error {
+	if err := tx.enter(atSendChain); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE channel_state SET consecutive_failures = 0
+		WHERE channel = $1 AND consecutive_failures > 0`, channel); err != nil {
+		return fmt.Errorf("resetting failures: %w", err)
+	}
+	return nil
+}
+
+// SkipWaitingLater implements delivery.Tx.
+func (tx *transaction) SkipWaitingLater(ctx context.Context, id domain.CampaignID, channel domain.Channel) error {
+	if err := tx.enter(atJobs); err != nil {
+		return err
+	}
+	return tx.jobs.Insert(ctx, tx, river.CancelArgs{CampaignID: id, Channel: channel})
+}
+
+// ContinueChain implements delivery.Tx. The job must be complete before the look at who waits: somebody
+// added in between either is seen here or finds the way free for a job of their own.
+func (tx *transaction) ContinueChain(ctx context.Context, job delivery.Job, channel domain.Channel) error {
+	if err := tx.enter(atJobs); err != nil {
+		return err
+	}
+	isOurs, err := river.Current{ID: job.ID, Attempt: job.Attempt}.Complete(ctx, tx)
+	if err != nil || !isOurs {
+		return err
+	}
+	at, isAny, err := nextWork(ctx, tx, channel)
+	if err != nil || !isAny {
+		return err
+	}
+	return tx.jobs.Follow(ctx, tx, river.SendArgs{Channel: channel}, at)
+}
+
+// nextWork reads who waits and lets the chain decide. The time is zero for work that is due: a database
+// clock slightly ahead of ours would send the job through River's slow scheduler.
+// OFFSET 0 keeps Postgres from running the check for first messages twice.
+func nextWork(ctx context.Context, tx *transaction, channel domain.Channel) (at time.Time, isAny bool, err error) {
+	s := domain.SendChainState{Channel: channel}
+	var w domain.ChainWork
+	err = tx.QueryRow(ctx, `SELECT s.paused_until, statement_timestamp(), work.has_first, work.next_retry,
+			(SELECT d.next_check_at FROM deliveries d WHERE d.channel = s.channel AND d.status = 'unknown'
+				ORDER BY d.next_check_at LIMIT 1),
+			EXISTS (SELECT 1 FROM deliveries d WHERE d.channel = s.channel AND d.status = 'sending')
+		FROM channel_state s CROSS JOIN LATERAL (
+			SELECT coalesce(bool_or(f.has_first), false) AS has_first,
+				min(CASE WHEN NOT f.has_first THEN (SELECT d.next_attempt_at FROM deliveries d WHERE d.channel = c.channel
+					AND d.campaign_id = c.campaign_id AND d.status = 'pending' AND d.next_attempt_at IS NOT NULL
+					ORDER BY d.next_attempt_at LIMIT 1) END) AS next_retry
+			FROM campaign_channels c CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM deliveries d
+				WHERE d.channel = c.channel AND d.campaign_id = c.campaign_id
+					AND d.status = 'pending' AND d.next_attempt_at IS NULL) AS has_first OFFSET 0) f
+			WHERE c.channel = s.channel AND c.status = 'sending') work
+		WHERE s.channel = $1`, channel).
+		Scan(&s.PausedUntil, &w.Now, &w.HasFirst, &w.NextRetry, &w.NextCheck, &w.HasStranded)
+	if err != nil {
+		return at, false, fmt.Errorf("looking for waiting people: %w", err)
+	}
+	at, isAny = domain.RestoreSendChain(s).Next(w)
+	if !at.After(w.Now) {
+		at = time.Time{}
+	}
+	return at, isAny, nil
+}
+
+// WakeChannel implements delivery.SendStore.
+func (db *DB) WakeChannel(ctx context.Context, channel domain.Channel) (isWoken bool, err error) {
+	err = db.inTx(ctx, func(tx *transaction) error {
+		isWoken, err = tx.wakeChain(ctx, channel)
+		return err
+	})
+	return isWoken, err
+}
+
+// wakeChain adds the job of a chain if somebody waits and none is on its way.
+func (tx *transaction) wakeChain(ctx context.Context, channel domain.Channel) (isWoken bool, err error) {
+	at, isAny, err := nextWork(ctx, tx, channel)
+	if err != nil || !isAny {
+		return false, err
+	}
+	args := river.SendArgs{Channel: channel}
+	if !at.IsZero() {
+		return false, tx.jobs.InsertAt(ctx, tx, args, at)
+	}
+	return tx.jobs.Wake(ctx, tx, args)
+}
+package domain
+
+import "time"
+
+// SendChainState is the stored form of a SendChain.
+type SendChainState struct {
+	Channel     Channel
+	PauseReason *PauseReason
+	PausedUntil *time.Time
+	Failures    int // in a row
+}
+
+// SendChain is the sending on one channel, shared by all campaigns.
+type SendChain struct{ state SendChainState }
+
+func RestoreSendChain(s SendChainState) SendChain { return SendChain{state: s} }
+
+func (c SendChain) State() SendChainState { return c.state }
+
+// Interrupt counts a failure and pauses the chain. A new pause never shortens an old one: isPaused is
+// false when the old one stays.
+func (c *SendChain) Interrupt(why Interruption, now time.Time) (wait time.Duration, isPaused bool) {
+	c.state.Failures++
+	wait = why.Wait(c.state.Failures)
+	until := now.Add(wait)
+	if c.state.PausedUntil != nil && !c.state.PausedUntil.Before(until) {
+		return wait, false
+	}
+	c.state.PauseReason, c.state.PausedUntil = &why.Reason, &until
+	return wait, true
+}
+
+// ChainWork is what waits on a channel.
+type ChainWork struct {
+	Now       time.Time
+	HasFirst  bool       // somebody waits for the first attempt
+	NextRetry *time.Time // the earliest second attempt
+	NextCheck *time.Time // the earliest question about an unclear message
+	// HasStranded tells that people are on the way although no job runs: their run was interrupted.
+	HasStranded bool
+}
+
+// Next finds when the chain has something to do. People wait for the end of a pause; questions about
+// unclear messages and interrupted runs do not.
+func (c SendChain) Next(w ChainWork) (at time.Time, isAny bool) {
+	consider := func(moment time.Time) {
+		if !isAny || moment.Before(at) {
+			at, isAny = moment, true
+		}
+	}
+	afterPause := func(moment time.Time) time.Time {
+		if c.state.PausedUntil != nil && c.state.PausedUntil.After(moment) {
+			return *c.state.PausedUntil
+		}
+		return moment
+	}
+	if w.HasFirst {
+		consider(afterPause(w.Now))
+	}
+	if w.NextRetry != nil {
+		consider(afterPause(*w.NextRetry))
+	}
+	if w.NextCheck != nil {
+		consider(*w.NextCheck)
+	}
+	if w.HasStranded {
+		consider(w.Now)
+	}
+	return at, isAny
+}
+package domain
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"slices"
+	"time"
+)
+
+type ChannelStatus string
+
+const (
+	ChannelSending    ChannelStatus = "sending"
+	ChannelCancelling ChannelStatus = "cancelling" // people still wait to be skipped
+	ChannelCancelled  ChannelStatus = "cancelled"
+	ChannelCompleted  ChannelStatus = "completed"
+)
+
+type CancelReason string
+
+const (
+	CancelledByUser   CancelReason = "user"
+	CancelledContent  CancelReason = "content_rejected"
+	CancelledRejected CancelReason = "request_rejected"
+)
+
+// PauseReason is why nothing is sent on a channel for now.
+type PauseReason string
+
+const (
+	PausedRateLimited PauseReason = "rate_limited"
+	PausedUnavailable PauseReason = "unavailable"
+	PausedAuth        PauseReason = "auth"
+)
+
+// Pause stops a channel for all campaigns.
+type Pause struct {
+	Reason PauseReason `json:"reason"`
+	Until  time.Time   `json:"until"`
+}
+
+// CampaignChannelState is the stored form of a CampaignChannel.
+type CampaignChannelState struct {
+	CampaignID   CampaignID
+	Channel      Channel
+	Status       ChannelStatus
+	Target       int64
+	CancelReason *CancelReason
+	FinishedAt   *time.Time
+}
+
+type counter struct {
+	status DeliveryStatus
+	reason string
+}
+
+// CampaignChannel is the sending of one launched campaign on one channel, with its counters.
+type CampaignChannel struct {
+	state  CampaignChannelState
+	stored ChannelStatus     // empty for a new channel
+	counts map[counter]int64 // nil until the counters were read
+	moves  map[counter]int64 // what changed since the channel was read
+	people int               // whose changes are counted
+}
+
+// NewCampaignChannel starts sending to the target. Without anybody it is complete at once.
+func NewCampaignChannel(id CampaignID, channel Channel, target int64, now time.Time) CampaignChannel {
+	c := CampaignChannel{
+		state:  CampaignChannelState{CampaignID: id, Channel: channel, Status: ChannelSending, Target: target},
+		counts: map[counter]int64{},
+	}
+	if target == 0 {
+		c.state.Status, c.state.FinishedAt = ChannelCompleted, &now
+		return c
+	}
+	c.count(Pending, "", target)
+	return c
+}
+
+func RestoreCampaignChannel(s CampaignChannelState) (CampaignChannel, error) {
+	c := CampaignChannel{state: s, stored: s.Status}
+	isCancelled := s.Status == ChannelCancelling || s.Status == ChannelCancelled
+	if isCancelled != (s.CancelReason != nil) || c.IsOpen() != (s.FinishedAt == nil) {
+		return CampaignChannel{}, fmt.Errorf("campaign %s: %s status %s contradicts its fields", s.CampaignID, s.Channel, s.Status)
+	}
+	return c, nil
+}
+
+// ReadCounters takes over the stored counters. A channel can end only after it.
+func (c *CampaignChannel) ReadCounters(counts []StatusCount) {
+	c.counts = make(map[counter]int64, len(counts))
+	for _, n := range counts {
+		c.counts[counter{n.Status, n.Reason}] = n.Count
+	}
+}
+
+// IsCounted tells whether the counters are known.
+func (c CampaignChannel) IsCounted() bool { return c.counts != nil }
+
+func (c CampaignChannel) State() CampaignChannelState { return c.state }
+
+// IsChanged tells whether the channel itself, not only its counters, has to be saved.
+func (c CampaignChannel) IsChanged() bool { return c.state.Status != c.stored }
+
+func (c *CampaignChannel) count(status DeliveryStatus, reason string, n int64) {
+	if c.moves == nil {
+		c.moves = map[counter]int64{}
+	}
+	c.moves[counter{status, reason}] += n
+}
+
+// Settle moves the counters by exactly what changed between the two states of the same people.
+func (c *CampaignChannel) Settle(before, after []Delivery) error {
+	if len(before) != len(after) {
+		return fmt.Errorf("campaign %s: %d people became %d", c.state.CampaignID, len(before), len(after))
+	}
+	for i, old := range before {
+		d := after[i]
+		if d.ID != old.ID || d.CampaignID != c.state.CampaignID || d.Channel != c.state.Channel {
+			return fmt.Errorf("campaign %s: delivery %s does not belong to its %s channel", c.state.CampaignID, d.ID, c.state.Channel)
+		}
+		c.count(old.Status, old.Reason, -1)
+		c.count(d.Status, d.Reason, 1)
+	}
+	c.people += len(after)
+	return nil
+}
+
+// Settled is the number of people whose changes the counters contain.
+func (c CampaignChannel) Settled() int { return c.people }
+
+// Moves lists the counters that changed, always in the same order.
+func (c CampaignChannel) Moves() []StatusCount {
+	list := make([]StatusCount, 0, len(c.moves))
+	for _, key := range slices.SortedFunc(maps.Keys(c.moves), func(a, b counter) int {
+		return cmp.Or(cmp.Compare(a.status, b.status), cmp.Compare(a.reason, b.reason))
+	}) {
+		if n := c.moves[key]; n != 0 {
+			list = append(list, StatusCount{Status: key.status, Reason: key.reason, Count: n})
+		}
+	}
+	return list
+}
+
+// IsDone tells whether an open channel has nothing left to do.
+func (c CampaignChannel) IsDone() bool {
+	return c.counts != nil && c.Close(c.current(), time.Time{}) // c is a copy
+}
+
+// current are the stored counters with everything that changed since.
+func (c CampaignChannel) current() []StatusCount {
+	all := maps.Clone(c.counts)
+	for key, n := range c.moves {
+		all[key] += n
+	}
+	counts := make([]StatusCount, 0, len(all))
+	for key, n := range all {
+		counts = append(counts, StatusCount{Status: key.status, Reason: key.reason, Count: n})
+	}
+	return counts
+}
+
+// CloseIfDone ends the channel once nothing is left to do and reports whether it did.
+func (c *CampaignChannel) CloseIfDone(now time.Time) bool {
+	if !c.IsDone() {
+		return false
+	}
+	c.end(now)
+	return true
+}
+
+// IsOpen tells whether there is still work to do.
+func (c CampaignChannel) IsOpen() bool {
+	return c.state.Status == ChannelSending || c.state.Status == ChannelCancelling
+}
+
+// IsSending tells whether new messages may leave.
+func (c CampaignChannel) IsSending() bool { return c.state.Status == ChannelSending }
+
+// Cancel stops the channel. People already on the way still get their result.
+func (c *CampaignChannel) Cancel(reason CancelReason) {
+	if c.IsSending() {
+		c.state.Status, c.state.CancelReason = ChannelCancelling, &reason
+	}
+}
+
+// CancelByUser stops the channel for good. Asking again changes nothing, and reports so.
+func (c *CampaignChannel) CancelByUser() (isChanged bool, err error) {
+	switch c.state.Status {
+	case ChannelSending:
+		c.Cancel(CancelledByUser)
+		return true, nil
+	case ChannelCancelling, ChannelCancelled:
+		return false, nil
+	case ChannelCompleted:
+	}
+	return false, ErrChannelStateChanged
+}
+
+// Close ends the channel once nothing is left to do and reports whether it did. A sent SMS may still
+// come back for a retry; an email may not, and neither may anything on a cancelled channel.
+func (c *CampaignChannel) Close(counts []StatusCount, now time.Time) bool {
+	if !c.IsOpen() {
+		return false
+	}
+	for _, count := range counts {
+		if count.Count == 0 {
+			continue
+		}
+		switch count.Status {
+		case Pending, Sending, Unknown:
+			return false
+		case ProviderSent:
+			if c.state.Channel == SMS && c.IsSending() {
+				return false
+			}
+		case Delivered, Failed, Skipped, Unconfirmed:
+		}
+	}
+	c.end(now)
+	return true
+}
+
+func (c *CampaignChannel) end(now time.Time) {
+	c.state.FinishedAt = &now
+	if c.IsSending() {
+		c.state.Status = ChannelCompleted
+	} else {
+		c.state.Status = ChannelCancelled
+	}
+}

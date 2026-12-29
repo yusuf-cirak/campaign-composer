@@ -1,0 +1,378 @@
+### D41. Yardımcı bellek Valkey'dir
+**Karar:** Canlı AI metni (D27) ve provider'ın kabul kaydı (D22) Valkey'de durur. Diske saniyede bir yazılır (AOF `everysec`). Gerçek kayıt her zaman Postgres'tedir.
+
+**Neden:** Redis protokolüyle uyumludur, BSD lisanslıdır ve varsayılan Docker ayarlarıyla çalışır. `docker compose up` her bilgisayarda ek ayar istememelidir.
+
+**Bilinen sınır:** Elektrik kesintisinde son yaklaşık 1 saniyenin kaydı [kaybolabilir](https://valkey.io/topics/persistence/). Bu durumda provider'a sorulur.
+
+**Elenen seçenekler:** [ADR 0016](docs/adr/0016-valkey-secildi.md)
+
+## Güvenlik
+
+### D23. Login yoktur, anonim kimlik vardır
+**Karar:** Sunucu kimliği üretir ve imzalı, `HttpOnly` cookie olarak verir. Kampanyayı yalnızca oluşturan kimlik görür. İstek limiti kimliğe ve IP'ye göredir. Tüm sistem için günlük AI harcama tavanı vardır.
+
+**Neden:** Case login istemiyor. Tarayıcının ürettiği ID değiştirilebilir. Cookie de silinebildiği için asıl maliyet koruması IP limiti ve harcama tavanıdır.
+
+## Teslim
+
+### D24. Teslim edilecekler
+`docker compose up` (seed ve mock provider dahil), `make test`, `README.md`, `DECISIONS.md`, `ai-sessions/`.
+
+### D25. Seed 10.000 müşteri ve hazır kitleler içerir
+**Karar:** Sabit rastgelelik anahtarıyla her kurulumda aynı müşteriler oluşur. Tarihler kurulum anına göre hesaplanır. Davranış verisi, katalogdaki değerleri kullanan örnek prompt'ların şu büyüklükte kitleler seçeceği şekilde üretilir:
+
+| Örnek prompt'un seçtiği | Mesaj |
+|---|---|
+| Case'teki İstanbul örneği, SMS ve email | yaklaşık 1.000 |
+| SMS isteyen kampanya | 3.000 |
+| Email isteyen kampanya | 5.000 |
+| İki kanalı isteyen kampanya | 3.000 SMS ve 5.000 email |
+| Kimsenin uymadığı kural | 0 |
+| Desteklenmeyen koşul ve prompt injection | uyarı veya ret |
+
+Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değişikliği 2 dakika sonra geri alır ve ayarla kapatılabilir.
+
+**Neden:** Rate limit, retry ve canlı takip ancak binlerce mesajlık gönderimlerde gözlemlenebilir. Sabit tarihler "son 30 gün" kurallarını zamanla boşa düşürür. İzin worker'ı açıkken kesin sayı bekleyen testler çalışamaz. Değişiklikler geri alınmazsa izin oranı saatler içinde %50'ye kayar ve hazır kitleler bozulur.
+
+## Canlı takip
+
+### D26. Ekrana akış SSE ile yapılır
+### D26. Ekrana akış SSE ile yapılır
+**Karar:** AI metni ve gönderim durumu SSE ile gider. Başlatma ve talimatlar normal HTTP isteğidir. Ekran yeniden bağlanınca gönderim durumunu veritabanından, süren AI metnini Valkey'den kaldığı yerden alır. İzlenen kampanyanın sayılarını `api` saniyede bir veritabanından okur.
+**Karar:** AI metni ve gönderim durumu SSE ile gider. Başlatma ve talimatlar normal HTTP isteğidir. Ekran yeniden bağlanınca gönderim durumunu veritabanından, süren AI metnini Valkey'den kaldığı yerden alır. İzlenen kampanyanın sayılarını `api` saniyede bir veritabanından okur.
+
+
+**Neden:** Akış yalnızca sunucudan ekranadır. SSE, Fiber v3 içinde yerleşiktir ve tarayıcı kopunca kendisi yeniden bağlanır.
+**Neden:** Akış yalnızca sunucudan ekranadır. SSE, Fiber v3 içinde yerleşiktir ve tarayıcı kopunca kendisi yeniden bağlanır.
+
+
+**Bilinen sınır:** HTTP/2 yoksa tarayıcı, domain başına tüm sekmelerde toplam 6 bağlantı açar.
+**Bilinen sınır:** HTTP/2 yoksa tarayıcı, domain başına tüm sekmelerde toplam 6 bağlantı açar.
+
+
+**Elenen seçenekler:** [ADR 0011](docs/adr/0011-canli-ekran-sse.md)
+**Elenen seçenekler:** [ADR 0011](docs/adr/0011-canli-ekran-sse.md)
+
+
+### D27. AI üretimi River işidir, canlı metin Valkey'den akar
+### D27. AI üretimi River işidir, canlı metin Valkey'den akar
+**Karar:** AI'ı `worker` çağırır. Üretim satırı, kampanya kilidi ve River işi aynı transaction'da yazılır. `worker` gelen metni bir Valkey Stream'ine, tamamlanan ham yanıtı doğrulamadan önce Postgres'e yazar. `api` yalnızca Valkey'den okuyup ekrana iletir.
+**Karar:** AI'ı `worker` çağırır. Üretim satırı, kampanya kilidi ve River işi aynı transaction'da yazılır. `worker` gelen metni bir Valkey Stream'ine, tamamlanan ham yanıtı doğrulamadan önce Postgres'e yazar. `api` yalnızca Valkey'den okuyup ekrana iletir.
+
+
+**Neden:** Sekme kapansa veya `api` çökse de üretim sürer; pazarlamacı döndüğünde sonucu hazır bulur. Parası ödenmiş yanıt kaybolmaz.
+**Neden:** Sekme kapansa veya `api` çökse de üretim sürer; pazarlamacı döndüğünde sonucu hazır bulur. Parası ödenmiş yanıt kaybolmaz.
+
+
+**Çökmeden sonra sıra:** Postgres'te ham yanıt varsa oradan, yoksa Valkey'de tamamlanmış yanıt varsa oradan devam edilir. İkisi de yoksa AI otomatik olarak en fazla bir kez daha çağrılır.
+**Çökmeden sonra sıra:** Postgres'te ham yanıt varsa oradan, yoksa Valkey'de tamamlanmış yanıt varsa oradan devam edilir. İkisi de yoksa AI otomatik olarak en fazla bir kez daha çağrılır.
+
+
+**Tekrar dene:** Başarısız üretimi aynı satırla yeniden kuyruğa koyar. Yanıt kayıtlıysa ve sorun yanıtta değilse AI çağrılmaz.
+**Tekrar dene:** Başarısız üretimi aynı satırla yeniden kuyruğa koyar. Yanıt kayıtlıysa ve sorun yanıtta değilse AI çağrılmaz.
+
+
+**Valkey kapalıysa:** Üretim durmaz. Canlı metin görünmez, sonuç bitince Postgres'ten gelir.
+**Valkey kapalıysa:** Üretim durmaz. Canlı metin görünmez, sonuç bitince Postgres'ten gelir.
+
+
+**Bilinen sınır:** `worker`, AI yazarken çökerse yarım yanıt kullanılamaz ve ikinci çağrının parası ödenir. Claude'un kopan akışına [yeniden bağlanma yolu bulunamadı](https://platform.claude.com/docs/en/build-with-claude/streaming).
+**Bilinen sınır:** `worker`, AI yazarken çökerse yarım yanıt kullanılamaz ve ikinci çağrının parası ödenir. Claude'un kopan akışına [yeniden bağlanma yolu bulunamadı](https://platform.claude.com/docs/en/build-with-claude/streaming).
+
+
+**Elenen seçenekler:** [ADR 0015](docs/adr/0015-ai-uretimi-river-valkey.md)
+**Elenen seçenekler:** [ADR 0015](docs/adr/0015-ai-uretimi-river-valkey.md)
+
+
+## Arayüz
+## Arayüz
+
+
+### D46. Arayüz iki sayfadır
+### D46. Arayüz iki sayfadır
+**Karar:** `/` istek kutusunu, örnek istekleri ve geçmiş kampanyaları gösterir. `/campaigns/$id` kampanyanın durumuna göre hazırlık veya canlı takip görünümünü açar; başlatma onayı bu sayfada bir penceredir. Her işlem telefonda da çalışır, ama tasarım masaüstü önceliklidir. Telefonda takip, **Durdur**, **Devam et** ve **Bitir** ayrıca tasarlanır.
+**Karar:** `/` istek kutusunu, örnek istekleri ve geçmiş kampanyaları gösterir. `/campaigns/$id` kampanyanın durumuna göre hazırlık veya canlı takip görünümünü açar; başlatma onayı bu sayfada bir penceredir. Her işlem telefonda da çalışır, ama tasarım masaüstü önceliklidir. Telefonda takip, **Durdur**, **Devam et** ve **Bitir** ayrıca tasarlanır.
+
+
+**Kampanyanın adı yoktur.** Listede isteğin başı, oluşturma tarihi ve saati, kanallar ve durum görünür; alıcıları hazırlanmış kampanyada kanal başına hedef de yazar. Elenen seçenekler: [ADR 0021](docs/adr/0021-kampanya-adi-yoktur.md)
+**Kampanyanın adı yoktur.** Listede isteğin başı, oluşturma tarihi ve saati, kanallar ve durum görünür; alıcıları hazırlanmış kampanyada kanal başına hedef de yazar. Elenen seçenekler: [ADR 0021](docs/adr/0021-kampanya-adi-yoktur.md)
+
+
+**Neden:** Tek adres, sayfa yenilenince kampanyanın güncel halini açar. Dashboard'da gösterilecek toplu veri yoktur. Sohbet ekranı, kitle, SMS ve email'in ayrı talimat kutularına (D8) uymaz. Telefonda acil olan iş, süren gönderime müdahaledir.
+**Neden:** Tek adres, sayfa yenilenince kampanyanın güncel halini açar. Dashboard'da gösterilecek toplu veri yoktur. Sohbet ekranı, kitle, SMS ve email'in ayrı talimat kutularına (D8) uymaz. Telefonda acil olan iş, süren gönderime müdahaledir.
+
+
+### D47. Arayüz hazır template üzerine kurulmaz
+### D47. Arayüz hazır template üzerine kurulmaz
+**Karar:** Boş bir Vite projesine shadcn'in yalnızca gereken bileşenleri eklenir. Template'ler kod düzeni ve görsel kalite için referanstır, kodları kopyalanmaz.
+**Karar:** Boş bir Vite projesine shadcn'in yalnızca gereken bileşenleri eklenir. Template'ler kod düzeni ve görsel kalite için referanstır, kodları kopyalanmaz.
+
+
+**Neden:** Uygun template'ler 10-30 sayfalık admin panelleridir, bizde iki sayfa vardır. Kodun çoğu silinir ve seçmediğimiz kütüphaneler devralınırdı.
+**Neden:** Uygun template'ler 10-30 sayfalık admin panelleridir, bizde iki sayfa vardır. Kodun çoğu silinir ve seçmediğimiz kütüphaneler devralınırdı.
+
+
+**Elenen seçenekler:** [ADR 0018](docs/adr/0018-hazir-template-kullanilmaz.md)
+**Elenen seçenekler:** [ADR 0018](docs/adr/0018-hazir-template-kullanilmaz.md)
+
+
+### D48. Hazırlık ekranı üretim bitene kadar bekler
+### D48. Hazırlık ekranı üretim bitene kadar bekler
+### D48. Hazırlık ekranı üretim bitene kadar bekler
+**Karar:**
+**Karar:**
+**Karar:**
+- **`generating` yalnızca ilk kural çağrısıdır.** Kural geçerliyse kampanya `ready` olur. İçerik hatası bütün sayfada değil, yalnızca metin kartlarında görünür.
+- **`generating` yalnızca ilk kural çağrısıdır.** Kural geçerliyse kampanya `ready` olur. İçerik hatası bütün sayfada değil, yalnızca metin kartlarında görünür.
+- **`generating` yalnızca ilk kural çağrısıdır.** Kural geçerliyse kampanya `ready` olur. İçerik hatası bütün sayfada değil, yalnızca metin kartlarında görünür.
+- **Anahtarlar AI çağrısı başlatmaz.** Kanal veya kapalı adres anahtarı metni eksik bırakırsa kart **Metni üret** düğmesi gösterir. Düğme bütün eksik metinleri tek çağrıda üretir. Kapatılan kanalın metni saklanır.
+- **Anahtarlar AI çağrısı başlatmaz.** Kanal veya kapalı adres anahtarı metni eksik bırakırsa kart **Metni üret** düğmesi gösterir. Düğme bütün eksik metinleri tek çağrıda üretir. Kapatılan kanalın metni saklanır.
+- **Anahtarlar AI çağrısı başlatmaz.** Kanal veya kapalı adres anahtarı metni eksik bırakırsa kart **Metni üret** düğmesi gösterir. Düğme bütün eksik metinleri tek çağrıda üretir. Kapatılan kanalın metni saklanır.
+- **Üretim sürerken** diğer kartlara yazılabilir, ama kaydetme, talimat, anahtarlar ve başlatma bitene kadar kapalıdır. Beklerken basılan işlem sıraya alınmaz.
+- **Üretim sürerken** diğer kartlara yazılabilir, ama kaydetme, talimat, anahtarlar ve başlatma bitene kadar kapalıdır. Beklerken basılan işlem sıraya alınmaz.
+- **Üretim sürerken** diğer kartlara yazılabilir, ama kaydetme, talimat, anahtarlar ve başlatma bitene kadar kapalıdır. Beklerken basılan işlem sıraya alınmaz.
+- **Elle düzenleme** Kaydet ve Vazgeç ile yapılır. Kaydedilmemiş değişiklik varken başlatma ve o kartın talimatı kapalıdır.
+- **Elle düzenleme** Kaydet ve Vazgeç ile yapılır. Kaydedilmemiş değişiklik varken başlatma ve o kartın talimatı kapalıdır.
+- **Elle düzenleme** Kaydet ve Vazgeç ile yapılır. Kaydedilmemiş değişiklik varken başlatma ve o kartın talimatı kapalıdır.
+- **409 gelince** yazılan metin silinmez. Başlatma hiçbir zaman otomatik tekrarlanmaz.
+- **409 gelince** yazılan metin silinmez. Başlatma hiçbir zaman otomatik tekrarlanmaz.
+- **409 gelince** yazılan metin silinmez. Başlatma hiçbir zaman otomatik tekrarlanmaz.
+- **Başlat, Durdur, Devam et ve Bitir** onay penceresi ister.
+- **Başlat, Durdur, Devam et ve Bitir** onay penceresi ister.
+- **Başlat, Durdur, Devam et ve Bitir** onay penceresi ister.
+
+
+
+**Neden:** Hazır kitle, içerik hatası yüzünden kaybolmamalıdır. Bir anahtar habersiz para harcamamalıdır. Sıraya alınan işlem, AI'ın yeni metni görülmeden onu silebilir veya binlerce kişiye gönderebilirdi. Otomatik kayıt, üretimle ve `version` ile sürekli çakışırdı.
+**Neden:** Hazır kitle, içerik hatası yüzünden kaybolmamalıdır. Bir anahtar habersiz para harcamamalıdır. Sıraya alınan işlem, AI'ın yeni metni görülmeden onu silebilir veya binlerce kişiye gönderebilirdi. Otomatik kayıt, üretimle ve `version` ile sürekli çakışırdı.
+**Neden:** Hazır kitle, içerik hatası yüzünden kaybolmamalıdır. Bir anahtar habersiz para harcamamalıdır. Sıraya alınan işlem, AI'ın yeni metni görülmeden onu silebilir veya binlerce kişiye gönderebilirdi. Otomatik kayıt, üretimle ve `version` ile sürekli çakışırdı.
+
+
+
+**Ayrıntı:** [Ekranların durumları ve akışı](docs/wayfinder/frontend/issues/01-ekran-durumlari.md)
+**Ayrıntı:** [Ekranların durumları ve akışı](docs/wayfinder/frontend/issues/01-ekran-durumlari.md)
+**Ayrıntı:** [Ekranların durumları ve akışı](docs/wayfinder/frontend/issues/01-ekran-durumlari.md)
+
+
+
+### D49. Görsel yön "Sayım"dır, yalnızca açık tema vardır
+### D49. Görsel yön "Sayım"dır, yalnızca açık tema vardır
+### D49. Görsel yön "Sayım"dır, yalnızca açık tema vardır
+**Karar:**
+**Karar:**
+- **Ana fikir:** Kitledeki her kişinin hesabı verilir. Kitle kartındaki hedef sayı, gönderimde durumlara göre dolan çubuğa dönüşür. Durum sayılarının toplamı her an hedefe eşittir. Çubuk tek başına kullanılmaz, yanında işaretli liste durur.
+- **Ana fikir:** Kitledeki her kişinin hesabı verilir. Kitle kartındaki hedef sayı, gönderimde durumlara göre dolan çubuğa dönüşür. Durum sayılarının toplamı her an hedefe eşittir. Çubuk tek başına kullanılmaz, yanında işaretli liste durur.
+- **Durumlar renksiz de ayrılır:** Her durumun kendi şekli, dolgu deseni ve yazısı vardır. Durdurma kişinin değil kanalın durumudur; sayı olarak değil, kanalın üstünde şerit olarak görünür.
+- **Durumlar renksiz de ayrılır:** Her durumun kendi şekli, dolgu deseni ve yazısı vardır. Durdurma kişinin değil kanalın durumudur; sayı olarak değil, kanalın üstünde şerit olarak görünür.
+- **Her rengin tek anlamı vardır:** Petrol teslim, çizgili petrol sonuç bekleyen, kırmızı başarısızlık ve form hatası, hardal doğrulanamayandır. Düğmeler koyu yazı rengindedir. Kanalların kendi rengi yoktur.
+- **Her rengin tek anlamı vardır:** Petrol teslim, çizgili petrol sonuç bekleyen, kırmızı başarısızlık ve form hatası, hardal doğrulanamayandır. Düğmeler koyu yazı rengindedir. Kanalların kendi rengi yoktur.
+- **"Sonuç bekleniyor"** sayısı kabul edilenleri (`provider_sent`), yoldakileri (`sending`) ve belirsizleri (`unknown`) birlikte gösterir.
+- **"Sonuç bekleniyor"** sayısı kabul edilenleri (`provider_sent`), yoldakileri (`sending`) ve belirsizleri (`unknown`) birlikte gösterir.
+- **Tema:** Yalnızca açık. Renkler anlamlarıyla adlandırılır, koyu tema sonradan ekran kodu değişmeden eklenebilir.
+- **Tema:** Yalnızca açık. Renkler anlamlarıyla adlandırılır, koyu tema sonradan ekran kodu değişmeden eklenebilir.
+- **Yazı tipi:** Geologica. `@fontsource-variable/geologica` paketiyle uygulamanın içinden yüklenir.
+- **Yazı tipi:** Geologica. `@fontsource-variable/geologica` paketiyle uygulamanın içinden yüklenir.
+- **Hareket:** Yalnızca bir değişikliği anlatır. Rakamlar sayarak artmaz, sayfa açılışında animasyon yoktur.
+- **Hareket:** Yalnızca bir değişikliği anlatır. Rakamlar sayarak artmaz, sayfa açılışında animasyon yoktur.
+
+
+**Neden:** Gönderim binlerce kişiye gider ve geri alınamaz; pazarlamacı kimin ne olduğunu eksiksiz görmelidir. "Kabul edildi" müşterinin kabulü, "gönderildi" ise ulaştı sanılır. Yoldaki kişi "gönderilecek" sayılsaydı **Bitir** penceresi, mesajı alabilecek kişiler için "gönderilmeyecek" derdi. Tek tema, her durumun iki kez denetlenmesini önler.
+**Neden:** Gönderim binlerce kişiye gider ve geri alınamaz; pazarlamacı kimin ne olduğunu eksiksiz görmelidir. "Kabul edildi" müşterinin kabulü, "gönderildi" ise ulaştı sanılır. Yoldaki kişi "gönderilecek" sayılsaydı **Bitir** penceresi, mesajı alabilecek kişiler için "gönderilmeyecek" derdi. Tek tema, her durumun iki kez denetlenmesini önler.
+
+
+**Bilinen sınır:** Çubukta çok küçük parçalar zor görünür. Doğru sayı listeden okunur. Belirsiz kişi provider'da bulunamazsa yeniden sıraya girer ve "Sonuç bekleniyor" sayısı azalır.
+**Bilinen sınır:** Çubukta çok küçük parçalar zor görünür. Doğru sayı listeden okunur. Belirsiz kişi provider'da bulunamazsa yeniden sıraya girer ve "Sonuç bekleniyor" sayısı azalır.
+
+
+**Ayrıntı:** [Görsel yön ve tema](docs/wayfinder/frontend/issues/02-gorsel-yon.md)
+**Ayrıntı:** [Görsel yön ve tema](docs/wayfinder/frontend/issues/02-gorsel-yon.md)
+
+
+**Elenen seçenekler:** [ADR 0019](docs/adr/0019-gorsel-yon-sayim.md)
+**Elenen seçenekler:** [ADR 0019](docs/adr/0019-gorsel-yon-sayim.md)
+
+
+### D50. Hazırlık önce canlı yazılır, sonra üç adımda kontrol edilir
+### D50. Hazırlık önce canlı yazılır, sonra üç adımda kontrol edilir
+**Karar:**
+**Karar:**
+- **Canlı yazım:** İstek gönderilince kitle, SMS ve email aynı ekranda açılır ve sırayla dolar: önce kitle, sonra SMS, sonra email. Yazılan metin hep görünür; dar ekranda sayfa yazıyı izler, pazarlamacı kaydırınca bırakır. Yazım bitince ekran kendiliğinden değişmez.
+- **Canlı yazım:** İstek gönderilince kitle, SMS ve email aynı ekranda açılır ve sırayla dolar: önce kitle, sonra SMS, sonra email. Yazılan metin hep görünür; dar ekranda sayfa yazıyı izler, pazarlamacı kaydırınca bırakır. Yazım bitince ekran kendiliğinden değişmez.
+- **Daktilo görünümü:** Gelen metin parçası ekrana birkaç harflik adımlarla dökülür. Gelmemiş metin gösterilmez.
+- **Daktilo görünümü:** Gelen metin parçası ekrana birkaç harflik adımlarla dökülür. Gelmemiş metin gösterilmez.
+- **Üç adım:** 1 Kitle, 2 Mesajlar (SMS ve email yan yana), 3 Kontrol. Adımların durumu üstte hep görünür, geri dönmek serbesttir. İleri gidilemiyorsa nedeni düğmenin yanında yazar.
+- **Üç adım:** 1 Kitle, 2 Mesajlar (SMS ve email yan yana), 3 Kontrol. Adımların durumu üstte hep görünür, geri dönmek serbesttir. İleri gidilemiyorsa nedeni düğmenin yanında yazar.
+- **Kart düğmeleri:** Metnin altında **Düzenleme iste** ve **Elle düzelt** durur; kitle kartında yalnızca **Düzenleme iste** vardır. Talimat kutusu ve örnekleri **Düzenleme iste**'ye basınca açılır, kapatılınca yazılan kaybolmaz. Düğmeler yazım bitince canlı ekranda da görünür.
+- **Kart düğmeleri:** Metnin altında **Düzenleme iste** ve **Elle düzelt** durur; kitle kartında yalnızca **Düzenleme iste** vardır. Talimat kutusu ve örnekleri **Düzenleme iste**'ye basınca açılır, kapatılınca yazılan kaybolmaz. Düğmeler yazım bitince canlı ekranda da görünür.
+- **Kaydırma:** Masaüstünde sayfa kaymaz, uzun içerik kendi kartında kayar. Küçük pencerede ve telefonda sayfa kayabilir.
+- **Kaydırma:** Masaüstünde sayfa kaymaz, uzun içerik kendi kartında kayar. Küçük pencerede ve telefonda sayfa kayabilir.
+- **Başlatma:** Son metinler, sayılar ve uyarılar Kontrol adımındadır. Onay penceresi yalnızca sayıyı, mesajın geri alınamayacağını ve **Vazgeç** ile **Gönder** düğmelerini gösterir.
+- **Başlatma:** Son metinler, sayılar ve uyarılar Kontrol adımındadır. Onay penceresi yalnızca sayıyı, mesajın geri alınamayacağını ve **Vazgeç** ile **Gönder** düğmelerini gösterir.
+
+
+**Neden:** Metnin yazılışı canlı görünmelidir; yalnızca adımlar olsaydı pazarlamacı 1. adımdayken metinler görünmeden yazılırdı. Sıralı akış tek AI çağrısıyla olur. Onay penceresi kalır, çünkü **Kontrole geç** ve **Gönderimi başlat** aynı yerdedir; çift tıklama gönderimi başlatmamalıdır.
+**Neden:** Metnin yazılışı canlı görünmelidir; yalnızca adımlar olsaydı pazarlamacı 1. adımdayken metinler görünmeden yazılırdı. Sıralı akış tek AI çağrısıyla olur. Onay penceresi kalır, çünkü **Kontrole geç** ve **Gönderimi başlat** aynı yerdedir; çift tıklama gönderimi başlatmamalıdır.
+
+
+**Elenen seçenekler:** [ADR 0023](docs/adr/0023-hazirlik-yerlesimi.md)
+**Elenen seçenekler:** [ADR 0023](docs/adr/0023-hazirlik-yerlesimi.md)
+
+
+### D51. Takip ekranında her kanalın kendi kartı vardır
+### D51. Takip ekranında her kanalın kendi kartı vardır
+**Karar:**
+**Karar:**
+- **Kart:** SMS ve email yan yana iki karttır; telefonda SMS üstte, email altta durur. Kartta sırayla kanalın durumu ve **Durdur**, varsa karar kutusu veya bekleme notu, çubuk ve yedi durumun listesi bulunur.
+- **Kart:** SMS ve email yan yana iki karttır; telefonda SMS üstte, email altta durur. Kartta sırayla kanalın durumu ve **Durdur**, varsa karar kutusu veya bekleme notu, çubuk ve yedi durumun listesi bulunur.
+- **Kanal satırı:** Kartlar alt altayken üstte iki kanalın adı ve durumu yan yana durur, kaydırınca da görünür kalır. Durdurulan kanal koyu renkte "Karar bekliyor" yazar. Dokununca ekran o kanalın kartına iner.
+- **Kanal satırı:** Kartlar alt altayken üstte iki kanalın adı ve durumu yan yana durur, kaydırınca da görünür kalır. Durdurulan kanal koyu renkte "Karar bekliyor" yazar. Dokununca ekran o kanalın kartına iner.
+- **Liste:** Sayısı 0 olan durum da soluk olarak görünür. Atlanan, başarısız ve doğrulanamayan sayılarının nedenleri kendi satırının altındadır.
+- **Liste:** Sayısı 0 olan durum da soluk olarak görünür. Atlanan, başarısız ve doğrulanamayan sayılarının nedenleri kendi satırının altındadır.
+- **Karar kutusu:** Durdurulan kanalın neden durduğunu, kaç kişinin beklediğini, kalan süreyi ve devam etmenin sonucunu yazar. **Devam et** ve **Bitir** bu kutudadır.
+- **Karar kutusu:** Durdurulan kanalın neden durduğunu, kaç kişinin beklediğini, kalan süreyi ve devam etmenin sonucunu yazar. **Devam et** ve **Bitir** bu kutudadır.
+- **Onay pencereleri:** **Durdur**, **Devam et** ve **Bitir** onay ister, odak **Vazgeç** düğmesinde başlar.
+- **Onay pencereleri:** **Durdur**, **Devam et** ve **Bitir** onay ister, odak **Vazgeç** düğmesinde başlar.
+- **Metinler ve kural:** **Giden metinler ve kural** bağlantısıyla salt okunur pencerede açılır.
+- **Metinler ve kural:** **Giden metinler ve kural** bağlantısıyla salt okunur pencerede açılır.
+- **Bağlantı koparsa** son sayılar saatleriyle kalır ve gönderimin bu ekrandan bağımsız sürdüğü yazılır.
+- **Bağlantı koparsa** son sayılar saatleriyle kalır ve gönderimin bu ekrandan bağımsız sürdüğü yazılır.
+
+
+**Neden:** Kanallar ayrı durur ve ayrı biter (D14, D44). Kararı verirken gereken neden ve sayılar aynı kartta olur. Kanal satırı olmasaydı telefonda SMS sürerken durdurulan email, kaydırılmadan görülmezdi.
+**Neden:** Kanallar ayrı durur ve ayrı biter (D14, D44). Kararı verirken gereken neden ve sayılar aynı kartta olur. Kanal satırı olmasaydı telefonda SMS sürerken durdurulan email, kaydırılmadan görülmezdi.
+
+
+**Elenen seçenekler:** [ADR 0024](docs/adr/0024-takip-yerlesimi.md)
+**Elenen seçenekler:** [ADR 0024](docs/adr/0024-takip-yerlesimi.md)
+
+
+## Test
+## Test
+
+
+### D28. Testler mock LLM, eval gerçek Claude kullanır
+### D28. Testler mock LLM, eval gerçek Claude kullanır
+**Karar:** `make test` API key istemez. `make eval` yaklaşık 40 Türkçe örneği gerçek Claude'a yollar. Kural örneklerinde seçilen müşteriler karşılaştırılır. İçerikte limit, indirim oranı ve yasak değişken; ayrıca prompt injection örnekleri kontrol edilir. Eşikler: güvenlik %100, kural doğruluğu en az %90.
+
+**Neden:** Testler ücretsiz ve tekrarlanabilir olmalıdır. Aynı kitle farklı JSON'larla yazılabildiği için metin karşılaştırması yanlış hata verirdi.
+
+**Test ortamı:** `make test` gerçek Postgres ve Valkey'i geçici container'da açar. Testler bitince container, ağ ve volume'lar silinir; test süreci çökse bile temizlik ayrı bir yardımcı container (Ryuk) tarafından yapılır.
+
+**Kanıtlanacak durumlar:**
+- Worker gönderim ortasında ölünce kimse kaybolmaz; provider sorgusu çalışırken kimse iki mesaj almaz.
+- 5 worker birlikte çalışırken kanal saniyede 100 mesajı aşmaz.
+- `Retry-After` iki formatta da uygulanır.
+- İzni gönderimden önce kapanan kişiye mesaj gitmez.
+- Webhook iki kez, sırasız veya hiç gelmese de sonuç ve sayaçlar doğru kalır.
+- Sürekli hata alan 50 kişi, diğerlerinin gönderimini durdurmaz.
+- Hazırlama işi iki kez çalışınca kampanya iki kez başlamaz.
+- `api` veya `worker` AI üretimi sırasında ölünce sonuç kaybolmaz; AI en fazla iki kez çağrılır.
+
+**Neden gerçek servisler:** Bu hataların çoğu sahte veritabanında görünmez.
+
+## Platform
+
+### D31. Servisler
+**Karar:** `web`, `api`, `worker`, `mock-provider`, `postgres`, `valkey`, `otel-lgtm`. `api` ve `worker` aynı Go kodundan iki ayrı süreçtir.
+
+**Neden:** Uzun süren işler HTTP isteklerini etkilemez ve worker sayısı ayrı artırılabilir. AI üretimi ile gönderim ayrı River kuyruklarındadır, biri diğerini bekletmez.
+
+### D38. Kod tek projedir, sade servis katmanları kullanır
+**Karar:** Modular monolith yapılmaz. Kod temiz servis katmanlarına ayrılır; design pattern'ler çözdükleri somut bir sorun varsa kullanılır. `api` ve `worker` ayrı süreç olarak kalır.
+
+**Neden:** Uygulama büyük değildir. Ayrı şemalar, `contracts` paketleri ve sınır testleri bu ölçekte faydasından çok iş çıkarır.
+
+**Henüz seçilmedi:** Klasör yapısı, katmanlar arası bağımlılık yönü ve Postgres şema düzeni.
+
+**Elenen seçenekler:** [ADR 0012](docs/adr/0012-modular-monolith.md)
+
+### D32. Migration ve seed Go kodundan, servis açılırken çalışır
+**Karar:** Migration dosyaları binary'nin içindedir. `api` ve `worker` açılırken migration'ı çalıştırır; Postgres kilidi aynı anda yalnızca birinin çalıştırmasını sağlar. Tablo boşsa seed aynı kilit altında yüklenir. Servis bunlar bitmeden hazır sayılmaz.
+
+**Neden:** Elle yapılacak bir adım kalmaz.
+
+**Elenen seçenekler:** [ADR 0013](docs/adr/0013-ek-container-eklenmez.md)
+
+### D33. Gözlemlenebilirlik tek container'dır: `grafana/otel-lgtm`
+**Karar:** İzler, metrikler ve loglar OTLP ile bu container'a gider. Dashboard repodaki dosyadan yüklenir. İzler kişi başına değil batch başına tutulur. Uygulama ayrıca `/metrics` sunar: gönderim sonucu, retry, 429, belirsiz sonuç, sonuç bekleyen gönderim, bekleyen iş, AI token'ı ve maliyeti.
+
+**Neden:** Tek container, hızlı açılış ve hazır dashboard şartlarının üçünü de dokümanı doğrulanan tek seçenektir. Grafana açılışın 5 saniyenin altında olduğunu belirtir.
+
+**Bilinen sınır:** Üreticisi bu imajı geliştirme, demo ve test için önerir. Üretimde uygulama değişmeden başka bir OTLP hedefine yönlendirilir.
+
+**Elenen seçenekler:** [ADR 0013](docs/adr/0013-ek-container-eklenmez.md)
+
+### D34. Health check'ler
+**Karar:** `/livez` yalnızca sürecin ayakta olduğunu söyler. `/readyz` Postgres'i şart koşar. Valkey ve Claude kontrol edilmez.
+
+**Neden:** `/livez` veritabanına baksaydı bir DB kesintisi bütün servisleri yeniden başlatırdı. Claude veya Valkey kesintisi, süren kampanyaların gönderimini ve izlenmesini engellememelidir.
+
+## Kapsam dışı
+
+- Kullanıcı hesabı, rol ve çoklu şirket desteği
+- Gerçek kişilere veya gerçek provider'lara gönderim
+- Farklı kampanyalar arasında aynı metnin tekrarını engellemek. Tekillik kampanya içindedir; aynı kampanya iki kez oluşturulup başlatılırsa mesaj iki kez gider
+- Başlatılmış kampanyanın metnini değiştirmek
+- Müşteri ekranı ve kapalı adresi tek tek elle açma
+- İleri tarihli gönderim, başarısızları elle yeniden deneme, İngilizce arayüz ve CI
+# Canlı ekran SSE kullanır
+
+Akış yalnızca sunucudan ekranadır. SSE bunu normal HTTP üzerinden yapar ve kopunca tarayıcı kendisi bağlanır.
+
+Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D26.
+
+## Elenen seçenekler
+
+- WebSocket. Çift yönlü iletişime ihtiyaç yoktur; ayrı paket ister ve yeniden bağlanmayı bizim yazmamız gerekir.
+## 8. HTTP API
+
+| Yöntem | Yol | İş |
+|---|---|---|
+| POST | `/api/campaigns` | İstekten kampanya oluşturur |
+| GET | `/api/meta` | Çalışma modu, model, örnek istekler ve örnek talimatlar |
+| GET | `/api/campaigns`, `/api/campaigns/:id` | Yalnızca kendi kampanyaları |
+| GET | `/api/campaigns/:id/events` | SSE |
+| POST | `/api/campaigns/:id/audience/revise` | Kitleyi talimatla değiştirir |
+| POST | `/api/campaigns/:id/content/generate` | Seçili kanalların eksik metinlerini tek çağrıda üretir |
+| POST | `/api/campaigns/:id/content/:channel/revise` | Metni talimatla değiştirir |
+| POST | `/api/campaigns/:id/generations/:generationId/retry` | Başarısız üretimi yeniden kuyruğa koyar |
+| PATCH | `/api/campaigns/:id/content/:channel` | Elle düzenler |
+| PATCH | `/api/campaigns/:id/channels` | Kanalları değiştirir |
+| POST | `/api/campaigns/:id/acknowledge-unsupported` | Desteklenmeyen koşulları onaylar |
+| PATCH | `/api/campaigns/:id/audience` | "Kapalı adresleri de dene" anahtarını değiştirir, yeni sayıyı döner |
+| POST | `/api/campaigns/:id/launch` | Başlatır |
+| POST | `/api/campaigns/:id/channels/:channel/pause` | Gönderimi durdurur |
+| POST | `/api/campaigns/:id/channels/:channel/resume` | Durdurulan gönderimi sürdürür |
+| POST | `/api/campaigns/:id/channels/:channel/finish` | Durdurulan gönderimi bitirir |
+
+- `GET /api/campaigns`, durdurulmuş kanalı olan kampanyaları başta döner ve en yakın karar süresinin bitişini ekler. Liste bunları "Karar bekliyor" olarak gösterir.
+- Liste her kampanya için istek, `created_at`, kanallar ve durum döner. Alıcıları hazırlanmışsa kanal başına `target_count` da gelir; taslak için kitle sorgusu çalışmaz.
+- Test modunda örnek dışı metin 422 `test_mode_example_only` alır (§5, Test modu).
+- Kampanya oluşturma, `content/generate`, iki `revise` ve `acknowledge-unsupported` AI çağrısı başlatabildiği için `Idempotency-Key` ister (§5).
+- Başlatılmamış kampanyayı değiştiren her istek `version` taşır, eskiyse 409 döner. Durdurma isteklerinin koşulu kanalın durumudur (§6), uymazsa 409 döner.
+- Kitle değişirse desteklenmeyen koşul onayı sıfırlanır.
+- Başkasının kampanyası 404 döner.
+- Cookie `HttpOnly` ve `SameSite=Strict`; değiştiren isteklerde `Origin` kontrol edilir.
+- `/livez`, `/readyz` ve `/metrics` web adresinden değil, servislerin kendi yerel portlarından açılır. Adresler README'de yazar.
+
+## 9. Mock provider
+docs/spec.md:20:| `web` | React arayüzü. nginx sunar ve `/api` isteklerini iletir. SSE için buffering kapalıdır |
+docs/spec.md:21:| `api` | HTTP API, SSE ve provider webhook'u. AI'ı kendisi çağırmaz. Tek kopya çalışır |
+docs/spec.md:63:| `webhook_events` | `event_id` (PK), `delivery_id`, `batch_id`, `status`, `error_code`, `occurred_at`, `received_at`, `processed_at`. Telefon, email ve ham gövde saklanmaz |
+docs/spec.md:219:3. **Akış:** AI çağrılır. Gelen JSON'dan ayıklanan metin parçaları `gen:{id}:{run}` Valkey Stream'ine yazılır. Yanıt tamamlanınca ham hali `done` kaydı olarak eklenir. Stream 1 saat sonra silinir.
+docs/spec.md:225:**Ekran:** `api` stream'i okuyup SSE ile iletir. SSE olay kimliği, çalıştırma numarası ile Valkey kayıt ID'sidir; tarayıcı kopunca `Last-Event-ID` ile kaldığı yerden devam eder. AI yeniden çağrılırsa ekrana önceki taslağı temizleyen bir olay gider. `api` ayrıca üretimin durumunu saniyede bir Postgres'ten okur; bitişi ve son metni oradan alır.
+docs/spec.md:271:3. `worker` işlenmemiş olayları en fazla 1.000'erlik gruplarla alır. Sonuçlar, sayaçlar ve `processed_at` aynı transaction'da yazılır.
+docs/spec.md:329:- `api`, ekranı açık olan her kampanyanın sayılarını `campaign_stats` tablosundan saniyede bir okur ve değiştiyse SSE ile yollar.
+docs/spec.md:330:- Aynı kampanyayı izleyen bütün sekmeler tek okumayı paylaşır. İzleyen yoksa okuma yapılmaz.
+docs/spec.md:345:| GET | `/api/campaigns/:id/events` | SSE |
+docs/spec.md:360:- Liste her kampanya için istek, `created_at`, kanallar ve durum döner. Alıcıları hazırlanmışsa kanal başına `target_count` da gelir; taslak için kitle sorgusu çalışmaz.
+docs/issues/01-bifrost-denemesi.md:22:- [ ] Opus 5.6'dan JSON şemasına uyan yanıt stream ile alınır
+docs/issues/05-icerik-uretimi.md:22:- [ ] Metin üretim bitmeden ekranda görünmeye başlar ve doğrulanana kadar taslak olarak işaretlidir
+docs/issues/05-icerik-uretimi.md:24:- [ ] Sekme üretim sırasında kapatılıp açılınca metin tamamlanmış görünür ve ikinci AI çağrısı yapılmaz
+docs/issues/07-canli-mod.md:22:- [ ] Case'teki İstanbul isteği gerçek LLM ile uçtan uca taslak üretir
+docs/issues/14-canli-takip.md:24:- [ ] Sekme yenilenince veya bağlantı kopunca güncel sayılar görünür
+docs/issues/14-canli-takip.md:32:- [ ] Aynı kampanyayı 5 sekme izlerken DB'ye saniyede en fazla 1 sayaç sorgusu gider
+docs/wayfinder/frontend/issues/01-ekran-durumlari.md:25:| `ready` | Taslak | Hazırlık. Metinler yazılıyor, eksik veya hatalı olabilir |
+docs/wayfinder/frontend/issues/01-ekran-durumlari.md:51:- `generation_in_progress` (üretim başka sekmede başladı): ekran bekleme haline geçer, yazılan metin kalır.
+docs/wayfinder/frontend/issues/01-ekran-durumlari.md:55:- Bir sekmedeki değişiklik diğerinde kendiliğinden görünür. Yolu canlı veri ticket'ında seçilir.

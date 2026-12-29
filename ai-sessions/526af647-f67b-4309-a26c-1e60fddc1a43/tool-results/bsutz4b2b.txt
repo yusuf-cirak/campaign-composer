@@ -1,0 +1,1151 @@
+import '@/index.css'
+import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
+import { http, HttpResponse } from 'msw'
+import { setupWorker } from 'msw/browser'
+import { sse } from 'msw/sse'
+import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest'
+import { page, userEvent } from 'vitest/browser'
+import { render } from 'vitest-browser-react'
+import type { Campaign } from '@/api/schema'
+import { deliveryStatuses, formatDuration, reasonLines } from '@/lib/delivery'
+import { campaign, delivery, email, sms } from '@/mocks/fixtures'
+import { type ScenarioName, scenarios } from '@/mocks/scenarios'
+import { playScenario } from '@/mocks/server'
+import { createAppRouter } from '@/router'
+
+const worker = setupWorker()
+const changes: string[] = []
+let stop = () => {}
+
+beforeAll(async () => {
+  await worker.start({ quiet: true })
+  worker.events.on('request:start', ({ request }) => {
+    if (request.method === 'GET') return
+    changes.push(new URL(request.url).pathname.replace('/api/campaigns/demo/channels/', ''))
+  })
+})
+afterEach(async () => {
+  stop()
+  stop = () => {}
+  worker.resetHandlers()
+  changes.length = 0
+  vi.useRealTimers()
+  await page.viewport(1366, 768)
+})
+afterAll(() => worker.stop())
+
+async function show() {
+  const router = createAppRouter(createMemoryHistory({ initialEntries: ['/campaigns/demo'] }))
+  const screen = await render(<RouterProvider router={router} />)
+  const card = (name: 'SMS' | 'Email') => screen.getByRole('region', { name })
+  const dialog = screen.getByRole('alertdialog')
+  return { screen, card, dialog }
+}
+
+function open(scenario: ScenarioName) {
+  const server = playScenario(scenarios[scenario])
+  stop = server.stop
+  worker.use(...server.handlers)
+  return show()
+}
+
+/** Serves states by hand. */
+function openWith(first: Campaign) {
+  let current = first
+  const clients = new Set<(state: Campaign) => void>()
+  worker.use(
+    http.get('/api/campaigns/:id', () => HttpResponse.json(current)),
+    http.get('/api/meta', () => new HttpResponse(null, { status: 404 })),
+    sse<{ state: string }>('/api/campaigns/:id/events', ({ client }) => {
+      const send = (state: Campaign) => client.send({ event: 'state', data: JSON.stringify(state) })
+      clients.add(send)
+      send(current)
+    }),
+  )
+  const push = (state: Campaign) => {
+    current = state
+    for (const send of clients) send(state)
+  }
+  return { push }
+}
+
+const pause = (paused_at = '2026-01-01T10:00:00.123456Z') => ({
+  by: 'user' as const,
+  reason: 'user',
+  affected: 0,
+  paused_at,
+  decide_by: new Date(Date.now() + 3_600_000).toISOString(),
+})
+const inTime = (state: Campaign, ms: number): Campaign => ({
+  ...state,
+  server_time: new Date(Date.now() + ms).toISOString(),
+})
+
+const readSums = () =>
+  [...document.querySelectorAll('section')].map((section) =>
+    [...section.querySelectorAll('[data-count]')].reduce(
+      (sum, el) => sum + Number(el.textContent?.replaceAll('.', '')),
+      0,
+    ),
+  )
+
+const names = Object.entries(scenarios)
+  .filter(([, { group }]) => group === 'Takip')
+  .map(([name]) => name as ScenarioName)
+
+test.each(names.flatMap((name) => [1366, 768, 360, 320].map((width) => [name, width] as const)))(
+  '%s has no sideways overflow at %i px',
+  async (name, width) => {
+    await page.viewport(width, 740)
+    const { screen } = await open(name)
+    await expect.element(screen.getByRole('heading', { level: 1 })).toBeVisible()
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width)
+    for (const el of document.querySelectorAll('section, section *')) {
+      if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline')
+        throw new Error(`${el.tagName} ${el.className} overflows`)
+    }
+  },
+)
+
+test('the numbers add up to the target after every update', async () => {
+  const { card } = await open('suruyor')
+  await expect.element(card('SMS').getByText('Teslim edildi')).toBeVisible()
+  const seen: string[] = []
+  const wrong: number[][] = []
+  const check = () => {
+    const sums = readSums()
+    seen.push(document.querySelector('[data-count=delivered]')?.textContent ?? '')
+    if (sums.join() !== '3000,5000') wrong.push(sums)
+  }
+  check()
+  const observer = new MutationObserver(check)
+  observer.observe(document.body, { subtree: true, childList: true, characterData: true })
+  await new Promise((resolve) => setTimeout(resolve, 5_000))
+  observer.disconnect()
+  expect(wrong).toEqual([])
+  expect(new Set(seen).size).toBeGreaterThan(3)
+}, 10_000)
+
+test('statuses stay apart without colour', async () => {
+  const { card } = await open('suruyor')
+  await expect.element(card('SMS').getByText('Teslim edildi')).toBeVisible()
+  const list = document.querySelector('section ul')!
+  const shapes = [...list.querySelectorAll('svg')].map((svg) => svg.innerHTML)
+  const fills = [...list.querySelectorAll('[data-status-fill]')].map((el) => {
+    const { backgroundImage, backgroundColor } = getComputedStyle(el)
+    return backgroundImage === 'none' ? backgroundColor : backgroundImage
+  })
+  expect(shapes).toHaveLength(deliveryStatuses.length)
+  expect(new Set(shapes).size).toBe(shapes.length)
+  expect(new Set(fills).size).toBe(fills.length)
+})
+
+test('phone: the stopped channel is in sight and its row leads to the decision', async () => {
+  await page.viewport(360, 640)
+  const { screen, card } = await open('kullanici-durdurdu')
+  const row = screen.getByRole('navigation', { name: 'Kanallar' })
+  await expect.element(row.getByRole('button', { name: /SMS Karar bekliyor/ })).toBeInViewport({ ratio: 1 })
+  scrollTo(0, document.documentElement.scrollHeight)
+  await expect.element(row.getByRole('button', { name: /SMS Karar bekliyor/ })).toBeInViewport({ ratio: 1 })
+  await row.getByRole('button', { name: /SMS/ }).click()
+  await expect.element(card('SMS').getByRole('button', { name: 'Devam et' })).toBeInViewport({ ratio: 1 })
+  await expect.element(card('SMS').getByRole('button', { name: 'Bitir' })).toBeInViewport({ ratio: 1 })
+  await expect.element(card('SMS').getByRole('heading', { name: 'SMS' })).toBeInViewport({ ratio: 1 })
+  const rowBottom = row.element().getBoundingClientRect().bottom
+  expect(card('SMS').element().getBoundingClientRect().top).toBeGreaterThanOrEqual(rowBottom)
+})
+
+test('stop, continue and finish ask first and start on cancel', async () => {
+  const { screen, card, dialog } = await open('suruyor')
+  await card('SMS').getByRole('button', { name: "SMS'i durdur" }).click()
+  await expect.element(dialog.getByRole('button', { name: 'Vazgeç' })).toHaveFocus()
+  await userEvent.keyboard('{Enter}')
+  await expect.element(dialog).not.toBeInTheDocument()
+  await expect.element(card('SMS').getByRole('button', { name: "SMS'i durdur" })).toHaveFocus()
+  expect(changes).toEqual([])
+
+  await card('SMS').getByRole('button', { name: "SMS'i durdur" }).click()
+  const act = dialog.getByRole('button', { name: 'Durdur' }).element() as HTMLElement
+  act.click()
+  act.click()
+  await expect.element(card('SMS').getByText("SMS'i durdurdun.")).toBeVisible()
+  await expect.element(dialog).not.toBeInTheDocument()
+  // The button is gone, so the focus stays in the card, on the decision; that asks before it acts.
+  await expect.element(card('SMS').getByRole('button', { name: 'Devam et' })).toHaveFocus()
+  await expect.element(screen.getByRole('status').getByText(/SMS durduruldu, kararın bekleniyor/)).toBeInTheDocument()
+
+  await card('SMS').getByRole('button', { name: 'Devam et' }).click()
+  await expect.element(dialog.getByRole('button', { name: 'Vazgeç' })).toHaveFocus()
+  await dialog.getByRole('button', { name: 'Devam et' }).click()
+  await expect.element(card('SMS').getByRole('button', { name: "SMS'i durdur" })).toBeVisible()
+
+  await card('SMS').getByRole('button', { name: "SMS'i durdur" }).click()
+  await dialog.getByRole('button', { name: 'Durdur' }).click()
+  await card('SMS').getByRole('button', { name: 'Bitir' }).click()
+  await expect.element(dialog.getByRole('button', { name: 'Vazgeç' })).toHaveFocus()
+  await dialog.getByRole('button', { name: 'Bitir' }).click()
+  await expect.element(card('SMS').getByText('Sen bitirdin'), { timeout: 4_000 }).toBeVisible()
+  expect(changes).toEqual(['sms/pause', 'sms/resume', 'sms/pause', 'sms/finish'])
+}, 20_000)
+
+test('an expired decision offers no buttons', async () => {
+  const { card } = await open('butun-nedenler')
+  await expect.element(card('Email').getByText(/Karar süresi doldu, gönderim bitiriliyor/)).toBeVisible()
+  await expect.element(card('Email').getByRole('button')).not.toBeInTheDocument()
+  await expect.element(card('SMS').getByRole('button', { name: 'Bitir' })).toBeVisible()
+})
+
+test('409: the screen shows what another tab did and nothing is repeated', async () => {
+  const { card, dialog } = await open('eski-durdurma')
+  await card('SMS').getByRole('button', { name: 'Bitir' }).click()
+  await dialog.getByRole('button', { name: 'Bitir' }).click()
+  await expect.element(card('SMS').getByRole('alert')).toMatchTextContent(/bu arada değişti/)
+  await expect.element(card('SMS').getByRole('button', { name: "SMS'i durdur" })).toBeVisible()
+  expect(changes).toEqual(['sms/finish'])
+})
+
+test('the finish dialog follows the count, and closes when someone else decides', async () => {
+  const state = (retry: number, over: object = {}) =>
+    campaign('sending', {
+      channels: [
+        sms({
+          delivery: delivery(3_000, { delivered: 1_000 + 88 - retry, awaiting: 0, retry, failed: 1_912 }, {
+            status: 'paused',
+            pause: pause(),
+            ...over,
+          }),
+        }),
+        email({ delivery: delivery(5_000, { delivered: 1_000 }) }),
+      ],
+    })
+  const { push } = openWith(state(9))
+  const { card, dialog } = await show()
+  await card('SMS').getByRole('button', { name: 'Bitir' }).click()
+  await expect.element(dialog).toMatchTextContent(/Kalan 9 kişiye/)
+  push(inTime(state(21), 1_000))
+  await expect.element(dialog).toMatchTextContent(/Kalan 21 kişiye/)
+  push(inTime(state(21, { status: 'sending', pause: null }), 2_000))
+  await expect.element(dialog).not.toBeInTheDocument()
+  await expect.element(card('SMS').getByRole('alert')).toMatchTextContent(/bu arada değişti/)
+  expect(changes).toEqual([])
+})
+
+test('paused_at goes back exactly as it came', async () => {
+  const bodies: unknown[] = []
+  openWith(
+    campaign('sending', {
+      channels: [sms({ delivery: delivery(3_000, {}, { status: 'paused', pause: pause() }) }), email()],
+    }),
+  )
+  worker.use(
+    http.post('/api/campaigns/:id/channels/:channel/resume', async ({ request }) => {
+      bodies.push(await request.json())
+      return HttpResponse.json({ code: 'channel_state_changed' }, { status: 409 })
+    }),
+  )
+  const { card, dialog } = await show()
+  await card('SMS').getByRole('button', { name: 'Devam et' }).click()
+  await dialog.getByRole('button', { name: 'Devam et' }).click()
+  await expect.element(card('SMS').getByRole('alert')).toBeVisible()
+  expect(bodies).toEqual([{ paused_at: '2026-01-01T10:00:00.123456Z' }])
+})
+
+test('a lost answer is reported and not repeated', async () => {
+  const { card, dialog } = await open('kullanici-durdurdu')
+  worker.use(http.post('/api/campaigns/:id/channels/:channel/finish', () => HttpResponse.error()))
+  await card('SMS').getByRole('button', { name: 'Bitir' }).click()
+  await dialog.getByRole('button', { name: 'Bitir' }).click()
+  await expect.element(card('SMS').getByRole('alert')).toMatchTextContent(/yanıt alınamadı/)
+  await expect.element(card('SMS').getByRole('button', { name: 'Bitir' })).toBeEnabled()
+  expect(changes).toEqual(['sms/finish'])
+})
+
+test('a state read before the pause does not undo it on screen', async () => {
+  const channels = (status: 'sending' | 'paused') => [
+    sms({ delivery: delivery(3_000, {}, { status, pause: status === 'paused' ? pause() : null }) }),
+    email({ delivery: delivery(5_000, {}) }),
+  ]
+  const { push } = openWith(campaign('sending', { channels: channels('sending') }))
+  const { screen, card } = await show()
+  push(inTime(campaign('sending', { channels: channels('paused') }), 1_000))
+  await expect.element(card('SMS').getByRole('button', { name: 'Devam et' })).toBeVisible()
+  push(inTime(campaign('sending', { channels: channels('sending') }), 500))
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  await expect.element(screen.getByRole('heading', { name: 'Karar bekliyor' })).toBeVisible()
+})
+
+test('countdowns use the server clock and are right after a hidden tab comes back', async () => {
+  const wrongClock = 3 * 3_600_000
+  const at = (ms: number) => new Date(Date.now() + wrongClock + ms).toISOString()
+  openWith(
+    campaign('sending', {
+      server_time: at(0),
+      channels: [
+        sms({
+          delivery: delivery(3_000, {}, { wait: { reason: 'rate_limited', until: at(50_500) } }),
+        }),
+        email({
+          delivery: delivery(5_000, {}, { status: 'paused', pause: { ...pause(), decide_by: at(7_320_000) } }),
+        }),
+      ],
+    }),
+  )
+  const { card } = await show()
+  await expect.element(card('SMS')).toMatchTextContent(/(50|51|49) sn sonra SMS kendiliğinden sürer/)
+  await expect.element(card('Email')).toMatchTextContent(/2 sa [12] dk içinde karar vermezsen/)
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 30_000 })
+  document.dispatchEvent(new Event('visibilitychange'))
+  await expect.element(card('SMS'), { timeout: 500 }).toMatchTextContent(/(20|19|18|21) sn sonra/)
+  vi.setSystemTime(Date.now() + 60_000)
+  await expect.element(card('SMS')).toMatchTextContent(/Birazdan SMS kendiliğinden sürer/)
+})
+
+test('a lost connection keeps the numbers with their time', async () => {
+  const { screen, card } = await open('502')
+  await expect.element(card('SMS').getByText('612')).toBeVisible()
+  await expect
+    .element(screen.getByText(/Gönderim bu ekrandan bağımsız sürer\. .*\d\d:\d\d:\d\d itibarıyla/), { timeout: 10_000 })
+    .toBeVisible()
+  await expect.element(card('SMS').getByText('612')).toBeVisible()
+}, 15_000)
+
+test('one channel: no row, no empty card, no people count', async () => {
+  await page.viewport(360, 640)
+  const { screen, card } = await open('tek-kanal')
+  await expect.element(card('SMS')).toBeVisible()
+  await expect.element(card('Email')).not.toBeInTheDocument()
+  await expect.element(screen.getByRole('navigation', { name: 'Kanallar' })).not.toBeInTheDocument()
+  await expect.element(screen.getByText('3.000 SMS', { exact: true })).toBeVisible()
+})
+
+test('finished with results still coming, and people whose result never came', async () => {
+  const { screen, card } = await open('sonuc-bekleyen')
+  await expect.element(screen.getByRole('heading', { name: 'Kampanya tamamlandı' })).toBeVisible()
+  await expect.element(screen.getByText(/\d+ email için sonuç bekleniyor/)).toBeVisible()
+  await expect.element(card('SMS').getByText(/Çift mesaj gitmesin diye/)).toBeVisible()
+})
+
+test('what was sent can be read, and focus returns', async () => {
+  const { screen } = await open('suruyor')
+  const link = screen.getByRole('button', { name: 'Giden metinler ve kural' })
+  await link.click()
+  const texts = screen.getByRole('dialog')
+  await expect.element(texts.getByText(/RET yaz 1234/)).toBeVisible()
+  await expect.element(texts.getByText('Sepetindeki ürünlerde %15 indirim')).toBeInTheDocument()
+  await userEvent.keyboard('{Escape}')
+  await expect.element(link).toHaveFocus()
+})
+
+test('reasons the screen does not know are added up, not lost', () => {
+  const lines = reasonLines(
+    delivery(100, { failed: 12 }, {
+      reasons: [
+        { status: 'failed', reason: 'landline', count: 5 },
+        { status: 'failed', reason: 'code_from_the_future', count: 4 },
+        { status: 'failed', reason: 'constructor', count: 3 },
+      ],
+    }),
+    'failed',
+  )
+  expect(lines).toEqual([
+    { text: 'Sabit hat', count: 5 },
+    { text: 'Diğer nedenler', count: 7 },
+  ])
+  expect([formatDuration(86_040_000), formatDuration(125_000), formatDuration(27_400)]).toEqual([
+    '23 sa 54 dk',
+    '2 dk 5 sn',
+    '28 sn',
+  ])
+})
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import { http, HttpResponse } from 'msw'
+import { setupWorker } from 'msw/browser'
+import { sse } from 'msw/sse'
+import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest'
+import { render } from 'vitest-browser-react'
+import { campaignQuery } from '@/api/queries'
+import type { Campaign } from '@/api/schema'
+import { campaign, delivery, email, generation, sms } from '@/mocks/fixtures'
+import type { LiveTimings } from './connection'
+import { useCampaignLive } from './use-campaign-live'
+
+const EVENTS = '/api/campaigns/:id/events'
+const timings: LiveTimings = {
+  backoff: [40, 80],
+  jitter: 0,
+  lostAfter: 100,
+  pollAfterFailures: 3,
+  pollEvery: 100,
+  silence: 5_000,
+  hiddenGrace: 100,
+}
+
+const worker = setupWorker()
+beforeAll(() => worker.start({ quiet: true }))
+afterEach(() => {
+  worker.resetHandlers()
+  vi.restoreAllMocks()
+})
+afterAll(() => worker.stop())
+
+const withVersion = (version: number) =>
+  campaign('sending', { version, channels: [sms({ delivery: delivery(3_000, {}) }), email()] })
+const api = (version: number) =>
+  http.get('/api/campaigns/:id', () => HttpResponse.json(withVersion(version)))
+const badGateway = () => new HttpResponse('Bad Gateway', { status: 502 })
+
+type Events = { state: string; draft: string; draft_reset: string }
+const send = (value: unknown) => ({ event: 'state' as const, data: JSON.stringify(value) })
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function Probe({ timings }: { timings: LiveTimings }) {
+  const { data } = useQuery({ ...campaignQuery('demo'), enabled: false })
+  const live = useCampaignLive('demo', timings)
+  return (
+    <>
+      <p data-testid="status">{live.status}</p>
+      <p data-testid="version">{data?.version}</p>
+      <p data-testid="broken">{String(live.contractBroken)}</p>
+      <p data-testid="draft">{JSON.stringify(live.draft)}</p>
+    </>
+  )
+}
+
+async function start(over: Partial<LiveTimings> = {}) {
+  const client = new QueryClient()
+  const used = { ...timings, ...over }
+  const screen = await render(
+    <QueryClientProvider client={client}>
+      <Probe timings={used} />
+    </QueryClientProvider>,
+  )
+  const shows = (id: string, text: string) =>
+    expect.element(screen.getByTestId(id), { timeout: 6_000 }).toHaveTextContent(text)
+  return { client, screen, shows }
+}
+
+function hideTab(hidden: boolean) {
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(hidden)
+  document.dispatchEvent(new Event('visibilitychange'))
+}
+
+test('reconnects by itself after a 502, where the browser gives up', async () => {
+  let attempts = 0
+  worker.use(
+    http.get(EVENTS, () => (++attempts <= 2 ? badGateway() : undefined)),
+    sse<Events>(EVENTS, ({ client }) => client.send(send(withVersion(7)))),
+  )
+  const { shows } = await start()
+  await shows('status', 'live')
+  await shows('version', '7')
+  expect(attempts).toBe(3)
+})
+
+test('reads the API after three failures and returns to the stream', async () => {
+  let refuse = true
+  let attempts = 0
+  let polledAt = 0
+  worker.use(
+    http.get('/api/campaigns/:id', () => {
+      polledAt ||= attempts
+      return HttpResponse.json(withVersion(5))
+    }),
+    http.get(EVENTS, () => {
+      attempts++
+      return refuse ? badGateway() : undefined
+    }),
+    sse<Events>(EVENTS, ({ client }) => client.send(send(withVersion(6)))),
+  )
+  const { shows } = await start()
+  await shows('version', '5')
+  await shows('status', 'lost')
+  expect(polledAt).toBe(3)
+  refuse = false
+  await shows('version', '6')
+  await shows('status', 'live')
+})
+
+test('stops trying when the API says 404', async () => {
+  let attempts = 0
+  worker.use(
+    http.get('/api/campaigns/:id', () => HttpResponse.json({ code: 'not_found' }, { status: 404 })),
+    http.get(EVENTS, () => {
+      attempts++
+      return badGateway()
+    }),
+  )
+  const { shows } = await start()
+  await shows('status', 'gone')
+  const before = attempts
+  await sleep(300)
+  expect(attempts).toBe(before)
+})
+
+test('replaces a connection that went silent', async () => {
+  let connections = 0
+  worker.use(
+    sse<Events>(EVENTS, ({ client }) => client.send(send(withVersion(++connections)))),
+  )
+  const { shows } = await start({ silence: 400 })
+  await shows('version', '1')
+  await shows('version', '2')
+})
+
+test('closes in a hidden tab and opens again when visible', async () => {
+  let connections = 0
+  worker.use(
+    sse<Events>(EVENTS, ({ client }) => client.send(send(withVersion(++connections)))),
+  )
+  const { shows } = await start()
+  await shows('status', 'live')
+  hideTab(true)
+  await shows('status', 'paused')
+  await sleep(300)
+  expect(connections).toBe(1)
+  hideTab(false)
+  await shows('version', '2')
+})
+
+test('an older API answer never replaces a newer streamed state', async () => {
+  let push: (state: Campaign) => void = () => {}
+  let answered = false
+  worker.use(
+    http.get('/api/campaigns/:id', async () => {
+      await sleep(400)
+      answered = true
+      return HttpResponse.json(withVersion(1))
+    }),
+    sse<Events>(EVENTS, ({ client }) => {
+      push = (state) => client.send(send(state))
+      push(withVersion(2))
+    }),
+  )
+  const { client, shows } = await start()
+  await shows('version', '2')
+  client.refetchQueries({ queryKey: campaignQuery('demo').queryKey }).catch(() => {})
+  void client.query({ ...campaignQuery('demo'), staleTime: 0 }).catch(() => {})
+  await sleep(100)
+  expect(client.isFetching()).toBe(1)
+  push(withVersion(3))
+  await shows('version', '3')
+  await vi.waitFor(() => expect(answered).toBe(true), 2_000)
+  await sleep(100)
+  await shows('version', '3')
+})
+
+test('keeps the last good state when a message breaks the contract', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  let push: (state: unknown) => void = () => {}
+  worker.use(
+    sse<Events>(EVENTS, ({ client }) => {
+      push = (state) => client.send(send(state))
+      push(withVersion(4))
+    }),
+  )
+  const { shows } = await start()
+  await shows('version', '4')
+  push({ ...withVersion(5), channels: [{ channel: 'sms' }] })
+  await shows('broken', 'true')
+  await shows('version', '4')
+  push(withVersion(6))
+  await shows('broken', 'false')
+  await shows('version', '6')
+})
+
+// Last-Event-ID never reaches MSW's service worker, so the server's half of resuming is tested
+// with the real backend (D53). Here the pretend server decides by connection count.
+test.each([
+  { name: 'only the missing pieces', resend: ['1:2'] },
+  { name: 'the whole draft after a reset', resend: ['reset', '1:1', '1:2'] },
+])('a reconnect that brings $name shows the text once', async ({ resend }) => {
+  const pieces: Record<string, string> = { '1:1': 'Mer', '1:2': 'haba' }
+  const writing = campaign('ready', { generation: generation('content', { status: 'running' }) })
+  let connections = 0
+  let finish: () => void = () => {}
+  worker.use(
+    sse<Events>(EVENTS, ({ client }) => {
+      connections++
+      client.send(send(writing))
+      for (const id of connections === 1 ? ['reset', '1:1'] : resend) {
+        if (id === 'reset') client.send({ event: 'draft_reset', data: '{"run":1}' })
+        else {
+          const data = JSON.stringify({ run: 1, field: 'sms.text', delta: pieces[id], replay: false })
+          client.send({ id, event: 'draft', data })
+        }
+      }
+      if (connections === 1) setTimeout(() => client.close(), 50)
+      finish = () => client.send(send(campaign('ready')))
+    }),
+  )
+  const { shows } = await start({ lostAfter: 5_000 })
+  await shows('draft', '{"run":1,"fields":{"sms.text":"Merhaba"},"replayed":0}')
+  expect(connections).toBe(2)
+  finish()
+  await shows('draft', 'null')
+}, 10_000)
+
+test('does not stay connected to a finished campaign', async () => {
+  let connections = 0
+  worker.use(
+    api(1),
+    sse<Events>(EVENTS, ({ client }) => {
+      connections++
+      client.send(send(campaign('rejected')))
+      setTimeout(() => client.close(), 50)
+    }),
+  )
+  const { shows } = await start()
+  await shows('status', 'final')
+  await sleep(300)
+  expect(connections).toBe(1)
+})
+import { expect, test } from 'vitest'
+import { renderHook } from 'vitest-browser-react'
+import type { CampaignDraft } from './use-campaign-live'
+import { useTypedDraft } from './use-typed-draft'
+
+const text = 'Merhaba '.repeat(20)
+
+test('new text is typed, replayed text is shown at once', async () => {
+  const start: CampaignDraft = { run: 1, fields: { 'sms.text': text }, replayed: text.length }
+  const { result, rerender } = await renderHook(
+    (draft?: CampaignDraft) => useTypedDraft(draft ?? start),
+    { initialProps: start },
+  )
+  expect(result.current?.['sms.text']).toBe(text)
+
+  await rerender({ ...start, fields: { 'sms.text': text, 'email.subject': text } })
+  expect(result.current?.['email.subject'] ?? '').not.toBe(text)
+  await expect.poll(() => result.current?.['email.subject']).toBe(text)
+})
+
+test('a new run starts from nothing', async () => {
+  const start: CampaignDraft = { run: 1, fields: { 'sms.text': text }, replayed: text.length }
+  const { result, rerender } = await renderHook(
+    (draft?: CampaignDraft) => useTypedDraft(draft ?? start),
+    { initialProps: start },
+  )
+  await rerender({ run: 2, fields: {}, replayed: 0 })
+  expect(result.current).toEqual({})
+})
+import { expect, test } from 'vitest'
+import { Campaign, CampaignList, Meta } from '@/api/schema'
+import { campaign, campaignList, meta } from './fixtures'
+import { applies, type Change, respond } from './respond'
+import { type Scenario, scenarios } from './scenarios'
+import type { Step } from './steps'
+
+test.each(Object.entries<Scenario>(scenarios))('%s matches the contract', (_, scenario) => {
+  const states = scenario.steps().flatMap((step) => (step.do === 'state' ? [step.state] : []))
+  expect(states.length).toBeGreaterThan(0)
+  for (const state of states) {
+    Campaign.parse(state)
+    for (const { channel, delivery } of state.channels) {
+      if (!delivery) continue
+      const total = Object.values(delivery.counts).reduce((sum, n) => sum + n, 0)
+      expect(total, channel).toBe(delivery.target)
+    }
+  }
+})
+
+test('list and meta match the contract', () => {
+  CampaignList.parse(campaignList(100))
+  Meta.parse(meta)
+})
+
+test('sending, stopping, continuing and finishing never lose a person', () => {
+  const start = Date.now()
+  const states = (steps: Step[]) => steps.flatMap((s) => (s.do === 'state' ? [s.state] : []))
+  const all: Campaign[] = []
+  let now = campaign('ready')
+  const go = (change: Change, keep?: number) => {
+    const next = states(respond(now, change, start)).slice(0, keep)
+    all.push(...next)
+    now = next.at(-1) ?? now
+  }
+  go({ name: 'launch' }, 12)
+  go({ name: 'pause', channel: 'sms' }, 5)
+  const paused_at = now.channels[0]?.delivery?.pause?.paused_at ?? ''
+  expect(applies(now, { name: 'resume', channel: 'sms', paused_at: 'older' })).toBe(false)
+  go({ name: 'resume', channel: 'sms', paused_at }, 5)
+  go({ name: 'pause', channel: 'sms' }, 2)
+  go({ name: 'finish', channel: 'sms', paused_at })
+  for (const { channels } of all)
+    for (const { delivery } of channels)
+      if (delivery)
+        expect(Object.values(delivery.counts).reduce((sum, n) => sum + n, 0)).toBe(delivery.target)
+  expect(now.status).toBe('completed')
+  expect(now.channels.map((c) => c.delivery?.counts.awaiting)).toEqual([0, 0])
+})
+import { http, HttpResponse } from 'msw'
+import { sse } from 'msw/sse'
+import * as z from 'zod'
+import { campaignList, meta } from './fixtures'
+import { applies, Change, isExample, respond } from './respond'
+import { type ActionName, prepare, type Scenario } from './scenarios'
+import type { Step } from './steps'
+
+type StreamEvents = { state: string; draft: string; draft_reset: string; ping: string }
+type Message = { id?: string; event: keyof StreamEvents; data: string }
+type Client = { send: (message: Message) => void; close: () => void }
+
+const PING_MS = 15_000
+const DEMO_ID = 'demo'
+
+/** One request that moved the scenario on. Replaying the log rebuilds the server after a reload. */
+export const LoggedAction = z.object({
+  name: z.enum(['create', 'acknowledge-unsupported', 'retry', 'change', 'other-tab']),
+  at: z.number(),
+  created: z.object({ id: z.string(), prompt: z.string() }).optional(),
+  change: Change.optional(),
+})
+export type LoggedAction = z.infer<typeof LoggedAction>
+
+type Options = {
+  startedAt?: number
+  log?: LoggedAction[]
+  onAction?: (action: LoggedAction) => void
+}
+
+/** Plays a scenario as the pretend backend. Like a real server, it carries on without the page. */
+export function playScenario(
+  scenario: Scenario,
+  { startedAt = Date.now(), log = [], onAction }: Options = {},
+) {
+  const clients = new Set<Client>()
+  let timers: ReturnType<typeof setTimeout>[] = []
+  let current: Extract<Step, { do: 'state' }>['state'] | null = null
+  let draft: { id: string; run: number; field: string; delta: string }[] = []
+  let run = 0
+  let refusing = false
+  let muted = false
+  let answersLost = 0
+  let otherTabWrote = false
+  let created: { id: string; prompt: string; at: string } | null = null
+
+  const broadcast = (message: Message) => {
+    if (!muted) for (const client of clients) client.send(message)
+  }
+
+  function closeAll() {
+    for (const client of clients) client.close()
+    clients.clear()
+  }
+
+  function apply(step: Step) {
+    switch (step.do) {
+      case 'state':
+        current = step.state
+        broadcast({ event: 'state', data: snapshot() })
+        break
+      case 'draft': {
+        const { run, field, delta } = step
+        const entry = { id: `${run}:${draft.length + 1}`, run, field, delta }
+        draft.push(entry)
+        broadcast(draftMessage(entry, false))
+        break
+      }
+      case 'reset':
+        run = step.run
+        draft = []
+        broadcast({ event: 'draft_reset', data: JSON.stringify({ run }) })
+        break
+      case 'drop':
+        closeAll()
+        break
+      case 'refuse':
+        refusing = true
+        closeAll()
+        break
+      case 'mute':
+        muted = true
+        break
+      case 'recover':
+        refusing = false
+        muted = false
+    }
+  }
+
+  const draftMessage = ({ id, ...piece }: (typeof draft)[number], replay: boolean): Message => ({
+    id,
+    event: 'draft',
+    data: JSON.stringify({ ...piece, replay }),
+  })
+  const snapshot = () =>
+    JSON.stringify({
+      ...current,
+      ...(created && { id: created.id, prompt: created.prompt }),
+      server_time: new Date().toISOString(),
+    })
+  const generating = () => ['queued', 'running'].includes(current?.generation?.status ?? '')
+
+  function play(steps: Step[], from: number) {
+    timers.forEach(clearTimeout)
+    timers = []
+    let at = from
+    for (const step of steps) {
+      at += step.wait ?? 0
+      const delay = at - Date.now()
+      if (delay <= 0) apply(step)
+      else timers.push(setTimeout(apply, delay, step))
+    }
+  }
+
+  function perform(action: LoggedAction) {
+    if (action.name === 'create' && action.created) {
+      created = { ...action.created, at: new Date(action.at).toISOString() }
+      draft = []
+      run = 0
+      const own = scenario.group === 'Hazırlık' ? scenario.steps : prepare
+      play((scenario.on?.create ?? own)(), action.at)
+      return
+    }
+    if (action.name === 'other-tab') {
+      // Changed without telling the open page yet, as when the request is already on its way.
+      otherTabWrote = true
+      if (current) current = { ...current, ...scenario.otherTab, version: current.version + 1 }
+      return
+    }
+    if (action.name === 'change') {
+      if (current && action.change) {
+        draft = []
+        play(respond(current, action.change, action.at), action.at)
+      }
+      return
+    }
+    const steps = scenario.on?.[action.name]
+    if (steps) play(steps(), action.at)
+  }
+
+  play(scenario.steps(), startedAt)
+  log.forEach(perform)
+  const ping = setInterval(() => broadcast({ event: 'ping', data: '{}' }), PING_MS)
+
+  function act(action: Omit<LoggedAction, 'at'>) {
+    const logged = { ...action, at: Date.now() }
+    perform(logged)
+    onAction?.(logged)
+  }
+
+  const badGateway = () => new HttpResponse('<h1>502 Bad Gateway</h1>', { status: 502 })
+  const refuse = (status: number, code: string) => HttpResponse.json({ code }, { status })
+  const answer = () => HttpResponse.json(JSON.parse(snapshot()))
+  const exists = (id: unknown) => id === created?.id || String(id).startsWith(DEMO_ID)
+
+  /** The checks every change to a campaign goes through. Returns the refusal, or null. */
+  function refusal(version?: number) {
+    if (refusing) return badGateway()
+    if (scenario.otherTab && !otherTabWrote) act({ name: 'other-tab' })
+    if (version !== undefined && current?.status !== 'ready') return refuse(409, 'already_launched')
+    if (generating()) return refuse(409, 'generation_in_progress')
+    if (version !== undefined && version !== current?.version) return refuse(409, 'stale_version')
+    return null
+  }
+
+  const follow = (name: Exclude<ActionName, 'create'>) => () => {
+    const refused = refusal()
+    if (refused) return refused
+    act({ name })
+    return answer()
+  }
+
+  const Body = z.looseObject({ version: z.int() })
+  const change =
+    (read: (body: z.output<typeof Body>, params: Record<string, unknown>) => unknown) =>
+    async ({ request, params }: { request: Request; params: Record<string, unknown> }) => {
+      const { version, ...body } = Body.parse(await request.json())
+      const parsed = Change.parse(read({ version, ...body }, params))
+      if (parsed.name === 'revise' && !isExample(parsed.part, parsed.instruction))
+        return refuse(422, 'test_mode_example_only')
+      const refused = refusal(version)
+      if (refused) return refused
+      act({ name: 'change', change: parsed })
+      if (parsed.name === 'launch' && scenario.losesFirstAnswer === 'launch' && answersLost++ === 0)
+        return HttpResponse.error()
+      return answer()
+    }
+
+  /** Pause, resume and finish depend on the channel's state, not on the version. */
+  const control =
+    (name: 'pause' | 'resume' | 'finish') =>
+    async ({ request, params }: { request: Request; params: Record<string, unknown> }) => {
+      const body = z.looseObject({}).parse(await request.json())
+      const parsed = Change.parse({ ...body, name, channel: params.channel })
+      const refused = refusal()
+      if (refused) return refused
+      if (!current || !applies(current, parsed)) return refuse(409, 'channel_state_changed')
+      act({ name: 'change', change: parsed })
+      return answer()
+    }
+
+  const handlers = [
+    http.get('/api/meta', () => HttpResponse.json(meta)),
+    http.get('/api/campaigns', () => {
+      if (refusing) return badGateway()
+      const list = scenario.list?.() ?? campaignList(5)
+      if (created && current) {
+        const channels = current.channels
+          .filter((c) => c.enabled)
+          .map(({ channel, delivery }) => ({ channel, target: delivery?.target ?? null }))
+        const deadlines = current.channels.flatMap((c) => c.delivery?.pause?.decide_by ?? [])
+        const decide_by = deadlines.sort()[0] ?? null
+        const { id, prompt, at } = created
+        list.push({ id, prompt, status: current.status, created_at: at, channels, decide_by })
+        // The real server's order: waiting for a decision first, then newest.
+        list.sort(
+          (a, b) =>
+            Number(b.decide_by !== null) - Number(a.decide_by !== null) ||
+            Date.parse(b.created_at) - Date.parse(a.created_at),
+        )
+      }
+      return HttpResponse.json(list)
+    }),
+    http.post('/api/campaigns', async ({ request }) => {
+      if (refusing) return badGateway()
+      const { prompt } = z.object({ prompt: z.string() }).parse(await request.json())
+      const id = request.headers.get('idempotency-key')
+      if (!id) return refuse(400, 'missing_key')
+      if (id === created?.id) return generating() ? refuse(409, 'generation_in_progress') : answer()
+      if (!meta.example_prompts.some(({ text }) => text === prompt.trim())) {
+        return refuse(422, 'test_mode_example_only')
+      }
+      act({ name: 'create', created: { id, prompt } })
+      if (scenario.losesFirstAnswer === 'create' && answersLost++ === 0) return HttpResponse.error()
+      return answer()
+    }),
+    // Any id starting with "demo" exists, so the 404 page can be opened with any other id.
+    http.get('/api/campaigns/:id', ({ params }) => {
+      if (refusing) return badGateway()
+      return exists(params.id) && current ? answer() : refuse(404, 'not_found')
+    }),
+    http.get('/api/campaigns/:id/events', () => (refusing ? badGateway() : undefined)),
+    sse<StreamEvents>('/api/campaigns/:id/events', ({ client, request }) => {
+      // A connection opened after "mute" works again: only the old one is stuck.
+      muted = false
+      clients.add(client)
+      request.signal.addEventListener('abort', () => clients.delete(client))
+      client.send({ event: 'state', data: snapshot() })
+      if (!generating() || run === 0) return
+      const last = request.headers.get('last-event-id')
+      const known = draft.findIndex((entry) => entry.id === last)
+      if (known === -1) client.send({ event: 'draft_reset', data: JSON.stringify({ run }) })
+      for (const entry of draft.slice(known + 1)) client.send(draftMessage(entry, true))
+    }),
+    http.post('/api/campaigns/:id/acknowledge-unsupported', follow('acknowledge-unsupported')),
+    http.post('/api/campaigns/:id/generations/:generationId/retry', follow('retry')),
+    http.patch(
+      '/api/campaigns/:id/content/:channel',
+      change(({ version: _, ...content }, { channel }) => ({ name: 'content', channel, content })),
+    ),
+    http.patch('/api/campaigns/:id/channels', change((body) => ({ name: 'channels', ...body }))),
+    http.patch('/api/campaigns/:id/audience', change((body) => ({ name: 'audience', ...body }))),
+    http.post(
+      '/api/campaigns/:id/audience/revise',
+      change((body) => ({ name: 'revise', part: 'audience', ...body })),
+    ),
+    http.post(
+      '/api/campaigns/:id/content/:channel/revise',
+      change((body, { channel }) => ({ name: 'revise', part: channel, ...body })),
+    ),
+    http.post('/api/campaigns/:id/content/generate', change(() => ({ name: 'generate' }))),
+    http.post('/api/campaigns/:id/launch', change(() => ({ name: 'launch' }))),
+    http.post('/api/campaigns/:id/channels/:channel/pause', control('pause')),
+    http.post('/api/campaigns/:id/channels/:channel/resume', control('resume')),
+    http.post('/api/campaigns/:id/channels/:channel/finish', control('finish')),
+  ]
+
+  return {
+    handlers,
+    stop() {
+      timers.forEach(clearTimeout)
+      clearInterval(ping)
+      closeAll()
+    },
+  }
+}
+import * as z from 'zod'
+import type { Campaign } from '@/api/schema'
+import { missingTexts } from '@/lib/preparation'
+import { audience, emailContent, generation, meta, smsContent } from './fixtures'
+import { launched, pausedByUser, send, withDelivery } from './sending'
+import { type Step, state, write, writeEmail, writeSms } from './steps'
+
+/** What the pretend server understands. Each change also carries the campaign's version. */
+export const Change = z.discriminatedUnion('name', [
+  z.object({ name: z.literal('content'), channel: z.string(), content: z.record(z.string(), z.unknown()) }),
+  z.object({ name: z.literal('channels'), channels: z.array(z.string()) }),
+  z.object({ name: z.literal('audience'), include_blocked: z.boolean() }),
+  z.object({ name: z.literal('revise'), part: z.enum(['audience', 'sms', 'email']), instruction: z.string() }),
+  z.object({ name: z.literal('generate') }),
+  z.object({ name: z.literal('launch') }),
+  z.object({ name: z.literal('pause'), channel: z.enum(['sms', 'email']) }),
+  z.object({
+    name: z.enum(['resume', 'finish']),
+    channel: z.enum(['sms', 'email']),
+    paused_at: z.string(),
+  }),
+])
+export type Change = z.infer<typeof Change>
+
+/** Whether the channel is in the state this request is about, as the server's UPDATE checks it. */
+export function applies(now: Campaign, change: Change): boolean {
+  if (change.name !== 'pause' && change.name !== 'resume' && change.name !== 'finish') return true
+  const delivery = now.channels.find((c) => c.channel === change.channel)?.delivery
+  if (change.name === 'pause') return delivery?.status === 'sending'
+  return delivery?.status === 'paused' && delivery.pause?.paused_at === change.paused_at
+}
+
+export const isExample = (part: 'audience' | 'sms' | 'email', instruction: string) =>
+  meta.example_instructions[part].includes(instruction.trim())
+
+/** The server's own rule check, reduced to the length limits. */
+function checked(channel: Campaign['channels'][number]): Campaign['channels'][number] {
+  const issue = (field: string) => [{ field, code: 'too_long', severity: 'error' as const }]
+  if (channel.channel === 'sms') {
+    if (!channel.content) return channel
+    const { text, opt_out_text } = channel.content
+    const issues = [...text, ...opt_out_text].length > 160 ? issue('text') : []
+    return { ...channel, content: { ...channel.content, issues } }
+  }
+  if (!channel.content) return channel
+  const issues = [...channel.content.subject].length > 80 ? issue('subject') : []
+  return { ...channel, content: { ...channel.content, issues } }
+}
+
+/** Keeps the fixtures' overlap between the two channels: 3.000 + 5.000 messages, 6.200 people. */
+function countPeople(campaign: Campaign): Campaign {
+  const counts = campaign.channels.filter((c) => c.enabled && c.recipients > 0).map((c) => c.recipients)
+  const sum = counts.reduce((total, n) => total + n, 0)
+  const unique_recipients = counts.length > 1 ? Math.round(sum * 0.775) : sum
+  return { ...campaign, audience: { ...(campaign.audience ?? audience), unique_recipients } }
+}
+
+const shortSms = 'Sepetin seni bekliyor, %15 indirimle tamamla: magaza.example/sepet'
+const newSubject = 'Sepetinde unuttuğun bir şey var, üstelik %15 indirimli'
+
+/** What a change sets in motion, starting from the campaign as it is now. */
+export function respond(now: Campaign, change: Change, at: number): Step[] {
+  const next = { ...now, version: now.version + 1 }
+  switch (change.name) {
+    case 'content':
+      return [
+        state({
+          ...next,
+          channels: now.channels.map((c) =>
+            c.channel === change.channel && c.content
+              ? checked({ ...c, content: { ...c.content, ...change.content } } as typeof c)
+              : c,
+          ),
+        }),
+      ]
+    case 'channels':
+      return [
+        state(
+          countPeople({
+            ...next,
+            channels: now.channels.map((c) => ({ ...c, enabled: change.channels.includes(c.channel) })),
+          }),
+        ),
+      ]
+    case 'audience': {
+      if (now.audience?.include_blocked === change.include_blocked) return [state(next)]
+      const sign = change.include_blocked ? 1 : -1
+      const channels = now.channels.map((c) => ({
+        ...c,
+        recipients: c.recipients + sign * c.blocked.reduce((sum, b) => sum + b.count, 0),
+      }))
+      const counted = countPeople({ ...next, channels })
+      return [
+        state({
+          ...counted,
+          audience: { ...(counted.audience ?? audience), include_blocked: change.include_blocked },
+        }),
+      ]
+    }
+    case 'generate': {
+      const missing = missingTexts(now).map((c) => c.channel)
+      const running = { ...now, generation: generation('content', { status: 'running' }) }
+      return [
+        state(running),
+        { do: 'reset', run: 1, wait: 600 },
+        ...(missing.includes('sms') ? writeSms(1) : []),
+        ...(missing.includes('email') ? writeEmail(1) : []),
+        state(
+          {
+            ...next,
+            generation: generation('content'),
+            channels: now.channels.map((c) => {
+              if (!missing.includes(c.channel)) return c
+              return c.channel === 'sms'
+                ? { ...c, content: smsContent }
+                : { ...c, content: emailContent }
+            }),
+          },
+          300,
+        ),
+      ]
+    }
+    case 'revise':
+      return revise(now, next, change.part)
+    case 'launch':
+      return launched(next, at)
+    case 'pause':
+    case 'resume':
+    case 'finish': {
+      const status = { pause: 'paused', resume: 'sending', finish: 'finishing' } as const
+      const changed = withDelivery(now, change.channel, (delivery) => ({
+        ...delivery,
+        status: status[change.name],
+        pause: change.name === 'pause' ? pausedByUser(at) : null,
+      }))
+      return [state(changed), ...send(changed, at)]
+    }
+  }
+}
+
+function revise(now: Campaign, next: Campaign, part: 'audience' | 'sms' | 'email'): Step[] {
+  const kind = `${part}_revision` as const
+  const running = state({ ...now, generation: generation(kind, { status: 'running' }) })
+  if (part === 'audience') {
+    const narrowed = countPeople({
+      ...next,
+      channels: now.channels.map((c) => ({ ...c, recipients: Math.round(c.recipients / 2) })),
+    })
+    const description = `${audience.description} Yalnızca kadın müşteriler.`
+    return [
+      running,
+      state(
+        {
+          ...narrowed,
+          generation: generation(kind),
+          audience: {
+            ...(narrowed.audience ?? audience),
+            description,
+            unsupported_acknowledged: false,
+          },
+        },
+        1_500,
+      ),
+    ]
+  }
+  const draft =
+    part === 'sms' ? write(1, 'sms.text', shortSms) : writeEmail(1, { ...emailContent, subject: newSubject })
+  return [
+    running,
+    { do: 'reset', run: 1, wait: 600 },
+    ...draft,
+    state(
+      {
+        ...next,
+        generation: generation(kind),
+        channels: now.channels.map((c) => {
+          if (c.channel !== part || !c.content) return c
+          return c.channel === 'sms'
+            ? { ...c, content: { ...c.content, text: shortSms, issues: [] } }
+            : { ...c, content: { ...c.content, subject: newSubject, issues: [] } }
+        }),
+      },
+      300,
+    ),
+  ]
+}

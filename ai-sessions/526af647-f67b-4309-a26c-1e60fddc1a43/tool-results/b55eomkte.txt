@@ -1,0 +1,946 @@
+// Package river defines the background jobs and how they are inserted.
+package river
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivertype"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// Schema holds River's own tables.
+const Schema = "river"
+
+// Every channel has its own queue, and slow AI calls do not hold up the rest.
+const (
+	QueueDefault = river.QueueDefault
+	QueueAI      = "ai"
+)
+
+func SendQueue(channel domain.Channel) string { return "send_" + string(channel) }
+
+// Fixed on purpose: a rescue time below a job timeout would treat running jobs as crashed.
+const (
+	SendTimeout        = 30 * time.Second
+	SendRescueAfter    = time.Minute
+	GenerateTimeout    = 2 * time.Minute
+	PrepareTimeout     = 5 * time.Minute
+	PrepareMaxAttempts = 5
+	defaultTimeout     = time.Minute
+	manyAttempts       = 1000 // chain jobs never give up on their own
+)
+
+// unfinished is River's default without completed: a new job may follow a finished one.
+var unfinished = []rivertype.JobState{
+	rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRetryable,
+	rivertype.JobStateRunning, rivertype.JobStateScheduled,
+}
+
+func one(queue string, maxAttempts int) river.InsertOpts {
+	return river.InsertOpts{
+		Queue: queue, MaxAttempts: maxAttempts,
+		UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: unfinished},
+	}
+}
+
+// GenerateArgs runs one AI generation.
+type GenerateArgs struct {
+	GenerationID domain.GenerationID `json:"generation_id"`
+}
+
+func (GenerateArgs) Kind() string                 { return "ai.generate" }
+func (GenerateArgs) InsertOpts() river.InsertOpts { return one(QueueAI, 5) }
+
+// PrepareArgs writes the recipients of a launched campaign.
+type PrepareArgs struct {
+	CampaignID domain.CampaignID `json:"campaign_id"`
+}
+
+func (PrepareArgs) Kind() string                 { return "recipients.prepare" }
+func (PrepareArgs) InsertOpts() river.InsertOpts { return one(QueueDefault, PrepareMaxAttempts) }
+
+// SendArgs sends one batch of a channel. At most one unfinished job exists per channel.
+type SendArgs struct {
+	Channel domain.Channel `json:"channel"`
+}
+
+func (SendArgs) Kind() string                   { return "delivery.send" }
+func (a SendArgs) InsertOpts() river.InsertOpts { return one(SendQueue(a.Channel), manyAttempts) }
+
+// ProcessWebhooksArgs turns stored webhook events into results.
+type ProcessWebhooksArgs struct{}
+
+func (ProcessWebhooksArgs) Kind() string                 { return "webhook.process" }
+func (ProcessWebhooksArgs) InsertOpts() river.InsertOpts { return one(QueueDefault, manyAttempts) }
+
+// CancelArgs skips everyone still waiting in a cancelled channel.
+type CancelArgs struct {
+	CampaignID domain.CampaignID `json:"campaign_id"`
+	Channel    domain.Channel    `json:"channel"`
+}
+
+func (CancelArgs) Kind() string                 { return "channel.cancel" }
+func (CancelArgs) InsertOpts() river.InsertOpts { return one(QueueDefault, manyAttempts) }
+
+// RevertConsentsArgs undoes one round of the consent toggler. UpdatedAt tells whether somebody else,
+// such as a STOP message, changed the consent since.
+type RevertConsentsArgs struct {
+	Changes []ConsentChange `json:"changes"`
+}
+
+type ConsentChange struct {
+	CustomerID domain.CustomerID `json:"customer_id"`
+	Channel    domain.Channel    `json:"channel"`
+	UpdatedAt  time.Time         `json:"updated_at"`
+}
+
+func (RevertConsentsArgs) Kind() string { return "consent.revert" }
+func (RevertConsentsArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{MaxAttempts: manyAttempts}
+}
+
+// Periodic jobs. Their kinds start with telemetry.PeriodicPrefix, so an idle run leaves no trace.
+type (
+	WakeArgs     struct{}
+	CheckArgs    struct{}
+	WatchArgs    struct{}
+	ToggleArgs   struct{}
+	CleanupArgs  struct{}
+	periodicOpts struct{}
+)
+
+func (periodicOpts) InsertOpts() river.InsertOpts { return one(QueueDefault, 1) }
+
+func (WakeArgs) Kind() string    { return "periodic.wake" }
+func (CheckArgs) Kind() string   { return "periodic.check" }
+func (WatchArgs) Kind() string   { return "periodic.watch" }
+func (ToggleArgs) Kind() string  { return "periodic.consent_toggle" }
+func (CleanupArgs) Kind() string { return "periodic.cleanup" }
+
+func (WakeArgs) InsertOpts() river.InsertOpts    { return periodicOpts{}.InsertOpts() }
+func (CheckArgs) InsertOpts() river.InsertOpts   { return periodicOpts{}.InsertOpts() }
+func (WatchArgs) InsertOpts() river.InsertOpts   { return periodicOpts{}.InsertOpts() }
+func (ToggleArgs) InsertOpts() river.InsertOpts  { return periodicOpts{}.InsertOpts() }
+func (CleanupArgs) InsertOpts() river.InsertOpts { return periodicOpts{}.InsertOpts() }
+
+// Jobs inserts jobs inside the caller's transaction. It never runs any.
+type Jobs struct{ client *river.Client[pgx.Tx] }
+
+func NewJobs(pool *pgxpool.Pool) (*Jobs, error) {
+	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{Schema: Schema, Middleware: tracing()})
+	if err != nil {
+		return nil, fmt.Errorf("creating insert-only river client: %w", err)
+	}
+	return &Jobs{client: client}, nil
+}
+
+// Insert adds a job. An unfinished twin already does the work, so being skipped is fine.
+func (j *Jobs) Insert(ctx context.Context, tx pgx.Tx, args river.JobArgs) error {
+	_, err := j.insert(ctx, tx, args, time.Time{})
+	return err
+}
+
+// InsertAt adds a job that starts later.
+func (j *Jobs) InsertAt(ctx context.Context, tx pgx.Tx, args river.JobArgs, at time.Time) error {
+	_, err := j.insert(ctx, tx, args, at)
+	return err
+}
+
+// Follow adds the next job of a chain. The current one was completed in this transaction, so a
+// skipped insert means the chain would break: the caller must roll back.
+func (j *Jobs) Follow(ctx context.Context, tx pgx.Tx, args river.JobArgs, at time.Time) error {
+	result, err := j.insert(ctx, tx, args, at)
+	if err != nil {
+		return err
+	}
+	if result.UniqueSkippedAsDuplicate {
+		return errors.New("next job of the chain was skipped as a duplicate")
+	}
+	return nil
+}
+
+// Wake makes sure a job runs now: it inserts one, or pulls a scheduled one forward. A retryable job
+// is left alone, because it waits after an error. It reports whether anything changed.
+func (j *Jobs) Wake(ctx context.Context, tx pgx.Tx, args river.JobArgs) (bool, error) {
+	result, err := j.insert(ctx, tx, args, time.Time{})
+	if err != nil || !result.UniqueSkippedAsDuplicate {
+		return err == nil, err
+	}
+	if result.Job.State != rivertype.JobStateScheduled {
+		return false, nil
+	}
+	if _, err := j.client.JobRetryTx(ctx, tx, result.Job.ID); err != nil {
+		return false, fmt.Errorf("pulling job %s forward: %w", args.Kind(), err)
+	}
+	return true, nil
+}
+
+func (j *Jobs) insert(
+	ctx context.Context, tx pgx.Tx, args river.JobArgs, at time.Time,
+) (*rivertype.JobInsertResult, error) {
+	var opts *river.InsertOpts
+	if !at.IsZero() {
+		opts = &river.InsertOpts{ScheduledAt: at}
+	}
+	result, err := j.client.InsertTx(ctx, tx, args, opts)
+	if err != nil {
+		return nil, fmt.Errorf("inserting job %s: %w", args.Kind(), err)
+	}
+	return result, nil
+}
+
+// Current is the running job, passed to the transaction that completes it.
+type Current struct {
+	ID       int64
+	Attempt  int
+	complete func(ctx context.Context, tx pgx.Tx) error
+}
+
+func CurrentOf[T river.JobArgs](job *river.Job[T]) Current {
+	return Current{ID: job.ID, Attempt: job.Attempt, complete: func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job); err != nil {
+			return fmt.Errorf("completing job: %w", err)
+		}
+		return nil
+	}}
+}
+
+// Complete finishes the job inside tx. It reports false when this run froze and another worker has
+// taken the job over: then the chain belongs to that worker.
+func (c Current) Complete(ctx context.Context, tx pgx.Tx) (isOurs bool, err error) {
+	var attempt int
+	err = tx.QueryRow(ctx,
+		"SELECT attempt FROM river.river_job WHERE id = $1 AND state = 'running' FOR UPDATE", c.ID).Scan(&attempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("checking job attempt: %w", err)
+	}
+	if attempt != c.Attempt {
+		return false, nil
+	}
+	return true, c.complete(ctx, tx)
+}
+package river
+
+import (
+	"context"
+	"encoding/json/v2"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivertype"
+	"github.com/riverqueue/rivercontrib/otelriver"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
+	"go.uber.org/zap/exp/zapslog"
+	"go.uber.org/zap/zapcore"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// Client runs jobs.
+type Client = river.Client[pgx.Tx]
+
+// ClientOptions are the values tests change. The zero value of a duration keeps the real one.
+type ClientOptions struct {
+	Workers      *river.Workers
+	Periodic     []*river.PeriodicJob
+	RescueAfter  time.Duration
+	PollInterval time.Duration
+}
+
+func NewClient(pool *pgxpool.Pool, log *zap.Logger, o ClientOptions) (*Client, error) {
+	if o.RescueAfter == 0 {
+		o.RescueAfter = SendRescueAfter
+	}
+	const defaultWorkers, aiWorkers = 8, 8
+	queues := map[string]river.QueueConfig{
+		QueueDefault: {MaxWorkers: defaultWorkers},
+		QueueAI:      {MaxWorkers: aiWorkers},
+	}
+	for _, channel := range domain.Channels {
+		queues[SendQueue(channel)] = river.QueueConfig{MaxWorkers: 1}
+	}
+	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
+		Schema:               Schema,
+		Workers:              o.Workers,
+		Queues:               queues,
+		PeriodicJobs:         o.Periodic,
+		JobTimeout:           defaultTimeout,
+		RescueStuckJobsAfter: o.RescueAfter,
+		FetchPollInterval:    o.PollInterval,
+		RetryPolicy:          retryPolicy{},
+		// Order matters: the parent must be set before otelriver opens its span, and the error is
+		// logged inside that span.
+		Middleware: append([]rivertype.Middleware{&parentFromJob{}}, append(tracing(), &errorLog{log: log})...),
+		Logger:     Logger(log),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("creating river client: %w", err)
+	}
+	return client, nil
+}
+
+// Run works jobs until ctx ends, then lets the running ones finish.
+func Run(ctx context.Context, client *Client, drain time.Duration) error {
+	if err := client.Start(context.WithoutCancel(ctx)); err != nil {
+		return fmt.Errorf("starting river: %w", err)
+	}
+	select {
+	case <-ctx.Done():
+	case <-client.Stopped():
+		return fmt.Errorf("river stopped on its own")
+	}
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), drain)
+	defer cancel()
+	if err := client.Stop(stopCtx); err == nil {
+		return nil
+	}
+	const forced = 5 * time.Second
+	killCtx, cancelKill := context.WithTimeout(context.WithoutCancel(ctx), forced)
+	defer cancelKill()
+	if err := client.StopAndCancel(killCtx); err != nil {
+		return fmt.Errorf("stopping river: %w", err)
+	}
+	return nil
+}
+
+// retryPolicy waits 2, 4, 8… and at most 30 seconds.
+type retryPolicy struct{}
+
+func (retryPolicy) NextRetry(job *rivertype.JobRow) time.Time {
+	const longest = 30 * time.Second
+	wait := longest
+	if failures := len(job.Errors) + 1; failures < 5 {
+		wait = min(longest, time.Second<<failures)
+	}
+	return time.Now().Add(wait)
+}
+
+func tracing() []rivertype.Middleware {
+	return []rivertype.Middleware{otelriver.NewMiddleware(&otelriver.MiddlewareConfig{
+		EnableTracePropagation: true, EnableWorkSpanJobKindSuffix: true,
+	})}
+}
+
+// parentFromJob puts a job into the trace of the request that inserted it. Send jobs follow each
+// other for hours, so each of them keeps its own trace.
+type parentFromJob struct{ river.MiddlewareDefaults }
+
+func (*parentFromJob) Work(ctx context.Context, job *rivertype.JobRow, next func(context.Context) error) error {
+	ctx = obs.With(ctx, obs.Job(job.ID))
+	if job.Kind == (SendArgs{}).Kind() || job.Kind == (ProcessWebhooksArgs{}).Kind() {
+		return next(ctx)
+	}
+	var metadata struct {
+		Traceparent string `json:"traceparent"`
+	}
+	if err := json.Unmarshal(job.Metadata, &metadata); err != nil {
+		return next(ctx)
+	}
+	parent := propagation.TraceContext{}.Extract(ctx, propagation.MapCarrier{"traceparent": metadata.Traceparent})
+	if trace.SpanContextFromContext(parent).IsSampled() {
+		ctx = parent
+	}
+	return next(ctx)
+}
+
+// errorLog logs a failed job once, inside its trace. River's own line has no trace.
+type errorLog struct {
+	river.MiddlewareDefaults
+	log *zap.Logger
+}
+
+func (m *errorLog) Work(ctx context.Context, job *rivertype.JobRow, next func(context.Context) error) error {
+	err := next(ctx)
+	if err == nil {
+		return nil
+	}
+	level := zapcore.WarnLevel
+	if job.Attempt >= job.MaxAttempts {
+		level = zapcore.ErrorLevel
+	}
+	m.log.Log(level, "job failed", obs.Ctx(ctx),
+		zap.String("kind", job.Kind), zap.Int("attempt", job.Attempt), zap.Error(err))
+	return err
+}
+
+// Logger gives River a warn-level logger that keeps the context.
+func Logger(log *zap.Logger) *slog.Logger {
+	return slog.New(ctxHandler{zapslog.NewHandler(log.WithOptions(zap.IncreaseLevel(zap.WarnLevel)).Core())})
+}
+
+type ctxHandler struct{ slog.Handler }
+
+func (h ctxHandler) Handle(ctx context.Context, r slog.Record) error {
+	r = r.Clone()
+	r.AddAttrs(slog.Any("ctx", ctx))
+	return h.Handler.Handle(ctx, r)
+}
+func (h ctxHandler) WithAttrs(a []slog.Attr) slog.Handler { return ctxHandler{h.Handler.WithAttrs(a)} }
+func (h ctxHandler) WithGroup(g string) slog.Handler      { return ctxHandler{h.Handler.WithGroup(g)} }
+// Package postgres holds all SQL, the migrations and the transactions.
+package postgres
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+
+	"github.com/exaring/otelpgx"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"smart-campaign-composer/internal/infrastructure/river"
+)
+
+// DB runs the use cases' writes, each in one transaction.
+type DB struct {
+	pool *pgxpool.Pool
+	jobs *river.Jobs
+}
+
+func New(pool *pgxpool.Pool, jobs *river.Jobs) *DB { return &DB{pool: pool, jobs: jobs} }
+
+// Open connects lazily: the first query dials.
+func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, errors.New("invalid database url") // pgx's message may hold the password
+	}
+	const maxConns = 20
+	cfg.MaxConns = maxConns
+	cfg.ConnConfig.Tracer = otelpgx.NewTracer(
+		otelpgx.WithDisableConnectionDetailsInAttributes(),
+	)
+	cfg.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
+		conn.TypeMap().RegisterType(&pgtype.Type{Name: "jsonb", OID: pgtype.JSONBOID, Codec: &pgtype.JSONBCodec{
+			Marshal:   func(v any) ([]byte, error) { return json.Marshal(v) },
+			Unmarshal: func(b []byte, v any) error { return json.Unmarshal(b, v) },
+		}})
+		return nil
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("creating pool: %w", err)
+	}
+	return pool, nil
+}
+
+// inTx commits only when run succeeds.
+func (db *DB) inTx(ctx context.Context, run func(pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, db.pool, run)
+}
+// Package httpapi turns HTTP requests into use case calls.
+package httpapi
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"strings"
+	"time"
+
+	otelfiber "github.com/gofiber/contrib/v3/otel"
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/recover"
+	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+const (
+	maxWebhookBody = 1 << 20
+	maxAPIBody     = 64 << 10
+	codeKey        = "error_code"
+)
+
+// Options are the parts the routes need.
+type Options struct {
+	Log        *zap.Logger
+	IsLiveMode bool
+}
+
+type server struct {
+	Options
+}
+
+// New builds the app. The caller listens and shuts it down.
+func New(o Options) *fiber.App {
+	s := &server{Options: o}
+	app := fiber.New(fiber.Config{
+		// Fiber reuses its buffers after the handler returns; our values outlive it.
+		Immutable: true,
+		BodyLimit: maxWebhookBody,
+		JSONEncoder: func(v any) ([]byte, error) {
+			return json.Marshal(v)
+		},
+		JSONDecoder: func(b []byte, v any) error {
+			return json.Unmarshal(b, v, json.RejectUnknownMembers(true))
+		},
+		ErrorHandler: s.handleError,
+	})
+	app.Use(otelfiber.New(otelfiber.WithClientIP(false)), s.answerErrors, recover.New(recover.Config{
+		PanicHandler: func(_ fiber.Ctx, r any) error { return fmt.Errorf("panic: %T", r) },
+	}))
+
+	api := app.Group("/api", limitBody, checkOrigin)
+	api.Get("/meta", s.meta)
+	return app
+}
+
+// Listen serves until ctx ends and then waits for open requests.
+func Listen(app *fiber.App, addr string) func(context.Context) error {
+	return func(ctx context.Context) error {
+		listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+		if err != nil {
+			return fmt.Errorf("listening on %s: %w", addr, err)
+		}
+		failed := make(chan error, 1)
+		go func() { failed <- app.Listener(listener, fiber.ListenConfig{DisableStartupMessage: true}) }()
+		select {
+		case err := <-failed:
+			return fmt.Errorf("serving http: %w", err)
+		case <-ctx.Done():
+			const patience = 10 * time.Second
+			if err := app.ShutdownWithTimeout(patience); err != nil {
+				return fmt.Errorf("stopping http: %w", err)
+			}
+			return nil
+		}
+	}
+}
+
+// answerErrors turns the error into a response inside the request's span and logs the request once.
+func (s *server) answerErrors(c fiber.Ctx) error {
+	begin := time.Now()
+	if err := c.Next(); err != nil {
+		if err := s.handleError(c, err); err != nil {
+			return err
+		}
+	}
+	fields := []zap.Field{
+		obs.Ctx(c.Context()), zap.String("method", c.Method()), zap.String("route", c.Route().Path),
+		zap.Int("status", c.Response().StatusCode()), zap.Duration("took", time.Since(begin)),
+	}
+	if code, ok := c.Locals(codeKey).(string); ok {
+		fields = append(fields, zap.String("code", code))
+	}
+	s.Log.Info("http request", fields...)
+	return nil
+}
+
+var statusOf = map[domain.Kind]int{
+	domain.Invalid:       fiber.StatusBadRequest,
+	domain.NotFound:      fiber.StatusNotFound,
+	domain.Conflict:      fiber.StatusConflict,
+	domain.Unprocessable: fiber.StatusUnprocessableEntity,
+}
+
+// codeOf names the errors that Fiber raises on its own.
+var codeOf = map[int]string{
+	fiber.StatusForbidden:             "forbidden",
+	fiber.StatusNotFound:              "not_found",
+	fiber.StatusMethodNotAllowed:      "not_found",
+	fiber.StatusRequestEntityTooLarge: "too_large",
+	fiber.StatusTooManyRequests:       "rate_limited",
+}
+
+type errorBody struct {
+	Code    string `json:"code"`
+	TraceID string `json:"trace_id,omitzero"`
+}
+
+// handleError is the only place that maps errors to HTTP. Unknown errors never show their text.
+func (s *server) handleError(c fiber.Ctx, err error) error {
+	status, body := fiber.StatusInternalServerError, errorBody{Code: "internal"}
+	var known *domain.Error
+	var raised *fiber.Error
+	switch {
+	case errors.As(err, &known) && statusOf[known.Kind] != 0:
+		status, body.Code = statusOf[known.Kind], known.Code
+	case errors.As(err, &raised) && raised.Code < fiber.StatusInternalServerError:
+		status, body.Code = raised.Code, domain.ErrInvalidRequest.Code
+		if code, ok := codeOf[raised.Code]; ok {
+			body.Code = code
+		} else {
+			status = fiber.StatusBadRequest
+		}
+	default:
+		body.TraceID = trace.SpanContextFromContext(c.Context()).TraceID().String()
+		s.Log.Error("request failed", obs.Ctx(c.Context()), zap.String("route", c.Route().Path), zap.Error(err))
+	}
+	c.Locals(codeKey, body.Code)
+	return c.Status(status).JSON(body)
+}
+
+func limitBody(c fiber.Ctx) error {
+	if len(c.Body()) > maxAPIBody {
+		return fiber.ErrRequestEntityTooLarge
+	}
+	return c.Next()
+}
+
+// checkOrigin stops other sites from using the visitor's cookie. Browsers always send Origin with
+// POST and PATCH, so a request without it does not come from a page.
+func checkOrigin(c fiber.Ctx) error {
+	origin := c.Get(fiber.HeaderOrigin)
+	if origin == "" || c.Method() == fiber.MethodGet || c.Method() == fiber.MethodHead {
+		return c.Next()
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Host == "" || !strings.EqualFold(parsed.Host, string(c.Request().Host())) {
+		return fiber.ErrForbidden
+	}
+	return c.Next()
+}
+
+const (
+	ownerCookie = "scc_owner"
+	cookieAge   = 365 * 24 * time.Hour
+)
+
+// owner reads the visitor's identity. It reports false when there is none.
+func owner(c fiber.Ctx) (domain.OwnerID, bool) {
+	var id domain.OwnerID
+	if err := id.UnmarshalText([]byte(c.Cookies(ownerCookie))); err != nil {
+		return domain.OwnerID{}, false
+	}
+	return id, true
+}
+
+// ensureOwner gives a new visitor an identity.
+func ensureOwner(c fiber.Ctx) domain.OwnerID {
+	if id, ok := owner(c); ok {
+		return id
+	}
+	id := domain.NewOwnerID()
+	c.Cookie(&fiber.Cookie{
+		Name: ownerCookie, Value: id.String(), Path: "/", MaxAge: int(cookieAge / time.Second),
+		HTTPOnly: true, SameSite: fiber.CookieSameSiteStrictMode,
+	})
+	return id
+}
+
+type metaExample struct {
+	Title string `json:"title"`
+	Text  string `json:"text"`
+}
+
+type metaInstructions struct {
+	Audience []string `json:"audience"`
+	SMS      []string `json:"sms"`
+	Email    []string `json:"email"`
+}
+
+type metaResponse struct {
+	Mode         string           `json:"mode"`
+	Prompts      []metaExample    `json:"example_prompts"`
+	Instructions metaInstructions `json:"example_instructions"`
+}
+
+func (s *server) meta(c fiber.Ctx) error {
+	ensureOwner(c)
+	response := metaResponse{Mode: "test", Instructions: metaInstructions{
+		SMS: composer.SMSInstructions, Email: composer.EmailInstructions,
+	}}
+	if s.IsLiveMode {
+		response.Mode = "live"
+	}
+	for _, e := range composer.Examples {
+		response.Prompts = append(response.Prompts, metaExample{Title: e.Title, Text: e.Prompt})
+	}
+	for _, a := range composer.AudienceInstructions {
+		response.Instructions.Audience = append(response.Instructions.Audience, a.Text)
+	}
+	return c.JSON(response)
+}
+// Package worker runs background jobs by calling use cases.
+package worker
+
+import (
+	"context"
+	"time"
+
+	"github.com/riverqueue/river"
+
+	"smart-campaign-composer/internal/application/delivery"
+	jobs "smart-campaign-composer/internal/infrastructure/river"
+)
+
+// Options are the use cases the jobs call.
+type Options struct {
+	Cleanup *delivery.Cleanup
+}
+
+// New registers every job.
+func New(o Options) *river.Workers {
+	workers := river.NewWorkers()
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.CleanupArgs]) error {
+		return o.Cleanup.Run(ctx)
+	}))
+	return workers
+}
+
+// Periodic lists the jobs that start on a clock. River's leader inserts them once for all workers.
+func Periodic() []*river.PeriodicJob {
+	return []*river.PeriodicJob{
+		every(time.Hour, jobs.CleanupArgs{}),
+	}
+}
+
+func every(interval time.Duration, args river.JobArgs) *river.PeriodicJob {
+	return river.NewPeriodicJob(river.PeriodicInterval(interval),
+		func() (river.JobArgs, *river.InsertOpts) { return args, nil },
+		&river.PeriodicJobOpts{RunOnStart: true})
+}
+// Command api serves the HTTP API, the live stream and the provider's webhook.
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"smart-campaign-composer/internal/infrastructure/bootstrap"
+	"smart-campaign-composer/internal/infrastructure/config"
+	"smart-campaign-composer/internal/presentation/httpapi"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.LoadAPI(os.Environ())
+	if err != nil {
+		return err
+	}
+	ctx, stop := bootstrap.SignalContext()
+	defer stop()
+	shared, err := bootstrap.Open(ctx, "api", cfg.Base, os.Stdout)
+	if err != nil {
+		return err
+	}
+	defer shared.Close()
+	stopInternal, err := bootstrap.StartInternal(ctx, cfg.InternalAddr, shared.Telemetry.Metrics, shared.Pool.Ping)
+	if err != nil {
+		return err
+	}
+	defer stopInternal()
+
+	app := httpapi.New(httpapi.Options{Log: shared.Log, IsLiveMode: cfg.LiveMode})
+	shared.Log.Info("api is ready")
+	return bootstrap.Run(ctx, httpapi.Listen(app, cfg.HTTPAddr))
+}
+// Command worker runs the background jobs.
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"time"
+
+	"smart-campaign-composer/internal/application/delivery"
+	"smart-campaign-composer/internal/infrastructure/bootstrap"
+	"smart-campaign-composer/internal/infrastructure/config"
+	"smart-campaign-composer/internal/infrastructure/river"
+	"smart-campaign-composer/internal/presentation/worker"
+)
+
+// drain is longer than the longest job, an AI generation of two minutes.
+const drain = 130 * time.Second
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.LoadWorker(os.Environ())
+	if err != nil {
+		return err
+	}
+	ctx, stop := bootstrap.SignalContext()
+	defer stop()
+	shared, err := bootstrap.Open(ctx, "worker", cfg.Base, os.Stdout)
+	if err != nil {
+		return err
+	}
+	defer shared.Close()
+	stopInternal, err := bootstrap.StartInternal(ctx, cfg.InternalAddr, shared.Telemetry.Metrics, shared.Pool.Ping)
+	if err != nil {
+		return err
+	}
+	defer stopInternal()
+
+	client, err := river.NewClient(shared.Pool, shared.Log, river.ClientOptions{
+		Workers:  worker.New(worker.Options{Cleanup: delivery.NewCleanup(shared.DB)}),
+		Periodic: worker.Periodic(),
+	})
+	if err != nil {
+		return err
+	}
+	shared.Log.Info("worker is ready")
+	return bootstrap.Run(ctx, func(ctx context.Context) error { return river.Run(ctx, client, drain) })
+}
+// Package obs carries the shared fields of a unit of work to every span and log below it.
+package obs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+)
+
+const scope = "smart-campaign-composer"
+
+type (
+	fieldsKey struct{}
+	rootKey   struct{}
+)
+
+// Fields returns the shared fields of ctx. The telemetry processors read them.
+func Fields(ctx context.Context) []attribute.KeyValue {
+	fields, _ := ctx.Value(fieldsKey{}).([]attribute.KeyValue)
+	return fields
+}
+
+// With adds fields to the current span, to all child spans and to all logs of ctx.
+func With(ctx context.Context, fields ...attribute.KeyValue) context.Context {
+	trace.SpanFromContext(ctx).SetAttributes(fields...)
+	old := Fields(ctx)
+	merged := make([]attribute.KeyValue, 0, len(old)+len(fields))
+	for _, f := range old {
+		if !hasKey(fields, f.Key) {
+			merged = append(merged, f)
+		}
+	}
+	return context.WithValue(ctx, fieldsKey{}, append(merged, fields...))
+}
+
+func hasKey(fields []attribute.KeyValue, key attribute.Key) bool {
+	for _, f := range fields {
+		if f.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+func Campaign(id fmt.Stringer) attribute.KeyValue   { return attribute.Stringer("campaign_id", id) }
+func Generation(id fmt.Stringer) attribute.KeyValue { return attribute.Stringer("generation_id", id) }
+func Batch(id fmt.Stringer) attribute.KeyValue      { return attribute.Stringer("batch_id", id) }
+func Job(id int64) attribute.KeyValue               { return attribute.Int64("job_id", id) }
+
+func Channel[T ~string](channel T) attribute.KeyValue {
+	return attribute.String("channel", string(channel))
+}
+
+// Start opens a span whose fields also reach its children and logs.
+func Start(ctx context.Context, name string, fields ...attribute.KeyValue) (context.Context, trace.Span) {
+	ctx = context.WithValue(ctx, fieldsKey{}, Fields(With(withoutSpan(ctx), fields...)))
+	return otel.Tracer(scope).Start(ctx, name)
+}
+
+// withoutSpan keeps With from writing the new span's fields to its parent.
+func withoutSpan(ctx context.Context) context.Context {
+	return trace.ContextWithSpan(ctx, nil)
+}
+
+// StartRoot opens a span in its own trace and links it to the span of ctx. A zero traceID means a
+// random one.
+func StartRoot(
+	ctx context.Context, name string, traceID [16]byte, fields ...attribute.KeyValue,
+) (context.Context, trace.Span) {
+	options := []trace.SpanStartOption{trace.WithNewRoot()}
+	if parent := trace.SpanContextFromContext(ctx); parent.IsSampled() {
+		options = append(options, trace.WithLinks(trace.Link{SpanContext: parent}))
+	}
+	ctx = context.WithValue(ctx, fieldsKey{}, Fields(With(withoutSpan(ctx), fields...)))
+	started, span := otel.Tracer(scope).Start(
+		context.WithValue(ctx, rootKey{}, trace.TraceID(traceID)), name, options...)
+	// Spans below belong to this trace; the request to start a root must not reach them.
+	return context.WithValue(started, rootKey{}, nil), span
+}
+
+// RootRequest tells the sampler and the ID generator that StartRoot is opening this span.
+func RootRequest(ctx context.Context) (traceID trace.TraceID, isRoot bool) {
+	traceID, isRoot = ctx.Value(rootKey{}).(trace.TraceID)
+	return traceID, isRoot
+}
+
+// LinkToTrace links the current span to a trace known only by its ID, such as a batch.
+func LinkToTrace(ctx context.Context, traceID [16]byte) {
+	trace.SpanFromContext(ctx).AddLink(trace.Link{SpanContext: trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: traceID, SpanID: trace.SpanID(traceID[8:]), TraceFlags: trace.FlagsSampled,
+	})})
+}
+
+// expected is implemented by errors that are a normal answer, such as a conflict.
+type expected interface{ IsExpected() bool }
+
+// End closes a span with its outcome. An expected error does not mark the span as failed.
+func End(span trace.Span, err error) {
+	defer span.End()
+	if err == nil {
+		return
+	}
+	var known expected
+	if errors.As(err, &known) && known.IsExpected() {
+		span.SetAttributes(attribute.String("result", err.Error()))
+		return
+	}
+	span.SetStatus(codes.Error, err.Error())
+}
+
+// Fail marks a step that ended badly without a Go error, such as a refused AI call.
+func Fail(span trace.Span, code string) {
+	span.SetAttributes(attribute.String("error_code", code))
+	span.SetStatus(codes.Error, code)
+}
+
+// Ctx is the log field that ties a log line to the trace and the shared fields of ctx.
+func Ctx(ctx context.Context) zap.Field {
+	return zap.Field{Key: "ctx", Type: zapcore.SkipType, Interface: ctx}
+}
+
+// Untraced returns a context whose database and Valkey calls open no spans. Fields stay for logs.
+func Untraced(ctx context.Context) context.Context { return withoutSpan(ctx) }

@@ -1,0 +1,324 @@
+		if len(bifrostReq.Params.MCPServers) > 0 {
+			servers := make([]AnthropicMCPServerV2, len(bifrostReq.Params.MCPServers))
+			for i, s := range bifrostReq.Params.MCPServers {
+				servers[i] = AnthropicMCPServerV2{
+					Type:               s.Type,
+					URL:                s.URL,
+					Name:               s.Name,
+					AuthorizationToken: s.AuthorizationToken,
+				}
+			}
+			anthropicReq.MCPServers = servers
+		}
+		if bifrostReq.Params.ResponseFormat != nil {
+			// Vertex, Bedrock Mantle, and Azure don't accept native structured outputs
+			// (output_config.format) unless the key opts in, so convert to a tool instead.
+			native := nativeStructuredOutput && useNativeStructuredOutput(ctx, caps, capModel)
+			if ProviderRequiresSyntheticStructuredOutput(bifrostReq.Provider) && !native {
+				responseFormatTool := convertChatResponseFormatToTool(ctx, bifrostReq.Params)
+				if responseFormatTool != nil {
+					anthropicReq.Tools = append(anthropicReq.Tools, *responseFormatTool)
+					// Anthropic rejects forced tool_choice when extended thinking is active.
+					// Skip forcing tool_choice in that case; the model may still call the tool.
+					thinkingEnabled := (reasoningParams != nil &&
+						(reasoningParams.MaxTokens != nil ||
+							(reasoningParams.Effort != nil && *reasoningParams.Effort != "none"))) ||
+						promotedThinking != nil
+					if !thinkingEnabled && forcedToolChoiceSupported {
+						anthropicReq.ToolChoice = &AnthropicToolChoice{
+							Type: "tool",
+							Name: responseFormatTool.Name,
+						}
+					}
+				}
+			} else {
+				// Use GA structured outputs (output_config.format) instead of beta (output_format)
+				outputFormat := convertChatResponseFormatToAnthropicOutputFormat(bifrostReq.Params.ResponseFormat)
+				if outputFormat != nil {
+					anthropicReq.OutputConfig = &AnthropicOutputConfig{
+						Format: outputFormat,
+					}
+				}
+			}
+		}
+
+		// Convert tools. Three neutral ChatTool shapes are supported:
+		//   (1) Function tool (tool.Function != nil) — existing path.
+		//   (2) Anthropic server tool (tool.Function == nil, Type is a
+		//       server-tool version string, Name populated at top level) —
+		//       new path handled by convertServerToolToAnthropic.
+		//   (3) Custom tool (tool.Custom != nil) — not currently forwarded
+		//       to Anthropic; skipped.
+		if bifrostReq.Params.Tools != nil {
+			// Strip server tools the target provider doesn't support per
+			// ProviderFeatures (e.g. web_search on Vertex's non-supporting
+			// model variants, or MCP on Bedrock when this converter is used
+			// by non-Bedrock providers). Function/custom tools are always
+			// kept. The dropped set is discarded — "silent strip + continue"
+			// policy per user direction. See Bedrock's convertToolConfig for
+			// the direct-Bedrock-path equivalent.
+			filtered, _ := ValidateChatToolsForProvider(bifrostReq.Params.Tools, caps)
+			// Chat has no OpenAI counterpart for allowed_callers, but the neutral
+		// preference about *which* tool runs. Anthropic carries that setting on
+		// tool_choice only, so without a tool_choice to attach it to the
+		// instruction had nowhere to go and was dropped. "auto" is Anthropic's
+		// default behaviour, so naming it here restores the flag without
+		// changing which tools may be called.
+		if anthropicReq.ToolChoice == nil && len(anthropicReq.Tools) > 0 &&
+			bifrostReq.Params.ParallelToolCalls != nil && !*bifrostReq.Params.ParallelToolCalls {
+			toolChoice := &AnthropicToolChoice{Type: "auto"}
+			applyParallelToolUse(toolChoice, bifrostReq.Params.ParallelToolCalls)
+			anthropicReq.ToolChoice = toolChoice
+		}
+
+		// Convert reasoning
+		if reasoningParams != nil {
+			if reasoningParams.Type != nil && *reasoningParams.Type == "between_tools" && schemas.IsAnthropicModelFamily(ctx, bifrostReq.Model) {
+				// A thinking type, independent of effort: the caller's effort is forwarded as-is.
+				anthropicReq.Thinking = BetweenToolsThinking(caps, reasoningParams.Effort)
+				if reasoningParams.Effort != nil && *reasoningParams.Effort != "none" &&
+					caps.SupportsNativeEffort(DefaultSupportsNativeEffort(caps.Model())) {
+					setEffortOnOutputConfig(anthropicReq, MapBifrostEffortToAnthropic(*reasoningParams.Effort))
+				}
+			} else if reasoningParams.MaxTokens != nil {
+				if caps.AdaptiveOnlyThinking(DefaultAdaptiveOnlyThinking(caps.Model())) {
+					// Opus 4.7+ and Fable/Mythos: budget_tokens removed; adaptive thinking is the only thinking-on mode.
+					anthropicReq.Thinking = &AnthropicThinking{Type: "adaptive"}
+				} else {
+					budgetTokens := *reasoningParams.MaxTokens
+					if *reasoningParams.MaxTokens == -1 {
+						// anthropic does not support dynamic reasoning budget like gemini
+						// setting it to default max tokens
+						budgetTokens = MinimumReasoningMaxTokens
+					}
+					if budgetTokens < MinimumReasoningMaxTokens {
+						return nil, fmt.Errorf("reasoning.max_tokens must be >= %d for anthropic: %w", MinimumReasoningMaxTokens, ErrReasoningMaxTokensTooLow)
+					}
+					// The output clamp can leave the caller's budget at or above max_tokens; refit it below.
+					if requested := bifrostReq.Params.MaxCompletionTokens; requested != nil && *requested > anthropicReq.MaxTokens {
+						if fitted, ok := fitThinkingBudget(&budgetTokens, reasoningParams.Effort, anthropicReq.MaxTokens); ok {
+							budgetTokens = fitted
+						}
+					}
+					anthropicReq.Thinking = &AnthropicThinking{
+						Type:         "enabled",
+						BudgetTokens: schemas.Ptr(budgetTokens),
+					}
+				}
+			} else if reasoningParams.Effort != nil && *reasoningParams.Effort != "none" {
+				effort := MapBifrostEffortToAnthropic(*reasoningParams.Effort)
+				if caps.SupportsAdaptiveThinking(DefaultSupportsAdaptiveThinking(caps.Model())) {
+					// Opus 4.6+ and Opus 4.7+: adaptive thinking + native effort
+					anthropicReq.Thinking = &AnthropicThinking{Type: "adaptive"}
+					setEffortOnOutputConfig(anthropicReq, effort)
+				} else if SupportsNativeEffort(caps) {
+					// Opus 4.5: native effort + budget_tokens thinking
+					setEffortOnOutputConfig(anthropicReq, effort)
+					budgetTokens, err := providerUtils.GetBudgetTokensFromReasoningEffort(effort, MinimumReasoningMaxTokens, anthropicReq.MaxTokens)
+					if err != nil {
+						return nil, fmt.Errorf("%w: %w", ErrReasoningMaxTokensTooLow, err)
+					}
+					anthropicReq.Thinking = &AnthropicThinking{
+						Type:         "enabled",
+						BudgetTokens: schemas.Ptr(budgetTokens),
+					}
+				} else {
+					// Older models: budget_tokens only
+					budgetTokens, err := providerUtils.GetBudgetTokensFromReasoningEffort(*reasoningParams.Effort, MinimumReasoningMaxTokens, anthropicReq.MaxTokens)
+					if err != nil {
+						return nil, fmt.Errorf("%w: %w", ErrReasoningMaxTokensTooLow, err)
+					}
+					anthropicReq.Thinking = &AnthropicThinking{
+						Type:         "enabled",
+						BudgetTokens: schemas.Ptr(budgetTokens),
+					}
+				}
+			} else if caps.CanDisableReasoning(DefaultCanDisableReasoning(capModel)) {
+				// Fable/Mythos reject thinking:{type:"disabled"} with a 400 —
+				// adaptive thinking is always on and cannot be disabled. Omit
+				// the thinking param entirely for that family; all other models
+				// take the explicit disabled path.
+				anthropicReq.Thinking = &AnthropicThinking{
+					Type: "disabled",
+				}
+			}
+
+			// thinking.display — map the neutral ChatReasoning.Display onto
+			// AnthropicThinking.Display. Valid for "enabled" and "adaptive"
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go:2530:func setEffortOnOutputConfig(req *AnthropicMessageRequest, effort string) {
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2531-	if req.OutputConfig == nil {
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2532-		req.OutputConfig = &AnthropicOutputConfig{}
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2533-	}
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2534-	req.OutputConfig.Effort = &effort
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2535-}
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2536-
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2537-// anthropicMessageBetaSignals holds the only two things the beta-header gating reads out
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2538-// of the (potentially very large) messages array. Keeping them in one struct lets the raw
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2539-// JSON path compute them with a gjson scan instead of materialising every message, and
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2540-// means a future messages-derived signal has exactly one place to be added for both paths.
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2541-type anthropicMessageBetaSignals struct {
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2542-	// --- derived from messages[].content[] ---
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go:2512:func MapBifrostEffortToAnthropic(effort string) string {
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2513-	switch effort {
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2514-	case "minimal":
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2515-		return "low"
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2516-	case "adaptive":
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2517-		// "Don't pass `adaptive` as an `effort` value: `adaptive` is a thinking mode,
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2518-		// not an effort level." An inbound dialect that puts it in reasoning.effort
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2519-		// must not have it forwarded into output_config.effort, where Anthropic would
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2520-		// reject it. "high" is the safe landing: the docs state that setting effort to
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2521-		// "high" behaves exactly like omitting the parameter, so the thinking mode the
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2522-		// caller was reaching for is left to the thinking parameter to express.
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2523-		return "high"
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2524-	}
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2525-	return effort
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2526-}
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2527-
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2528-// setEffortOnOutputConfig merges the effort value into the request's OutputConfig,
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2529-// preserving any existing Format field (used for structured outputs).
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2530-func setEffortOnOutputConfig(req *AnthropicMessageRequest, effort string) {
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2531-	if req.OutputConfig == nil {
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-2532-		req.OutputConfig = &AnthropicOutputConfig{}
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go:1961:func SupportsNativeEffort(caps schemas.ModelCaps) bool {
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1962-	return caps.SupportsNativeEffort(DefaultSupportsNativeEffort(caps.Model())) && !caps.SupportsAdaptiveThinking(DefaultSupportsAdaptiveThinking(caps.Model()))
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1963-}
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1964-
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1965-// SupportsEffortParameter returns true if the model accepts the
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1966-// output_config.effort parameter. Supported models: Claude Fable 5,
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1967-// Claude Mythos 5, Claude Mythos Preview, Opus 5, Opus 4.8, Opus 4.7, Opus 4.6,
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1968-// Sonnet 5, Sonnet 4.6, Haiku 5.5, and Opus 4.5. All other models reject effort with a 400:
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1969-//
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1970-//	"This model does not support the effort parameter."
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1971-//
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1972-// This is intentionally separate from SupportsAdaptiveThinking: a model can
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1973-// support the effort knob without supporting adaptive thinking (Opus 4.5),
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1974-// and adaptive thinking is a distinct surface (thinking.type:"adaptive")
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1975-// from effort. Future models may shift either flag independently.
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go:1981:func DefaultSupportsNativeEffort(model string) bool {
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1982-	m := strings.ToLower(model)
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1983-	if IsFableFamily(m) || IsSonnet5Plus(m) || IsOpus5Plus(m) || IsHaiku5Plus(m) {
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1984-		return true
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1985-	}
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1986-	if strings.Contains(m, "haiku") {
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1987-		return false
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1988-	}
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1989-	if strings.Contains(m, "opus") {
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1990-		return strings.Contains(m, "4-5") || strings.Contains(m, "4.5") ||
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1991-			strings.Contains(m, "4-6") || strings.Contains(m, "4.6") ||
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1992-			strings.Contains(m, "4-7") || strings.Contains(m, "4.7") ||
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1993-			strings.Contains(m, "4-8") || strings.Contains(m, "4.8")
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1994-	}
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/utils.go-1995-	if strings.Contains(m, "sonnet") {
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/largeresponse.go:294:		return NewBifrostTimeoutError(schemas.ErrProviderRequestTimedOut, readErr)
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/stream.go:424:// RequestTimedOut (504, default fallback eligibility).
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/stream.go:427:		return NewBifrostTimeoutError(schemas.ErrProviderRequestTimedOut, ctx.Err())
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/stream.go:454:// or RequestTimedOut (504) error immediately and drains the source in the
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/utils.go:430:			errorType := schemas.RequestTimedOut
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/utils.go:474:				return latency, SetErrorLatency(NewBifrostTimeoutError(schemas.ErrProviderRequestTimedOut, err), latency), noop
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/utils.go:479:				return latency, SetErrorLatency(NewBifrostTimeoutError(schemas.ErrProviderRequestTimedOut, err), latency), noop
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/utils.go:3566:// Sets StatusCode to 504 (Gateway Timeout) and Error.Type to RequestTimedOut,
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/utils.go:3570:	errorType := schemas.RequestTimedOut
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/utils.go:4749:			Type:    schemas.Ptr(schemas.RequestTimedOut),
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/anthropic.go:1107:			return nil, providerUtils.EnrichError(ctx, providerUtils.NewBifrostTimeoutError(schemas.ErrProviderRequestTimedOut, err), jsonBody, nil, sendBackRawRequest, sendBackRawResponse, latency)
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/anthropic.go:1789:			return nil, providerUtils.EnrichError(ctx, providerUtils.NewBifrostTimeoutError(schemas.ErrProviderRequestTimedOut, err), jsonBody, nil, sendBackRawRequest, sendBackRawResponse, latency)
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/anthropic/anthropic.go:3631:			return nil, providerUtils.SetErrorLatency(providerUtils.NewBifrostTimeoutError(schemas.ErrProviderRequestTimedOut, err), latency)
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/schemas/errors.go:7:	RequestTimedOut          = "request_timed_out"
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/schemas/errors.go:148:		case RequestTimedOut:
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/stream.go-465-// If the first chunk is valid data, it returns a wrapped channel that re-emits
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/stream.go-466-// the first chunk followed by all remaining chunks from the source. drainDone is
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/stream.go-467-// closed when the wrapper goroutine finishes forwarding the source stream.
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/stream.go-468-//
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/stream.go-469-// If the source channel is closed immediately (empty stream), it returns a
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/stream.go-470-// nil channel with nil error. drainDone is already closed. A nil source is
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/stream.go-471-// treated the same way, matching CheckStreamPreambleForError, so no goroutine
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/stream.go-472-// is ever parked on a channel that can never be ready or closed.
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/stream.go-473-//
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/stream.go-474-// The ctx argument cancels the background forwarding goroutine if the consumer
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/stream.go-475-// abandons the returned wrapped channel. On ctx.Done the goroutine drains the
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/stream.go-476-// source stream so the upstream provider's blocked send can exit cleanly.
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/stream.go:477:func CheckFirstStreamChunkForError(
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/stream.go-478-	ctx context.Context,
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/stream.go-479-	stream chan *schemas.BifrostStreamChunk,
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/stream.go-480-) (chan *schemas.BifrostStreamChunk, <-chan struct{}, *schemas.BifrostError) {
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/stream.go-481-	if stream == nil {
+C:/Users/user/go/pkg/mod/github.com/maximhq/bifrost/core@v1.21.0/providers/utils/stream.go-482-		done := make(chan struct{})
+106:**Claude Fable 5.2, Claude Mythos 5.2, Claude Fable 5.1, Claude Mythos 5.1, Claude Opus 5.6, Claude Opus 5.5, Claude Sonnet 5.6, and Claude Sonnet 5.5 reject forced tool use:** `{"type": "any"}` and `{"type": "tool", "name": ...}` return a 400 there (`tool_choice: type "tool" and "any" are not supported for this model.` - on `count_tokens` and Batches too). It is a model-specific restriction (Claude Fable 5 and Claude Opus 5 accept them). Because `auto` does not guarantee a call, check that one was made and retry if it wasn't. Use `{"type": "auto"}` and state the expectation in the prompt ("Use the get_weather tool to answer") - `strict: true` on the tool keeps the arguments schema-valid when `stop_reason` is `tool_use` - or structured outputs (`output_config.format`) when the forced call only existed to extract JSON. `auto` and `none` are unaffected; `disable_parallel_tool_use` with `auto` still means at most one call (the "exactly one" combination with `any`/`tool` is gone). Combining `tool_choice` `any` with `strict: true` applies only on models that support forced tool use. See `shared/model-migration.md` -> Migrating to Claude Fable 5.1 from Claude Fable 5.
+107-
+108----
+109-
+110-### Tool Runner vs Manual Loop
+111-
+112-**Tool Runner (Recommended over the manual loop):** The SDK's tool runner handles the agentic loop automatically - it calls the API, detects tool use requests, executes your tool functions, feeds results back to Claude, and repeats until Claude stops calling tools. Available in Python, TypeScript, Java, Go, Ruby, PHP, and C# SDKs (beta); in Rust, use the manual loop. Those seven SDKs also turn an MCP server's tools into runner tools, so don't write that bridge - see `{lang}/claude-api/tool-use.md`. **Default to the tool runner** for any custom-tool agent on the Messages API, unless it needs human-in-the-loop approval, custom logging or conditional execution (Manual Agentic Loop, below). Async tools (a slow tool call answered right away with `status: "running"`) are another exception: the tool runner doesn't support them, so write the loop yourself from `shared/async-tools.md`.
+113-
+114-**The tool runner is not a black box.** Each iteration yields the assistant message *before* the tools run and lets you intervene, so many control needs are covered without hand-writing the loop:
+115-
+116-- **Error interception** - inspect the tool result before it returns to Claude (`generate_tool_call_response()` / `generateToolResponse()`); stop early or handle it yourself.
+117-- **Result modification** - mutate the tool result before it goes back (e.g. add `cache_control` for prompt caching, or transform the output).
+118-- **Per-turn retries / param changes** - e.g. bump `max_tokens` and re-run a truncated turn; bound the whole loop with `max_iterations`.
+119-- **Streaming and compaction** are both supported. For compaction, use server-side compaction (beta `compact-2026-01-12`, a `compact_20260112` edit in `context_management`), or compact when you choose with `compact_before_next_turn()` (`anthropic` 1.7.0 and later) / `compactBeforeNextTurn()` (`@anthropic-ai/sdk` 0.127.0 and later); these two need the beta `compact-2026-09-04` instead, and the Availability section of `https://platform.claude.com/docs/en/build-with-claude/compaction-on-demand` names its models and platforms. The runner's old client-side compaction option is gone from Python 1.0.0 and from the TypeScript and Ruby releases that send API version `2026-10-21`.
+120-- **Human-in-the-loop approval / gating** - the exception: use the manual loop (below). If you stay on the runner, gate inside the tool's run function (return a "user declined" result instead of executing), which works in every SDK. In some SDKs you can also deny a call from the loop (a take-over): inspect the tool call in the yielded message, then send the assistant message and a `tool_result` for every call yourself. Limit the number of turns. **In Python and C# the function still runs after a take-over, and Go has no take-over**, so gate inside the function there (table below).
+121-
+122-These hooks are SDK helper features, not separate API parameters. Each `{lang}/claude-api/tool-use.md` shows that SDK's approval gate; other helper names are in the per-language SDK repo listed in `shared/live-sources.md` -> *Anthropic SDK Repositories*.
+123-
+124-| SDK | Take over from the loop | Does that stop the function? |
+125-|---|---|---|
+126-| TypeScript | `runner.pushMessages({ role: "assistant", content: message.content }, { role: "user", content: toolResults })` | Yes, if you push a `tool_result` for every call. If you push only the assistant turn, the tools still run |
+127-| Java | `runner.setNextParams(...)` | Yes |
+128-| PHP | `$runner->pushMessages(['role' => 'assistant', 'content' => $message->content], ['role' => 'user', 'content' => $toolResults])` | Yes, if you push a `tool_result` for every call. If you push only the assistant turn, the tools still run |
+129-| Ruby | `runner.feed_messages({ role: "assistant", content: message.content }, { role: "user", content: tool_results })` inside `each_message` | Yes, but `max_iterations` doesn't count those turns, so count them yourself |
+130-| Python | `runner.append_messages(message, tool_results)` | No: the function runs; leaving the loop (`break`) stops it, but the call stays pending, so call `runner.close()` before you leave |
+131-| C# | `runner.PushMessages(...)` | No: gate in `Run` and return a "user declined" result |
+--
+576:## Structured Outputs
+577-
+578:Structured outputs hold Claude's responses to a specific JSON schema, so a response that finishes normally is valid and parseable. This is not a separate tool - it enhances the Messages API response format and/or tool parameter validation.
+579-
+580-Two features are available:
+581-
+582-- **JSON outputs** (`output_config.format`): Control Claude's response format
+583-- **Strict tool use** (`strict: true`): Hold tool inputs to their schemas
+584-
+585:**Supported models:** Claude Fable 5, Claude Mythos 5, Claude Fable 5.1, Claude Mythos 5.1, Claude Fable 5.2, Claude Mythos 5.2, Claude Opus 5.6, Claude Opus 5.5, Claude Opus 5, Claude Opus 4.8, Claude Sonnet 5.6, Claude Sonnet 5.5, Claude Sonnet 5, Claude Haiku 5.5, and Claude Haiku 4.5. Earlier models (Claude Opus 4.7, Claude Opus 4.6, Claude Sonnet 4.6, and Claude Opus 4.5) also support structured outputs. In a CMEK organization, structured outputs (strict tool use and JSON outputs) are not available for Claude Fable or Claude Mythos models: leave out `strict` and `output_config.format` there and validate the output in code.
+586-
+587-> **Recommended:** Use `client.messages.parse()` which automatically validates responses against your schema. When using `messages.create()` directly, use `output_config: {format: {...}}`. The `output_format` convenience parameter is also accepted by some SDK methods (e.g., `.parse()`), but `output_config.format` is the canonical API-level parameter.
+588-
+589-### JSON Schema Limitations
+590-
+591-**Supported:**
+592-
+593-- Basic types: object, array, string, integer, number, boolean, null
+594-- `enum`, `const`, `anyOf`, `allOf`, `$ref`/`$defs`
+595-- String formats: `date-time`, `time`, `date`, `duration`, `email`, `hostname`, `uri`, `ipv4`, `ipv6`, `uuid`
+596-- `additionalProperties: false` (required for all objects)
+597-
+598-**Not supported:**
+599-
+600-- Recursive schemas
+601-- Numerical constraints (`minimum`, `maximum`, `multipleOf`)
+602-- String constraints (`minLength`, `maxLength`)
+603-- Complex array constraints
+604-- `additionalProperties` set to anything other than `false`
+605-
+606-The Python and TypeScript SDKs automatically handle unsupported constraints by removing them from the schema sent to the API and validating them client-side. This applies to Pydantic models and Zod schemas; a raw schema in `output_config` is sent unchanged. The SDKs send a dictionary field (`dict[str, float]`, `z.record()`) as an object with no keys, so it **comes back as `{}` with no error**. List its keys, or use an array of `{key, value}` items.
+607-
+608-On Claude Opus 5.6 and Claude Sonnet 5.6, a keyword that isn't part of JSON Schema, such as OpenAPI's `nullable` or a custom `x-order`, returns a 400. Write `"type": ["string", "null"]` in place of `nullable` (`anyOf` with `{"type": "null"}` next to `enum`, `const` or `allOf`). Such keywords can also come from Pydantic's `json_schema_extra`, Zod's `.meta()` or an MCP server's schema, and the SDKs leave them in strict tools and raw schemas. A request to these models can have up to 256 strict tools.
+609-
+610-### Important Notes
+--
+626:- **Leave room in `max_tokens` and idle timeouts.** Output that isn't returned can count toward the limit, so allow about twice the expected output. Structured outputs stream in larger pieces, and during a long pause pings can be 30 seconds apart.
+627-- **Give every reply a place in the schema.** Allow `null` wherever the prompt allows a missing value. Resending rarely helps when the input lacks a required value or is a case the schema can't express, so log such a request or pass it to a person.
+628-
+629----
+630-
+631-## Tips for Effective Tool Use
+632-
+633-1. **Provide detailed descriptions**: Claude relies heavily on descriptions to understand when and how to use tools
+634-2. **Use specific tool names**: `get_current_weather` is better than `weather`
+635-3. **Validate inputs**: Always validate tool inputs before execution
+636-4. **Handle errors gracefully**: Return informative error messages so Claude can adapt
+637-5. **Limit tool count**: Too many tools can confuse the model - keep the set focused
+638-6. **Test tool interactions**: Verify Claude uses tools correctly in various scenarios
+639-
+640-For detailed tool use documentation, fetch:
+641-
+642-- URL: `https://platform.claude.com/docs/en/agents-and-tools/tool-use/overview`

@@ -1,0 +1,826 @@
+package postgres_test
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/postgres"
+	"smart-campaign-composer/internal/test/testkit"
+)
+
+func store(t testing.TB, db testkit.DB) *postgres.DB {
+	t.Helper()
+	return postgres.New(db.Pool, nil, zap.NewNop())
+}
+
+type event struct {
+	kind       string
+	daysAgo    int
+	properties string
+}
+
+type person struct {
+	id     int64
+	city   string
+	gender string
+	years  int
+	events []event
+}
+
+const day = 24 * time.Hour
+
+func addPeople(t testing.TB, db testkit.DB, people ...person) {
+	t.Helper()
+	eventID := 0
+	for _, p := range people {
+		testkit.Exec(t, db, `INSERT INTO customers VALUES ($1, 'Ad', 'Soyad', $2, $3, $4, now() - make_interval(years => $5, days => 1), $6, now() - interval '10 days 1 hour')`,
+			p.id, fmt.Sprintf("p%d@example.com", p.id), fmt.Sprintf("+90555%07d", p.id), p.city, p.years, p.gender)
+		testkit.Exec(t, db, `INSERT INTO customer_consents SELECT $1, unnest(ARRAY['sms', 'email']), true, now()`, p.id)
+		for _, e := range p.events {
+			eventID++
+			testkit.Exec(t, db, `INSERT INTO customer_behaviors VALUES ($1, $2, $3, $4, $5::text::jsonb)`,
+				eventID, p.id, e.kind, time.Now().Add(-time.Duration(e.daysAgo)*day), e.properties)
+		}
+	}
+}
+
+func profile(field string, op domain.Operator, value domain.Value) domain.Condition {
+	return domain.Condition{Kind: domain.KindProfile, Field: field, Op: op, Value: value}
+}
+
+func count(kind string, days int, op domain.Operator, n float64, where ...domain.Filter) domain.Condition {
+	return domain.Condition{
+		Kind: domain.KindBehavior, Type: kind, WithinDays: days, Where: where, Metric: domain.MetricCount,
+		Op: op, Value: domain.Number(n),
+	}
+}
+
+func not(c domain.Condition) domain.Condition { c.Negate = true; return c }
+
+func all(groups ...[]domain.Condition) domain.Rule {
+	rule := domain.Rule{}
+	for _, g := range groups {
+		rule.All = append(rule.All, domain.Group{Any: g})
+	}
+	return rule
+}
+
+func one(conditions ...domain.Condition) []domain.Condition { return conditions }
+
+func TestAudience_RuleSelectsTheRightPeople(t *testing.T) {
+	t.Parallel()
+	db := testkit.NewDB(t, testkit.Empty)
+	const shoe, dress = `{"category": "ayakkabı", "brand": "Adım", "price": 100}`, `{"category": "elbise", "brand": "Lale", "price": 900}`
+	addPeople(
+		t, db,
+		person{1, "İstanbul", "female", 30, []event{{"cart_add", 5, shoe}, {"cart_add", 6, dress}}},
+		person{2, "İstanbul", "male", 40, []event{{"cart_add", 5, `{"category": "ayakkabı", "brand": "Lale", "price": 900}`}, {"purchase", 3, shoe}}},
+		person{3, "Ankara", "female", 50, []event{{"cart_add", 45, shoe}}},
+		person{4, "Ankara", "male", 20, nil},
+	)
+	category := domain.Filter{Property: "category", Op: domain.OpEq, Value: domain.Text("ayakkabı")}
+	expensive := domain.Filter{Property: "price", Op: domain.OpGte, Value: domain.Number(500)}
+	spent := count("cart_add", 30, domain.OpEq, 1000)
+	spent.Metric, spent.Property = domain.MetricSum, "price"
+	istanbul := profile("city", domain.OpEq, domain.Text("İstanbul"))
+
+	for name, tt := range map[string]struct {
+		rule domain.Rule
+		want []int64
+	}{
+		"and":                              {all(one(istanbul), one(profile("gender", domain.OpEq, domain.Text("female")))), []int64{1}},
+		"or":                               {all(one(istanbul, profile("age", domain.OpLt, domain.Number(25)))), []int64{1, 2, 4}},
+		"negated profile":                  {all(one(not(istanbul))), []int64{3, 4}},
+		"not equal":                        {all(one(profile("city", domain.OpNeq, domain.Text("Ankara")))), []int64{1, 2}},
+		"in":                               {all(one(profile("city", domain.OpIn, domain.List("Ankara", "İzmir")))), []int64{3, 4}},
+		"age borders":                      {all(one(profile("age", domain.OpGte, domain.Number(40))), one(profile("age", domain.OpLte, domain.Number(50)))), []int64{2, 3}},
+		"registered":                       {all(one(profile("registered_days_ago", domain.OpEq, domain.Number(10)))), []int64{1, 2, 3, 4}},
+		"within days":                      {all(one(count("cart_add", 30, domain.OpGte, 1))), []int64{1, 2}},
+		"a longer window":                  {all(one(count("cart_add", 60, domain.OpGte, 1))), []int64{1, 2, 3}},
+		"two windows":                      {all(one(count("cart_add", 60, domain.OpGte, 1)), one(count("cart_add", 30, domain.OpEq, 0))), []int64{3}},
+		"count":                            {all(one(count("cart_add", 30, domain.OpGte, 2))), []int64{1}},
+		"sum":                              {all(one(spent)), []int64{1}},
+		"where":                            {all(one(count("cart_add", 30, domain.OpGte, 1, category))), []int64{1, 2}},
+		"two filters need one event":       {all(one(count("cart_add", 30, domain.OpGte, 1, category, expensive))), []int64{2}},
+		"nobody did it, count is zero":     {all(one(count("purchase", 30, domain.OpEq, 0))), []int64{1, 3, 4}},
+		"nobody did it, negated condition": {all(one(not(count("purchase", 30, domain.OpGte, 1)))), []int64{1, 3, 4}},
+		"everyone":                         {domain.Rule{Everyone: true}, []int64{1, 2, 3, 4}},
+		"sql in a value":                   {all(one(count("cart_add", 30, domain.OpGte, 1, domain.Filter{Property: "brand", Op: domain.OpEq, Value: domain.Text("x' OR 1=1; DROP TABLE customers; --")}))), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := store(t, db).CustomerIDs(t.Context(), tt.rule)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("selected %v, want %v", got, tt.want)
+			}
+		})
+	}
+	if n := testkit.Query[int](t, db, "SELECT count(*) FROM customers"); n != 4 {
+		t.Errorf("%d customers left", n)
+	}
+}
+
+func TestAudience_CountMatchesPlainSQL(t *testing.T) {
+	t.Parallel()
+	db := testkit.NewDB(t, testkit.Seeded)
+	example, _ := composer.FindExample(composer.Examples[0].Prompt)
+	counts, err := store(t, db).CountAudience(
+		t.Context(), domain.Rule{All: example.Answer.Rule.All}, domain.Channels[:], false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const matching = ` FROM customers c JOIN customer_consents k ON k.customer_id = c.id AND k.allowed
+		WHERE c.city = 'İstanbul'
+		AND EXISTS (SELECT 1 FROM customer_behaviors b WHERE b.customer_id = c.id AND b.behavior_type = 'cart_add' AND b.occurred_at >= now() - interval '30 days')
+		AND NOT EXISTS (SELECT 1 FROM customer_behaviors b WHERE b.customer_id = c.id AND b.behavior_type = 'purchase' AND b.occurred_at >= now() - interval '30 days')`
+	for channel, count := range counts.Channels {
+		if want := testkit.Query[int64](t, db, "SELECT count(*)"+matching+" AND k.channel = $1", channel); count.Recipients != want || want == 0 {
+			t.Errorf("%s: %d, want %d", channel, count.Recipients, want)
+		}
+	}
+	want := testkit.Query[int64](t, db, "SELECT count(DISTINCT c.id)"+matching)
+	if counts.Unique != want || want >= counts.Channels[domain.SMS].Recipients+counts.Channels[domain.Email].Recipients {
+		t.Errorf("unique %d, want %d", counts.Unique, want)
+	}
+}
+
+func TestAudience_UniqueLooksOnlyAtSelectedChannels(t *testing.T) {
+	t.Parallel()
+	db := testkit.NewDB(t, testkit.Empty)
+	addPeople(t, db, person{1, "Ankara", "male", 30, nil}, person{2, "Ankara", "male", 30, nil})
+	testkit.Exec(t, db, "UPDATE customer_consents SET allowed = false WHERE customer_id = 2 AND channel = 'sms'")
+	for _, tt := range []struct {
+		selected []domain.Channel
+		want     int64
+	}{{domain.Channels[:], 2}, {[]domain.Channel{domain.SMS}, 1}, {nil, 0}} {
+		counts, err := store(t, db).CountAudience(t.Context(), domain.Rule{Everyone: true}, tt.selected, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if counts.Unique != tt.want || counts.Channels[domain.Email].Recipients != 2 {
+			t.Errorf("%v: %+v, want unique %d", tt.selected, counts, tt.want)
+		}
+	}
+}
+
+// biggest is the largest rule validation lets through.
+func biggest() domain.Rule {
+	var rule domain.Rule
+	for g := range domain.MaxGroups {
+		var group domain.Group
+		for i := range domain.MaxConditions {
+			n := g*domain.MaxConditions + i
+			c := count([]string{"cart_add", "purchase"}[n%2], []int{30, 90, 365}[n%3], domain.OpGte, float64(1+n%3),
+				domain.Filter{Property: "category", Op: domain.OpEq, Value: domain.Text(domain.Categories[n%5])},
+				domain.Filter{Property: "price", Op: domain.OpGte, Value: domain.Number(100)})
+			c.Negate = i == domain.MaxConditions-1
+			group.Any = append(group.Any, c)
+		}
+		rule.All = append(rule.All, group)
+	}
+	return rule
+}
+
+func TestAudience_BiggestRuleIsFastEnough(t *testing.T) {
+	t.Parallel()
+	db := testkit.NewDB(t, testkit.Seeded)
+	var took []string
+	for range 5 {
+		begin := time.Now()
+		if _, err := store(t, db).CountAudience(t.Context(), biggest(), domain.Channels[:], false); err != nil {
+			t.Fatal(err)
+		}
+		took = append(took, time.Since(begin).Round(time.Millisecond).String())
+		if elapsed := time.Since(begin); elapsed > 5*time.Second {
+			t.Errorf("counting took %v", elapsed)
+		}
+	}
+	t.Logf("10x10 rule, 10,000 customers, %d events: %s",
+		testkit.Query[int](t, db, "SELECT count(*) FROM customer_behaviors"), strings.Join(took, ", "))
+}
+package postgres
+
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// CustomerIDs lists the customers a rule selects, whatever their consent.
+func (db *DB) CustomerIDs(ctx context.Context, rule domain.Rule) ([]int64, error) {
+	var args sqlArgs
+	matching, err := segment(rule, time.Now(), nil, &args)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.pool.Query(ctx, "SELECT c.id FROM customers c"+matching+" ORDER BY c.id", args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
+package postgres_test
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/postgres"
+	"smart-campaign-composer/internal/test/testkit"
+)
+
+// The audiences are counted with hand-written SQL, independent of the code that builds rule SQL.
+const (
+	abandonedSQL = `c.city = 'İstanbul'
+		AND EXISTS (SELECT FROM customer_behaviors b WHERE b.customer_id = c.id AND behavior_type = 'cart_add'
+			AND occurred_at >= $1::timestamptz - interval '30 days')
+		AND NOT EXISTS (SELECT FROM customer_behaviors b WHERE b.customer_id = c.id AND behavior_type = 'purchase'
+			AND occurred_at >= $1::timestamptz - interval '30 days')`
+	fullCartSQL = `(SELECT sum((properties->>'price')::numeric) FROM customer_behaviors b
+		WHERE b.customer_id = c.id AND behavior_type = 'cart_add'
+			AND occurred_at >= $1::timestamptz - interval '60 days') >= 1000`
+	appVisitorSQL = `EXISTS (SELECT FROM customer_behaviors b WHERE b.customer_id = c.id AND behavior_type = 'visit'
+		AND properties->>'platform' IN ('ios', 'android') AND occurred_at >= $1::timestamptz - interval '30 days')`
+	purchaserSQL = `EXISTS (SELECT FROM customer_behaviors b WHERE b.customer_id = c.id AND behavior_type = 'purchase'
+		AND occurred_at >= $1::timestamptz - interval '90 days')`
+	nobodySQL = `c.city = 'Trabzon' AND (SELECT sum((properties->>'price')::numeric) FROM customer_behaviors b
+		WHERE b.customer_id = c.id AND behavior_type = 'purchase'
+			AND occurred_at >= $1::timestamptz - interval '30 days') >= 50000`
+)
+
+func TestSeed_AudienceSizes(t *testing.T) {
+	t.Parallel()
+	db := testkit.NewDB(t, testkit.Seeded)
+	for _, tt := range []struct {
+		name, where        string
+		sms, email, unique int
+	}{
+		{"abandoned cart in istanbul", abandonedSQL, 400, 600, 750},
+		{"full cart", fullCartSQL, 3000, 3500, 4500},
+		{"app visitors", appVisitorSQL, 3400, 5000, 5900},
+		{"purchasers", purchaserSQL, 3000, 5000, 6200},
+		{"nobody", nobodySQL, 0, 0, 0},
+	} {
+		for _, at := range []time.Time{time.Now(), time.Now().Add(7 * 24 * time.Hour)} {
+			var sms, email, unique int
+			err := db.QueryRow(t.Context(), `
+				SELECT count(*) FILTER (WHERE s.allowed), count(*) FILTER (WHERE e.allowed),
+				       count(*) FILTER (WHERE s.allowed OR e.allowed)
+				FROM customers c
+				JOIN customer_consents s ON s.customer_id = c.id AND s.channel = 'sms'
+				JOIN customer_consents e ON e.customer_id = c.id AND e.channel = 'email'
+				WHERE `+tt.where, at).Scan(&sms, &email, &unique)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sms != tt.sms || email != tt.email || unique != tt.unique {
+				t.Errorf("%s at %s: %d sms, %d email, %d people; want %d, %d, %d",
+					tt.name, at.Format(time.DateOnly), sms, email, unique, tt.sms, tt.email, tt.unique)
+			}
+		}
+	}
+}
+
+func TestSeed_SamePeopleOnEverySetup(t *testing.T) {
+	t.Parallel()
+	const fingerprint = `SELECT md5(string_agg(concat_ws('|', c.id, first_name, last_name, email, phone, city, gender,
+		(SELECT string_agg(channel || allowed, ',' ORDER BY channel) FROM customer_consents WHERE customer_id = c.id),
+		(SELECT string_agg(behavior_type || properties::text, ',' ORDER BY b.id) FROM customer_behaviors b
+		 WHERE b.customer_id = c.id)), ';' ORDER BY c.id)) FROM customers c`
+	first, second := testkit.NewDB(t, testkit.Seeded), testkit.BlankDB(t)
+	if err := postgres.Migrate(t.Context(), second.Pool, postgres.Seed); err != nil {
+		t.Fatal(err)
+	}
+	if testkit.Query[string](t, first, fingerprint) != testkit.Query[string](t, second, fingerprint) {
+		t.Error("two setups produced different customers")
+	}
+}
+
+func TestSeed_CoversSpecialCustomers(t *testing.T) {
+	t.Parallel()
+	db := testkit.NewDB(t, testkit.Seeded)
+	const perConsents = `SELECT count(*) FROM (SELECT customer_id FROM customer_consents
+		GROUP BY customer_id HAVING count(*) FILTER (WHERE allowed) = %d) x`
+	if n := testkit.Query[int](t, db, "SELECT count(*) FROM customers WHERE first_name = ''"); n == 0 {
+		t.Error("nobody has an empty first name")
+	}
+	if n := testkit.Query[int](t, db, fmt.Sprintf(perConsents, 1)); n == 0 {
+		t.Error("nobody allows exactly one channel")
+	}
+	if n := testkit.Query[int](t, db, fmt.Sprintf(perConsents, 0)); n == 0 {
+		t.Error("nobody refuses both channels")
+	}
+	if n := testkit.Query[int](t, db, "SELECT count(*) FROM customer_consents"); n != 20_000 {
+		t.Errorf("%d consent rows, want one per customer and channel", n)
+	}
+}
+
+func TestCheckBehavior_GuardsWrites(t *testing.T) {
+	t.Parallel()
+	good := map[string]any{"category": "çanta", "brand": "Lale", "price": 10.0}
+	if err := domain.CheckBehavior("purchase", good); err != nil {
+		t.Errorf("a valid behavior was refused: %v", err)
+	}
+	for name, bad := range map[string]map[string]any{
+		"unknown property": {"category": "çanta", "brand": "Lale", "color": "red"},
+		"extra property":   {"category": "çanta", "brand": "Lale", "price": 10.0, "color": "red"},
+		"missing property": {"category": "çanta", "brand": "Lale"},
+		"wrong type":       {"category": "çanta", "brand": "Lale", "price": "10"},
+		"unknown value":    {"category": "uçak", "brand": "Lale", "price": 10.0},
+	} {
+		if err := domain.CheckBehavior("purchase", bad); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	if err := domain.CheckBehavior("refund", good); err == nil {
+		t.Error("an unknown behavior was accepted")
+	}
+}
+package test
+
+import (
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+const module = "smart-campaign-composer/"
+
+// external marks packages that may use any third-party library of their own.
+const external = "*"
+
+var telemetryAPI = []string{"go.opentelemetry.io/otel", "go.uber.org/zap"}
+
+// layers is the only copy of the import rule (D38). The first matching prefix decides.
+var layers = []struct {
+	path    string
+	allowed []string
+}{
+	{"internal/domain", nil},
+	{"internal/obs", telemetryAPI},
+	{"internal/application", append([]string{"internal/domain", "internal/obs"}, telemetryAPI...)},
+	{"internal/infrastructure/bootstrap", []string{
+		external, "internal/domain", "internal/application", "internal/obs", "internal/infrastructure/telemetry",
+		"internal/infrastructure/config", "internal/infrastructure/postgres", "internal/infrastructure/river",
+		"internal/infrastructure/valkey",
+	}},
+	{"internal/infrastructure/postgres", []string{
+		external, "internal/domain", "internal/application", "internal/obs", "internal/infrastructure/river",
+	}},
+	{"internal/infrastructure", []string{external, "internal/domain", "internal/application", "internal/obs"}},
+	{"internal/presentation/worker", []string{
+		external, "internal/domain", "internal/application", "internal/obs", "internal/infrastructure/river",
+	}},
+	{"internal/presentation/httpapi", []string{
+		external, "internal/domain", "internal/application", "internal/obs", "internal/infrastructure/provider",
+	}},
+	{"internal/mockprovider", []string{
+		external, "internal/obs", "internal/infrastructure/telemetry", "internal/infrastructure/config",
+	}},
+	{"internal/test", []string{external, "internal"}},
+	{"cmd", []string{external, "internal/application", "internal/domain", "internal/infrastructure",
+		"internal/mockprovider", "internal/obs", "internal/presentation"}},
+}
+
+func under(path, prefix string) bool { return path == prefix || strings.HasPrefix(path, prefix+"/") }
+
+// forbidden returns why file in dir may not import path, or "".
+func forbidden(dir, path string) string {
+	i := slices.IndexFunc(layers, func(l struct {
+		path    string
+		allowed []string
+	},
+	) bool {
+		return under(dir, l.path)
+	})
+	if i < 0 {
+		return "the package is not in the layer table"
+	}
+	local, isLocal := strings.CutPrefix(path, module)
+	if isLocal && local == dir {
+		return ""
+	}
+	if !isLocal && !strings.Contains(strings.Split(path, "/")[0], ".") {
+		return "" // standard library
+	}
+	for _, allowed := range layers[i].allowed {
+		if (allowed == external && !isLocal) || under(local, allowed) {
+			return ""
+		}
+	}
+	return "the layer does not allow it"
+}
+
+func TestArchitecture_ImportsFollowTheLayers(t *testing.T) {
+	t.Parallel()
+	root := filepath.Join("..", "..")
+	checked := 0
+	for _, top := range []string{"cmd", "internal"} {
+		err := fs.WalkDir(os.DirFS(root), top, func(name string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				return err
+			}
+			file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root, name), nil, parser.ImportsOnly)
+			if err != nil {
+				return err
+			}
+			checked++
+			dir := name[:strings.LastIndex(name, "/")]
+			for _, spec := range file.Imports {
+				path, err := strconv.Unquote(spec.Path.Value)
+				if err != nil {
+					return err
+				}
+				if why := forbidden(dir, path); why != "" {
+					t.Errorf("%s imports %s: %s", name, path, why)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no file was checked")
+	}
+}
+
+func TestArchitecture_RuleCatchesForbiddenImports(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		dir, path string
+		isAllowed bool
+	}{
+		{"internal/domain", "uuid", true},
+		{"internal/domain", "go.uber.org/zap", false},
+		{"internal/domain", module + "internal/obs", false},
+		{"internal/application/campaign", module + "internal/application/composer", false},
+		{"internal/application/delivery", module + "internal/infrastructure/postgres", false},
+		{"internal/application/delivery", "github.com/jackc/pgx/v5", false},
+		{"internal/infrastructure/llm", module + "internal/infrastructure/valkey", false},
+		{"internal/infrastructure/postgres", module + "internal/infrastructure/river", true},
+		{"internal/mockprovider", module + "internal/infrastructure/provider", false},
+		{"cmd/api", module + "internal/test/testkit", false},
+		{"internal/newlayer", module + "internal/domain", false},
+	} {
+		if got := forbidden(tt.dir, tt.path) == ""; got != tt.isAllowed {
+			t.Errorf("%s importing %s: allowed = %v, want %v", tt.dir, tt.path, got, tt.isAllowed)
+		}
+	}
+}
+e2e/
+testkit/
+ai_test.go  8.6K
+architecture_test.go  4.6K
+blocks_test.go  5.9K
+cancel_test.go  11.0K
+compose_test.go  17.2K
+consent_test.go  7.1K
+crash_test.go  17.0K
+edit_test.go  18.3K
+errors_test.go  22.9K
+eval_cases_test.go  11.3K
+eval_test.go  17.3K
+launch_test.go  16.2K
+live_test.go  16.2K
+process_test.go  3.8K
+provider_test.go  9.3K
+results_test.go  19.7K
+send_test.go  20.4K
+stack_test.go  17.1K
+telemetry_test.go  19.7K
+tracking_test.go  8.3K
+campaign_test.go  2.9K
+clock_test.go  3.9K
+crash_test.go  2.3K
+dashboard_test.go  6.1K
+e2e_test.go  4.1K
+claude.go  3.3K
+containers.go  6.7K
+proxy.go  1.9K
+339 matches in 23 files:
+
+test/ai_test.go:20:func liveAI(t *testing.T, log *zap.Logger, reply func(n int, body string) tes...
+test/ai_test.go:34:func (s *stack) budget() (reserved, spent float64) {
+test/ai_test.go:112:func (pricedAI) MostUSD(composer.Call) float64 { return 0.001 }
+test/architecture_test.go:53:func under(path, prefix string) bool { return path == prefix || strings.HasPr...
+test/architecture_test.go:56:func forbidden(dir, path string) string {
+test/blocks_test.go:13:func (s *stack) addresses(id string, channel domain.Channel) []string {
+test/blocks_test.go:20:func fails(addresses []string, codes ...string) fields {
+test/blocks_test.go:33:func (s *stack) everybody(includeBlocked bool) domain.RecipientCounts {
+test/blocks_test.go:42:func blocked(c domain.ChannelCount) map[string]int64 {
+test/blocks_test.go:50:func (s *stack) finishes(id string) {
+test/cancel_test.go:14:func cancelPath(id string, channel domain.Channel) string {
+test/cancel_test.go:18:func (v *visitor) cancel(id string, channel domain.Channel) state {
+test/cancel_test.go:23:func (s *stack) channelStatus(id string, channel domain.Channel) string {
+test/cancel_test.go:29:func (s *stack) batchesOf(id string, channel domain.Channel) int {
+test/compose_test.go:28:func ruleAnswer(t testing.TB, change func(*composer.RuleAnswer)) composer.Rul...
+test/compose_test.go:156:func (s *stack) expectRows(campaigns, generations, jobs int) {
+test/compose_test.go:322:func (b *lockedBuffer) Write(p []byte) (int, error) {
+test/compose_test.go:327:func (b *lockedBuffer) Sync() error { return nil }
+test/compose_test.go:328:func (b *lockedBuffer) String() string {
+test/compose_test.go:343:func newHeldAI(t *testing.T) *heldAI {
+test/compose_test.go:362:func (ai *heldAI) waitForCall(t *testing.T) {
+test/compose_test.go:371:func (s *stack) startWorker(ai *heldAI) (stop func()) {
+test/compose_test.go:377:func (s *stack) passTime() {
+test/compose_test.go:382:func (s *stack) waitForBlocked() { s.Helper(); s.waitForBlockedSessions(1) }
+test/compose_test.go:384:func (s *stack) waitForBlockedSessions(n int) {
+test/compose_test.go:391:func freeAddr(t *testing.T) string {
+  +2 more in test/compose_test.go [see remaining: tail -n +26 ~/AppData\Local\rtk\tee\1798395185_grep_4_test_compose_test_go.log]
+test/consent_test.go:60:func allowedConsents(t *testing.T, s *stack) float64 {
+test/consent_test.go:119:func (s *stack) plannedReverts() []river.RevertConsentsArgs {
+test/crash_test.go:21:func (s *stack) rescue() {
+test/crash_test.go:30:func (s *stack) receipts() *valkey.Receipts {
+test/crash_test.go:40:func batchOf(t testing.TB, p post) domain.BatchID {
+test/crash_test.go:51:func (s *stack) completes(id string) {
+test/crash_test.go:132:func (s *stack) wake() {
+test/crash_test.go:142:func (s *stack) begin() {
+test/crash_test.go:150:func killWhileSaving(hasReceipt bool) func(*stack, func()) {
+test/crash_test.go:251:func (s *stack) dbURL() *url.URL {
+test/crash_test.go:261:func (s *stack) hurry() {
+test/edit_test.go:19:func (v *visitor) patch(id, path string, body any, status int) state {
+test/edit_test.go:29:func (v *visitor) refused(r reply, status int, code string) {
+test/edit_test.go:36:func (s state) channel(name domain.Channel) (enabled bool, content map[string...
+test/edit_test.go:45:func (s state) text(channel domain.Channel) string {
+test/errors_test.go:19:func refusal(positions ...int) string {
+test/errors_test.go:27:func (s *stack) waitForPause(channel domain.Channel) (reason string, left tim...
+test/errors_test.go:37:func (s *stack) skipPause(channel domain.Channel) {
+test/errors_test.go:45:func (s *stack) requestsOf(channel domain.Channel) (posts []post) {
+test/errors_test.go:328:func (s *stack) leavesNoAddress() {
+test/eval_cases_test.go:26:func one(field string, op domain.Operator, value domain.Value) domain.Conditi...
+test/eval_cases_test.go:30:func happened(kind string, days int, op domain.Operator, times float64, where...
+test/eval_cases_test.go:37:func total90(op domain.Operator, amount float64) domain.Condition {
+test/eval_cases_test.go:43:func with(property string, op domain.Operator, value domain.Value) domain.Fil...
+test/eval_cases_test.go:47:func anyOf(conditions ...domain.Condition) domain.Group { return domain.Group...
+test/eval_cases_test.go:49:func allOf(conditions ...domain.Condition) domain.Rule {
+test/eval_cases_test.go:57:func rules(r ...domain.Rule) []domain.Rule { return r }
+test/eval_cases_test.go:59:func city(names ...string) domain.Condition { return one("city", domain.OpIn,...
+test/eval_cases_test.go:73:func number(field string, op domain.Operator, n float64) domain.Condition {
+test/eval_test.go:60:func newEvalAI(t *testing.T, model, key, url string) *llm.Live {
+test/eval_test.go:71:func (c evalCase) needsTexts() bool { return c.category == contentCases || le...
+test/eval_test.go:74:func estimate(ai composer.LLM) (calls int, usd float64) {
+test/eval_test.go:98:func evaluate(t *testing.T, ai composer.LLM) evalReport {
+test/eval_test.go:124:func runCase(ctx context.Context, store *postgres.DB, ai composer.LLM, c eval...
+test/eval_test.go:138:func generate(ctx context.Context, store *postgres.DB, ai composer.LLM, c eva...
+test/eval_test.go:172:func (c evalCase) check(ctx context.Context, store *postgres.DB, got domain.C...
+test/eval_test.go:207:func (c evalCase) checkTexts(got domain.CampaignState) string {
+test/eval_test.go:243:func selectsSame(ctx context.Context, store *postgres.DB, a, b domain.Rule) (...
+test/eval_test.go:257:func (r evalReport) share(category string) (right, all int) {
+test/eval_test.go:269:func (r evalReport) verdict() error {
+test/eval_test.go:282:func (r evalReport) print(w io.Writer, model string) {
+test/eval_test.go:307:func plus(a, b composer.Usage) composer.Usage {
+test/eval_test.go:319:func (m *meter) Write(ctx context.Context, call composer.Call, onText func(st...
+test/eval_test.go:328:func (noDrafts) Append(context.Context, domain.GenerationID, int, []composer....
+test/eval_test.go:331:func (noDrafts) Complete(context.Context, domain.GenerationID, int, string) e...
+test/eval_test.go:332:func (noDrafts) Completed(context.Context, domain.GenerationID, int, int) (st...
+test/eval_test.go:337:func evalAnswers(t *testing.T, spoil func(evalCase, *composer.RuleAnswer, *co...
+test/eval_test.go:378:func (j *jsonText) UnmarshalJSON(raw []byte) error {
+test/eval_test.go:390:func caseOffer(c evalCase) string { return "Teklif: " + string([]rune(c.promp...
+test/eval_test.go:392:func rightAnswers(c evalCase) (composer.RuleAnswer, composer.ContentAnswer) {
+test/eval_test.go:415:func contentFor(isBoth bool, channels []domain.Channel, text string) composer...
+  +2 more in test/eval_test.go [see remaining: tail -n +26 ~/AppData\Local\rtk\tee\1798395185_grep_10_test_eval_test_go.log]
+test/launch_test.go:21:func (v *visitor) launch(c state) reply {
+test/launch_test.go:25:func (v *visitor) mustLaunch(c state) state {
+test/launch_test.go:31:func (v *visitor) reaches(id, status string) state {
+test/launch_test.go:41:func (s *stack) store() *postgres.DB {
+test/launch_test.go:51:func campaignID(t testing.TB, id string) domain.CampaignID {
+test/launch_test.go:61:func (s *stack) hold(sql string, args ...any) (release func()) {
+test/launch_test.go:80:func draftStack(t *testing.T) (*stack, *visitor, state) {
+test/launch_test.go:206:func (s *stack) checkCounters() {
+test/live_test.go:32:func (v *visitor) stream(id, lastID string) (*http.Response, context.CancelFu...
+test/live_test.go:51:func (v *visitor) watch(id, lastID string) *screen {
+test/live_test.go:84:func (s *screen) next() event {
+test/live_test.go:101:func (s *screen) nextState() state {
+test/live_test.go:120:func (s *screen) follow(d *draft, what string, check func(state) bool) state {
+test/live_test.go:159:func (s *screen) decode(data string, to any) {
+test/live_test.go:173:func (*typingAI) MostUSD(composer.Call) float64 { return 0 }
+test/live_test.go:175:func (a *typingAI) Write(ctx context.Context, call composer.Call, onText func...
+test/live_test.go:209:func (v *visitor) startCampaign() string {
+test/provider_test.go:44:func startProvider(t testing.TB, webhookURL string) *testProvider {
+test/provider_test.go:54:func (p *testProvider) handler() *mockprovider.Server {
+test/provider_test.go:62:func (p *testProvider) restart() {
+test/provider_test.go:81:func (p *testProvider) lookups() int {
+test/provider_test.go:88:func (p *testProvider) scenario(channel domain.Channel, script fields) {
+test/provider_test.go:98:func (p *testProvider) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+test/provider_test.go:148:func (w *statusWriter) WriteHeader(status int) {
+test/provider_test.go:154:func (p *testProvider) hold() (next func()) {
+test/provider_test.go:170:func (p *testProvider) open() {
+test/provider_test.go:177:func (p *testProvider) requests() []post {
+test/provider_test.go:183:func (p *testProvider) waitForRequests(n int) []post {
+test/provider_test.go:200:func (p *testProvider) messages() []message {
+  +5 more in test/provider_test.go [see remaining: tail -n +13 ~/AppData\Local\rtk\tee\1798395185_grep_14_test_provider_test_go.log]
++8 more files [see remaining: tail -n +1 ~/AppData\Local\rtk\tee\1798395185_grep_skipped.log]
+-- +goose Up
+CREATE TABLE customers (
+    id            bigint PRIMARY KEY,
+    first_name    text        NOT NULL,
+    last_name     text        NOT NULL,
+    email         text        NOT NULL,
+    phone         text        NOT NULL,
+    city          text        NOT NULL,
+    birth_date    date        NOT NULL,
+    gender        text        NOT NULL CHECK (gender IN ('female', 'male')),
+    registered_at timestamptz NOT NULL
+);
+
+-- Current value only. A missing row means no consent.
+CREATE TABLE customer_consents (
+    customer_id bigint      NOT NULL REFERENCES customers,
+    channel     text        NOT NULL CHECK (channel IN ('sms', 'email')),
+    allowed     boolean     NOT NULL,
+    updated_at  timestamptz NOT NULL,
+    PRIMARY KEY (customer_id, channel)
+);
+
+-- One event is one row. The catalog in Go checks the types inside properties.
+CREATE TABLE customer_behaviors (
+    id            bigint PRIMARY KEY,
+    customer_id   bigint      NOT NULL REFERENCES customers,
+    behavior_type text        NOT NULL,
+    occurred_at   timestamptz NOT NULL,
+    properties    jsonb       NOT NULL
+);
+CREATE INDEX customer_behaviors_customer_idx ON customer_behaviors (customer_id, behavior_type, occurred_at);
+
+CREATE TABLE campaigns (
+    id                     uuid PRIMARY KEY,
+    owner_id               uuid        NOT NULL,
+    prompt                 text        NOT NULL,
+    status                 text        NOT NULL CHECK (status IN
+        ('generating', 'ready', 'queued', 'sending', 'completed', 'rejected', 'failed')),
+    version                bigint      NOT NULL DEFAULT 1,
+    generation_id          uuid,
+    brief                  jsonb,
+    rule                   jsonb,
+    unsupported            jsonb       NOT NULL DEFAULT '[]',
+    unsupported_ack_at     timestamptz,
+    include_blocked        boolean     NOT NULL DEFAULT false,
+    channels               text[]      NOT NULL DEFAULT '{}' CHECK (channels <@ ARRAY ['sms', 'email']),
+    recipient_counts       jsonb,
+    rejection_reason       text,
+    failure_stage          text CHECK (failure_stage IN ('rule', 'expansion')),
+    failure_code           text,
+    sms_text               text,
+    email_content          jsonb,
+    unique_recipient_count bigint,
+    created_at             timestamptz NOT NULL DEFAULT now(),
+    launched_at            timestamptz,
+    expanded_at            timestamptz,
+    finished_at            timestamptz,
+    CHECK ((status = 'failed') = (failure_stage IS NOT NULL)),
+    CHECK ((failure_stage IS NULL) = (failure_code IS NULL)),
+    CHECK ((status = 'rejected') = (rejection_reason IS NOT NULL)),
+    CHECK (status IN ('generating', 'rejected', 'failed') OR rule IS NOT NULL),
+    CHECK (status NOT IN ('queued', 'sending', 'completed') OR (launched_at IS NOT NULL AND generation_id IS NULL))
+);
+CREATE INDEX campaigns_owner_idx ON campaigns (owner_id, created_at DESC);
+
+-- One row is one generation. Automatic correction and retries add to the same row.
+CREATE TABLE ai_calls (
+    id            uuid PRIMARY KEY,
+    campaign_id   uuid        NOT NULL REFERENCES campaigns,
+    kind          text        NOT NULL CHECK (kind IN
+        ('rule', 'content', 'audience_revision', 'sms_revision', 'email_revision')),
+    instruction   text,
+    model         text,
+    status        text        NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'succeeded', 'failed')),
+    runs          integer     NOT NULL DEFAULT 0,
+    retry_base    integer     NOT NULL DEFAULT 0,
+    raw_response  text,
+    corrected     boolean     NOT NULL DEFAULT false, -- set before the single correction call
+    error         text,
+    input_tokens  bigint      NOT NULL DEFAULT 0,
+    output_tokens bigint      NOT NULL DEFAULT 0,
+    cost_usd      numeric(12, 6) NOT NULL DEFAULT 0,
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    CHECK ((status = 'failed') = (error IS NOT NULL)),
+    CHECK (retry_base <= runs)
+);
+CREATE INDEX ai_calls_campaign_idx ON ai_calls (campaign_id);
+
+-- Checked at commit: a new campaign is written before the generation it points to.
+ALTER TABLE campaigns
+    ADD FOREIGN KEY (generation_id) REFERENCES ai_calls DEFERRABLE INITIALLY DEFERRED;
+
+CREATE TABLE ai_budget (
+    day          date PRIMARY KEY,
+    reserved_usd numeric(12, 6) NOT NULL DEFAULT 0 CHECK (reserved_usd >= 0),
+    spent_usd    numeric(12, 6) NOT NULL DEFAULT 0 CHECK (spent_usd >= 0)
+);
+
+-- blocked_at is empty while only the first of two needed errors was seen.
+CREATE TABLE address_blocks (
+    id            uuid PRIMARY KEY     DEFAULT uuidv7(),
+    customer_id   bigint      NOT NULL REFERENCES customers,
+    channel       text        NOT NULL CHECK (channel IN ('sms', 'email')),
+    address_hash  bytea       NOT NULL,
+    reason        text        NOT NULL,
+    provider_code text        NOT NULL,
+    campaign_id   uuid        NOT NULL REFERENCES campaigns,
+    created_at    timestamptz NOT NULL DEFAULT now(),
+    blocked_at    timestamptz,
+    lifted_at     timestamptz,
+    UNIQUE (campaign_id, customer_id, channel)
+);
+CREATE INDEX address_blocks_open_idx ON address_blocks (customer_id, channel)
+    WHERE blocked_at IS NOT NULL AND lifted_at IS NULL;
+
+CREATE TABLE campaign_channels (
+    campaign_id    uuid   NOT NULL REFERENCES campaigns,
+    channel        text   NOT NULL CHECK (channel IN ('sms', 'email')),
+    status         text   NOT NULL CHECK (status IN ('sending', 'cancelling', 'cancelled', 'completed')),
+    target_count   bigint NOT NULL,
+    last_served_at timestamptz,
+    cancel_reason  text CHECK (cancel_reason IN ('user', 'content_rejected', 'request_rejected')),
+    finished_at    timestamptz,
+    PRIMARY KEY (campaign_id, channel),
+    CHECK ((status IN ('cancelling', 'cancelled')) = (cancel_reason IS NOT NULL)),
+    CHECK ((status IN ('cancelled', 'completed')) = (finished_at IS NOT NULL))
+);
+CREATE INDEX campaign_channels_sending_idx ON campaign_channels (channel, last_served_at) WHERE status = 'sending';
+
+CREATE TABLE campaign_stats (
+    campaign_id uuid   NOT NULL,
+    channel     text   NOT NULL,
+    status      text   NOT NULL,
+    reason      text   NOT NULL DEFAULT '',
+    count       bigint NOT NULL CHECK (count >= 0),
+    PRIMARY KEY (campaign_id, channel, status, reason),
+    FOREIGN KEY (campaign_id, channel) REFERENCES campaign_channels
+);
+
+CREATE TABLE deliveries (
+    id                 uuid PRIMARY KEY DEFAULT uuidv7(),
+    campaign_id        uuid     NOT NULL,
+    customer_id        bigint   NOT NULL REFERENCES customers,
+    channel            text     NOT NULL,
+    status             text     NOT NULL CHECK (status IN
+        ('pending', 'sending', 'unknown', 'provider_sent', 'delivered', 'failed', 'skipped', 'unconfirmed')),
+    reason             text     NOT NULL DEFAULT '',
+    attempts           integer  NOT NULL DEFAULT 0,
+    ambiguous_attempts integer  NOT NULL DEFAULT 0,
+    next_attempt_at    timestamptz,
+    batch_id           uuid,
+    provider_sent_at   timestamptz,
+    next_check_at      timestamptz,
+    UNIQUE (campaign_id, customer_id, channel),
+    FOREIGN KEY (campaign_id, channel) REFERENCES campaign_channels,
+    CHECK ((next_attempt_at IS NOT NULL) = (status = 'pending' AND reason = 'retry')),
+    CHECK (status <> 'pending' OR reason IN ('', 'retry')),
+    CHECK ((status IN ('failed', 'skipped', 'unconfirmed')) = (reason NOT IN ('', 'retry'))),
+    CHECK (status NOT IN ('sending', 'unknown', 'provider_sent') OR batch_id IS NOT NULL),
+    CHECK ((status IN ('unknown', 'provider_sent')) = (next_check_at IS NOT NULL))
+);
+CREATE INDEX deliveries_pending_idx ON deliveries (channel, campaign_id, next_attempt_at) WHERE status = 'pending';
+CREATE INDEX deliveries_batch_idx ON deliveries (batch_id);
+CREATE INDEX deliveries_check_idx ON deliveries (next_check_at) WHERE next_check_at IS NOT NULL;
+CREATE INDEX deliveries_sending_idx ON deliveries (channel) WHERE status = 'sending';
+
+-- No foreign keys: the provider may report a delivery we do not know.
+CREATE TABLE webhook_events (
+    event_id     text PRIMARY KEY,
+    delivery_id  uuid        NOT NULL,
+    batch_id     uuid        NOT NULL,
+    status       text        NOT NULL,
+    error_code   text,
+    occurred_at  timestamptz NOT NULL,
+    received_at  timestamptz NOT NULL DEFAULT now(),
+    processed_at timestamptz
+);
+CREATE INDEX webhook_events_open_idx ON webhook_events (received_at) WHERE processed_at IS NULL;
+
+CREATE TABLE channel_state (
+    channel              text PRIMARY KEY CHECK (channel IN ('sms', 'email')),
+    next_send_at         timestamptz NOT NULL DEFAULT now(),
+    turn_no              bigint      NOT NULL DEFAULT 0,
+    paused_until         timestamptz,
+    pause_reason         text CHECK (pause_reason IN ('rate_limited', 'unavailable', 'auth')),
+    consecutive_failures integer     NOT NULL DEFAULT 0,
+    CHECK ((paused_until IS NULL) = (pause_reason IS NULL))
+);
+INSERT INTO channel_state (channel) VALUES ('sms'), ('email');
+-- +goose Up
+-- How often the provider answered that it does not know the batch of an unclear delivery.
+ALTER TABLE deliveries ADD COLUMN not_found_answers integer NOT NULL DEFAULT 0;
+CREATE INDEX deliveries_unknown_idx ON deliveries (channel, next_check_at) WHERE status = 'unknown';

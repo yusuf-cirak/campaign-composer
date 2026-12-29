@@ -1,0 +1,1245 @@
+package domain
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	MaxPromptLength      = 2000
+	MaxInstructionLength = 500
+)
+
+// CheckLength accepts texts that are not blank and fit the limit in characters.
+func CheckLength(text string, limit int) error {
+	if strings.TrimSpace(text) == "" || !utf8.ValidString(text) || strings.ContainsRune(text, 0) ||
+		utf8.RuneCountInString(text) > limit {
+		return ErrInvalidRequest
+	}
+	return nil
+}
+
+type CampaignStatus string
+
+const (
+	CampaignGenerating CampaignStatus = "generating" // only the first rule call
+	CampaignReady      CampaignStatus = "ready"
+	CampaignQueued     CampaignStatus = "queued"
+	CampaignSending    CampaignStatus = "sending"
+	CampaignCompleted  CampaignStatus = "completed"
+	CampaignRejected   CampaignStatus = "rejected"
+	CampaignFailed     CampaignStatus = "failed"
+)
+
+// FailureStage tells where a failed campaign stopped. Only a failed rule call can be tried again.
+type FailureStage string
+
+const (
+	RuleStage      FailureStage = "rule"
+	ExpansionStage FailureStage = "expansion"
+)
+
+// BlockReason is why an address is closed.
+type BlockReason string
+
+// BlockedCount is how many matching people have a closed address for one reason.
+type BlockedCount struct {
+	Reason BlockReason `json:"reason"`
+	Count  int64       `json:"count"`
+}
+
+// ChannelCount is the audience of one channel. Recipients already respects the "include blocked" switch.
+type ChannelCount struct {
+	Recipients int64          `json:"recipients"`
+	Blocked    []BlockedCount `json:"blocked"`
+}
+
+// RecipientCounts is the audience shown while preparing. Unique counts a person of two channels once
+// and looks only at the selected channels.
+type RecipientCounts struct {
+	Channels map[Channel]ChannelCount `json:"channels"`
+	Unique   int64                    `json:"unique"`
+}
+
+// CampaignState is the stored form of a Campaign.
+type CampaignState struct {
+	ID               CampaignID
+	OwnerID          OwnerID
+	Prompt           string
+	Status           CampaignStatus
+	Version          int64
+	GenerationID     *GenerationID // the lock: set while an AI generation runs
+	Brief            *Brief
+	Rule             *Rule
+	Unsupported      []string
+	UnsupportedAckAt *time.Time
+	IncludeBlocked   bool
+	Channels         []Channel
+	Counts           *RecipientCounts
+	RejectionReason  *string
+	FailureStage     *FailureStage
+	FailureCode      *string
+	SMS              *SMSContent
+	Email            *EmailContent
+	UniqueRecipients *int64 // fixed once the recipients are written
+	CreatedAt        time.Time
+	LaunchedAt       *time.Time
+	ExpandedAt       *time.Time // when the recipients were written
+	FinishedAt       *time.Time
+}
+
+// CampaignGuard is what the row looked like when it was read. Every write requires it to still hold.
+type CampaignGuard struct {
+	Version      int64
+	Status       CampaignStatus
+	GenerationID *GenerationID
+}
+
+// Campaign changes only through its methods.
+type Campaign struct {
+	state CampaignState
+	guard CampaignGuard
+}
+
+// NewCampaign starts locked by its first generation.
+func NewCampaign(id CampaignID, owner OwnerID, prompt string, generation GenerationID) Campaign {
+	return Campaign{state: CampaignState{
+		ID: id, OwnerID: owner, Prompt: strings.TrimSpace(prompt), Status: CampaignGenerating, Version: 1,
+		GenerationID: &generation, Unsupported: []string{}, Channels: []Channel{},
+	}}
+}
+
+func RestoreCampaign(s CampaignState) (Campaign, error) {
+	isLaunched := s.Status == CampaignQueued || s.Status == CampaignSending || s.Status == CampaignCompleted
+	switch {
+	case (s.Status == CampaignFailed) != (s.FailureStage != nil),
+		(s.Status == CampaignRejected) != (s.RejectionReason != nil),
+		isLaunched && (s.LaunchedAt == nil || s.GenerationID != nil),
+		(isLaunched || s.Status == CampaignReady) && (s.Rule == nil || s.Brief == nil || s.Counts == nil),
+		s.Status == CampaignGenerating && s.GenerationID == nil:
+		return Campaign{}, fmt.Errorf("campaign %s: status %s contradicts its fields", s.ID, s.Status)
+	}
+	return Campaign{state: s, guard: CampaignGuard{
+		Version: s.Version, Status: s.Status, GenerationID: s.GenerationID,
+	}}, nil
+}
+
+func (c Campaign) State() CampaignState   { return c.state }
+func (c Campaign) Guard() CampaignGuard   { return c.guard }
+func (c Campaign) ID() CampaignID         { return c.state.ID }
+func (c Campaign) OwnerID() OwnerID       { return c.state.OwnerID }
+func (c Campaign) Status() CampaignStatus { return c.state.Status }
+
+// IsLockedBy tells whether the generation still owns the campaign. The result of any other one is late.
+func (c Campaign) IsLockedBy(id GenerationID) bool {
+	return c.state.GenerationID != nil && *c.state.GenerationID == id
+}
+
+// CheckEditable is the single rule for every change before the launch. The order matters: the screen
+// repeats a change on its own only after a stale version.
+func (c Campaign) CheckEditable(version int64) error {
+	if err := c.checkOpen(); err != nil {
+		return err
+	}
+	if c.state.Version != version {
+		return ErrStaleVersion
+	}
+	return nil
+}
+
+func (c Campaign) checkOpen() error {
+	switch c.state.Status {
+	case CampaignQueued, CampaignSending, CampaignCompleted:
+		return ErrAlreadyLaunched
+	case CampaignRejected, CampaignFailed:
+		return ErrNotEditable
+	case CampaignGenerating, CampaignReady:
+	}
+	if c.state.GenerationID != nil {
+		return ErrGenerationInProgress
+	}
+	return nil
+}
+
+// Lock reserves the campaign for a new generation. Callers check CheckEditable first.
+func (c *Campaign) Lock(id GenerationID) { c.state.GenerationID = &id }
+
+// LockForRetry reserves the campaign for a failed generation that starts over.
+func (c *Campaign) LockForRetry(id GenerationID) error {
+	if c.state.Status == CampaignFailed && *c.state.FailureStage == RuleStage {
+		c.state.Status, c.state.FailureStage, c.state.FailureCode = CampaignGenerating, nil, nil
+	} else if err := c.checkOpen(); err != nil {
+		return err
+	}
+	c.Lock(id)
+	return nil
+}
+
+// Audience is the checked result of a rule call.
+type Audience struct {
+	Rule        Rule
+	Brief       Brief
+	Unsupported []string
+}
+
+// SetAudience replaces the rule. The marketer has to approve unsupported conditions again.
+func (c *Campaign) SetAudience(a Audience, counts RecipientCounts) {
+	c.state.Status = CampaignReady
+	c.state.Rule, c.state.Brief, c.state.Counts = &a.Rule, &a.Brief, &counts
+	c.state.Unsupported, c.state.UnsupportedAckAt = a.Unsupported, nil
+}
+
+// SetCounts replaces the audience size after a switch changed it.
+func (c *Campaign) SetCounts(counts RecipientCounts) { c.state.Counts = &counts }
+
+// SetIncludeBlocked decides whether closed addresses are tried as well.
+func (c *Campaign) SetIncludeBlocked(include bool) { c.state.IncludeBlocked = include }
+
+// SetChannels selects the channels. Texts of a closed channel stay. No channel at all is allowed while
+// preparing; only the launch needs one.
+func (c *Campaign) SetChannels(channels []Channel) error {
+	selected := make([]Channel, 0, len(Channels))
+	for _, channel := range Channels {
+		if slices.Contains(channels, channel) {
+			selected = append(selected, channel)
+		}
+	}
+	if len(selected) != len(channels) {
+		return ErrInvalidRequest
+	}
+	c.state.Channels = selected
+	return nil
+}
+
+// Reject ends a campaign whose prompt does not describe one.
+func (c *Campaign) Reject(reason string) {
+	c.state.Status, c.state.RejectionReason, c.state.GenerationID = CampaignRejected, &reason, nil
+}
+
+// Unlock ends the generation. Without a rule there is nothing to show, so the campaign fails with it;
+// otherwise the previous rule and texts stay.
+func (c *Campaign) Unlock(failure GenerationError) {
+	c.state.GenerationID = nil
+	if c.state.Status == CampaignGenerating {
+		stage, code := RuleStage, string(failure)
+		c.state.Status, c.state.FailureStage, c.state.FailureCode = CampaignFailed, &stage, &code
+	}
+}
+
+// NeedsAcknowledgement tells that conditions were left out and nobody has accepted that yet.
+func (c Campaign) NeedsAcknowledgement() bool {
+	return len(c.state.Unsupported) > 0 && c.state.UnsupportedAckAt == nil
+}
+
+func (c *Campaign) AcknowledgeUnsupported(now time.Time) { c.state.UnsupportedAckAt = &now }
+
+// Recipients is the prepared audience size of one channel.
+func (c Campaign) Recipients(channel Channel) int64 {
+	if c.state.Counts == nil {
+		return 0
+	}
+	return c.state.Counts.Channels[channel].Recipients
+}
+
+// Launch closes the campaign for changes. Callers check CheckEditable first.
+func (c *Campaign) Launch(now time.Time, policy ContentPolicy) error {
+	if len(c.state.Channels) == 0 || c.NeedsAcknowledgement() {
+		return ErrNotLaunchable
+	}
+	for _, channel := range c.state.Channels {
+		if c.Recipients(channel) == 0 || !c.hasText(channel) || HasErrors(c.issues(channel, policy)) {
+			return ErrNotLaunchable
+		}
+	}
+	c.state.Status, c.state.LaunchedAt = CampaignQueued, &now
+	return nil
+}
+
+func (c Campaign) issues(channel Channel, policy ContentPolicy) []Issue {
+	if channel == SMS {
+		return c.state.SMS.Check(c.state.Brief, policy)
+	}
+	return c.state.Email.Check(c.state.Brief, policy)
+}
+
+// StartSending follows the preparation. A campaign that reaches nobody any more is complete at once.
+func (c *Campaign) StartSending(unique int64, channels []CampaignChannel, now time.Time) {
+	c.state.Status, c.state.UniqueRecipients, c.state.ExpandedAt = CampaignSending, &unique, &now
+	if !slices.ContainsFunc(channels, CampaignChannel.IsOpen) {
+		c.Complete(now)
+	}
+}
+
+// Complete ends a campaign whose channels are all closed.
+func (c *Campaign) Complete(now time.Time) {
+	c.state.Status, c.state.FinishedAt = CampaignCompleted, &now
+}
+
+// FailExpansion ends a campaign whose recipients could not be written. It cannot be tried again.
+func (c *Campaign) FailExpansion() {
+	stage, code := ExpansionStage, "expansion_failed"
+	c.state.Status, c.state.FailureStage, c.state.FailureCode = CampaignFailed, &stage, &code
+}
+
+func (c Campaign) hasText(channel Channel) bool {
+	if channel == SMS {
+		return c.state.SMS != nil
+	}
+	return c.state.Email != nil
+}
+
+// MissingTexts lists the channels an AI call should write for. It is empty while the audience is not
+// settled, so no call is paid for a campaign that may be dropped.
+func (c Campaign) MissingTexts() []Channel {
+	if c.state.Status != CampaignReady || c.NeedsAcknowledgement() {
+		return nil
+	}
+	var missing []Channel
+	for _, channel := range c.state.Channels {
+		if c.Recipients(channel) > 0 && !c.hasText(channel) {
+			missing = append(missing, channel)
+		}
+	}
+	return missing
+}
+
+func (c *Campaign) SetSMS(text SMSContent)     { c.state.SMS = &text }
+func (c *Campaign) SetEmail(text EmailContent) { c.state.Email = &text }
+package domain
+
+import (
+	"fmt"
+	"slices"
+)
+
+// ValueType is the type a catalog property holds.
+type ValueType string
+
+const (
+	TextValue   ValueType = "text"
+	NumberValue ValueType = "number"
+)
+
+// Property describes one field a rule may use. Values is empty when any value is accepted.
+type Property struct {
+	Name   string
+	Type   ValueType
+	Values []string
+}
+
+// Behavior describes one kind of event and the properties it always carries.
+type Behavior struct {
+	Type       string
+	Properties []Property
+}
+
+// Known values. The seed writes only these, so an unknown one can never match anybody.
+var (
+	Cities = []string{
+		"İstanbul", "Ankara", "İzmir", "Bursa", "Antalya", "Adana", "Konya", "Gaziantep", "Kayseri", "Trabzon",
+	}
+	Genders    = []string{"female", "male"}
+	Categories = []string{"ayakkabı", "elbise", "çanta", "elektronik", "kozmetik", "spor", "ev", "kitap"}
+	Brands     = []string{"Adım", "Lale", "Volta", "Doruk", "Mercan"}
+	Platforms  = []string{"web", "ios", "android"}
+)
+
+// ProfileFields and Behaviors are the whole catalog. Prompt, validation and seed all read it.
+var (
+	ProfileFields = []Property{
+		{Name: "city", Type: TextValue, Values: Cities},
+		{Name: "age", Type: NumberValue},
+		{Name: "gender", Type: TextValue, Values: Genders},
+		{Name: "registered_days_ago", Type: NumberValue},
+	}
+	productProperties = []Property{
+		{Name: "category", Type: TextValue, Values: Categories},
+		{Name: "brand", Type: TextValue},
+		{Name: "price", Type: NumberValue},
+	}
+	Behaviors = []Behavior{
+		{Type: "cart_add", Properties: productProperties},
+		{Type: "purchase", Properties: productProperties},
+		{Type: "visit", Properties: []Property{{Name: "platform", Type: TextValue, Values: Platforms}}},
+	}
+)
+
+func findProperty(properties []Property, name string) (Property, bool) {
+	i := slices.IndexFunc(properties, func(p Property) bool { return p.Name == name })
+	if i < 0 {
+		return Property{}, false
+	}
+	return properties[i], true
+}
+
+func findBehavior(name string) (Behavior, bool) {
+	i := slices.IndexFunc(Behaviors, func(b Behavior) bool { return b.Type == name })
+	if i < 0 {
+		return Behavior{}, false
+	}
+	return Behaviors[i], true
+}
+
+// CheckBehavior guards writes: the database stores properties as JSON and cannot check their types.
+func CheckBehavior(behaviorType string, properties map[string]any) error {
+	behavior, ok := findBehavior(behaviorType)
+	if !ok {
+		return fmt.Errorf("unknown behavior %q", behaviorType)
+	}
+	if len(properties) != len(behavior.Properties) {
+		return fmt.Errorf("behavior %q needs exactly %d properties", behaviorType, len(behavior.Properties))
+	}
+	for _, p := range behavior.Properties {
+		value, ok := properties[p.Name]
+		if !ok {
+			return fmt.Errorf("behavior %q lacks property %q", behaviorType, p.Name)
+		}
+		switch v := value.(type) {
+		case string:
+			if p.Type != TextValue || (len(p.Values) > 0 && !slices.Contains(p.Values, v)) {
+				return fmt.Errorf("behavior %q: wrong value for %q", behaviorType, p.Name)
+			}
+		case float64:
+			if p.Type != NumberValue {
+				return fmt.Errorf("behavior %q: %q must be text", behaviorType, p.Name)
+			}
+		default:
+			return fmt.Errorf("behavior %q: unsupported type for %q", behaviorType, p.Name)
+		}
+	}
+	return nil
+}
+// Package domain holds the rules, states and transitions of campaigns and deliveries.
+// It does no I/O and knows nothing about HTTP, SQL or providers.
+package domain
+
+import (
+	"errors"
+	"fmt"
+	"time"
+	"uuid"
+)
+
+// ID is a UUID that cannot be mixed up with the ID of another kind of object.
+type ID[T any] uuid.UUID
+
+type (
+	campaignTag   struct{}
+	generationTag struct{}
+	ownerTag      struct{}
+	deliveryTag   struct{}
+	batchTag      struct{}
+)
+
+type (
+	CampaignID   = ID[campaignTag]
+	GenerationID = ID[generationTag]
+	OwnerID      = ID[ownerTag]
+	DeliveryID   = ID[deliveryTag]
+	BatchID      = ID[batchTag]
+)
+
+// CustomerID is assigned by the seed, not by the application.
+type CustomerID int64
+
+// NewID returns a time-ordered UUIDv7.
+func NewID[T any]() ID[T] { return ID[T](uuid.NewV7()) }
+
+func NewGenerationID() GenerationID { return GenerationID(uuid.NewV7()) }
+func NewOwnerID() OwnerID           { return OwnerID(uuid.NewV7()) }
+func NewBatchID() BatchID           { return BatchID(uuid.NewV7()) }
+
+// ParseID accepts any UUID version.
+func ParseID[T any](s string) (ID[T], error) {
+	u, err := uuid.Parse(s)
+	if err != nil {
+		return ID[T]{}, errors.New("invalid id")
+	}
+	return ID[T](u), nil
+}
+
+// ParseV7 accepts only UUIDv7, which idempotency keys must be.
+func ParseV7[T any](s string) (ID[T], error) {
+	id, err := ParseID[T](s)
+	if err != nil {
+		return id, err
+	}
+	const version, variant = 7, 0b10
+	if len(s) != 36 || id[6]>>4 != version || id[8]>>6 != variant {
+		return ID[T]{}, errors.New("id is not a uuid v7")
+	}
+	return id, nil
+}
+
+// ParseCampaignID and ParseGenerationID accept only UUIDv7, the version every client creates.
+func ParseCampaignID(s string) (CampaignID, error)     { return ParseV7[campaignTag](s) }
+func ParseGenerationID(s string) (GenerationID, error) { return ParseV7[generationTag](s) }
+
+func (id ID[T]) String() string { return uuid.UUID(id).String() }
+
+func (id ID[T]) IsZero() bool { return id == ID[T]{} }
+
+func (id ID[T]) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
+
+func (id *ID[T]) UnmarshalText(b []byte) error {
+	parsed, err := ParseID[T](string(b))
+	if err != nil {
+		return err
+	}
+	*id = parsed
+	return nil
+}
+
+// Time returns the creation time stored in a UUIDv7.
+func (id ID[T]) Time() time.Time {
+	var ms int64
+	for _, b := range id[:6] {
+		ms = ms<<8 | int64(b)
+	}
+	return time.UnixMilli(ms)
+}
+
+// Error is an expected failure. The presentation layer turns Kind into a status code.
+type Error struct {
+	Kind Kind
+	Code string
+}
+
+type Kind int
+
+const (
+	KindUnknown Kind = iota
+	Invalid
+	NotFound
+	Conflict
+	Unprocessable
+	TooMany
+)
+
+func (e *Error) Error() string { return "domain: " + e.Code }
+
+// IsExpected marks the error as a normal answer rather than a fault.
+func (e *Error) IsExpected() bool { return true }
+
+var (
+	ErrInvalidRequest       = &Error{Kind: Invalid, Code: "invalid_request"}
+	ErrNotFound             = &Error{Kind: NotFound, Code: "not_found"}
+	ErrGenerationInProgress = &Error{Kind: Conflict, Code: "generation_in_progress"}
+	ErrStaleVersion         = &Error{Kind: Conflict, Code: "stale_version"}
+	ErrAlreadyLaunched      = &Error{Kind: Conflict, Code: "already_launched"}
+	ErrNotEditable          = &Error{Kind: Conflict, Code: "not_editable"}
+	ErrChannelStateChanged  = &Error{Kind: Conflict, Code: "channel_state_changed"}
+	ErrInvalidKey           = &Error{Kind: Conflict, Code: "invalid_key"}
+	ErrNotLaunchable        = &Error{Kind: Unprocessable, Code: "not_launchable"}
+	ErrTooManyStreams       = &Error{Kind: TooMany, Code: "rate_limited"}
+	ErrTestModeExampleOnly  = &Error{Kind: Unprocessable, Code: "test_mode_example_only"}
+)
+
+// Channel is the way a message travels.
+type Channel string
+
+const (
+	SMS   Channel = "sms"
+	Email Channel = "email"
+)
+
+// Channels lists every channel in the order used for locks and screens.
+var Channels = [...]Channel{SMS, Email}
+
+func ParseChannel(s string) (Channel, error) {
+	switch c := Channel(s); c {
+	case SMS, Email:
+		return c, nil
+	default:
+		return "", fmt.Errorf("unknown channel: %w", ErrInvalidRequest)
+	}
+}
+package domain
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	SMSOptOut   = " RET yaz 1234"
+	EmailOptOut = "Bu emailleri almak istemiyorsan aboneliğini buradan kapatabilirsin."
+
+	MaxSMSLength     = 160 // includes the opt-out text
+	MaxSubjectLength = 80
+
+	fallbackFirstName = "Değerli Müşterimiz"
+)
+
+// Brief is what the first AI call extracted from the prompt. The content call sees only this.
+type Brief struct {
+	Offer           string `json:"offer"`
+	DiscountPercent *int   `json:"discount_percent"`
+	Tone            string `json:"tone"`
+	Goal            string `json:"goal"`
+}
+
+// SMSContent is the SMS template without the opt-out text.
+type SMSContent struct {
+	Text string `json:"text"`
+}
+
+// EmailContent is the email template. Our own HTML layout renders these fields.
+type EmailContent struct {
+	Subject    string   `json:"subject"`
+	Heading    string   `json:"heading"`
+	Paragraphs []string `json:"paragraphs"`
+	ButtonText string   `json:"button_text"`
+}
+
+// Limits against absurd input. The content rules are stricter where it matters, but breaking those only
+// marks a text, while breaking these refuses it.
+const (
+	maxFieldLength = 5000
+	maxParagraphs  = 10
+)
+
+func checkSize(texts ...string) error {
+	for _, text := range texts {
+		if utf8.RuneCountInString(text) > maxFieldLength || strings.ContainsRune(text, 0) || !utf8.ValidString(text) {
+			return ErrInvalidRequest
+		}
+	}
+	return nil
+}
+
+func (s SMSContent) CheckSize() error { return checkSize(s.Text) }
+
+func (e EmailContent) CheckSize() error {
+	if len(e.Paragraphs) > maxParagraphs {
+		return ErrInvalidRequest
+	}
+	return checkSize(append([]string{e.Subject, e.Heading, e.ButtonText}, e.Paragraphs...)...)
+}
+
+type Severity string
+
+const (
+	SeverityError   Severity = "error"
+	SeverityWarning Severity = "warning"
+)
+
+const (
+	IssueTooLong         = "too_long"
+	IssueEmpty           = "empty"
+	IssueUnknownVariable = "unknown_variable"
+	IssueLinkNotAllowed  = "link_not_allowed"
+	IssueDiscountChanged = "discount_changed"
+)
+
+// Issue is one problem of a text. Issues are computed on every read and never stored.
+type Issue struct {
+	Field    string   `json:"field"`
+	Code     string   `json:"code"`
+	Severity Severity `json:"severity"`
+}
+
+// ContentPolicy holds the settings the content checks depend on.
+type ContentPolicy struct {
+	AllowedDomains []string
+}
+
+// Check returns every problem of the SMS text.
+func (s SMSContent) Check(brief *Brief, policy ContentPolicy) []Issue {
+	c := checker{brief: brief, policy: policy}
+	c.text("text", s.Text, false)
+	c.length("text", s.Text+SMSOptOut, MaxSMSLength)
+	return c.issues
+}
+
+// Check returns every problem of the email fields.
+func (e EmailContent) Check(brief *Brief, policy ContentPolicy) []Issue {
+	c := checker{brief: brief, policy: policy}
+	c.text("subject", e.Subject, false)
+	c.length("subject", e.Subject, MaxSubjectLength)
+	c.text("heading", e.Heading, true)
+	if len(e.Paragraphs) == 0 {
+		c.add("paragraphs", IssueEmpty, SeverityError)
+	}
+	for i, paragraph := range e.Paragraphs {
+		c.text(fmt.Sprintf("paragraphs.%d", i), paragraph, true)
+	}
+	c.text("button_text", e.ButtonText, true)
+	return c.issues
+}
+
+// HasErrors tells whether any issue blocks the launch.
+func HasErrors(issues []Issue) bool {
+	return slices.ContainsFunc(issues, func(i Issue) bool { return i.Severity == SeverityError })
+}
+
+type checker struct {
+	brief  *Brief
+	policy ContentPolicy
+	issues []Issue
+}
+
+func (c *checker) add(field, code string, severity Severity) {
+	c.issues = append(c.issues, Issue{Field: field, Code: code, Severity: severity})
+}
+
+func (c *checker) length(field, value string, limit int) {
+	if utf8.RuneCountInString(value) > limit {
+		c.add(field, IssueTooLong, SeverityError)
+	}
+}
+
+func (c *checker) text(field, value string, allowsVariables bool) {
+	if strings.TrimSpace(value) == "" {
+		c.add(field, IssueEmpty, SeverityError)
+		return
+	}
+	if hasUnknownVariable(value, allowsVariables) {
+		c.add(field, IssueUnknownVariable, SeverityError)
+	}
+	if hasForbiddenLink(value, c.policy.AllowedDomains) {
+		c.add(field, IssueLinkNotAllowed, SeverityError)
+	}
+	if hasOtherDiscount(value, c.brief) {
+		c.add(field, IssueDiscountChanged, SeverityWarning)
+	}
+}
+
+var knownVariables = strings.NewReplacer("{{first_name}}", "", "{{last_name}}", "")
+
+func hasUnknownVariable(value string, allowsVariables bool) bool {
+	if allowsVariables {
+		value = knownVariables.Replace(value)
+	}
+	return strings.Contains(value, "{{") || strings.Contains(value, "}}") || strings.Contains(value, "{%")
+}
+
+// Phones and mail programs turn more than well-formed URLs into links, so every address anywhere in the
+// text counts, not one per word. A host needs a last label that starts with a letter: "15.000" and
+// "1.299TL" are not links.
+var (
+	hostPattern = regexp.MustCompile(`[\p{L}\p{M}\d_-]+(?:\.[\p{L}\p{M}\d_-]+)*\.\p{L}[\p{L}\p{M}\d-]+`)
+	ipPattern   = regexp.MustCompile(`\d{1,3}(?:\.\d{1,3}){3}`)
+	portPattern = regexp.MustCompile(`:\d*$`)
+	hostOnly    = regexp.MustCompile(`^[\p{L}\p{M}\d-]+(?:\.[\p{L}\p{M}\d-]+)*$`)
+)
+
+func hasForbiddenLink(value string, allowed []string) bool {
+	value = foldLookalikes(value)
+	isForbidden := func(host string) bool {
+		host = strings.ToLower(host)
+		return !hostOnly.MatchString(host) || !slices.ContainsFunc(allowed, func(domain string) bool {
+			return host == domain || strings.HasSuffix(host, "."+domain)
+		})
+	}
+	if ipPattern.MatchString(value) || slices.ContainsFunc(hostPattern.FindAllString(value, -1), isForbidden) {
+		return true
+	}
+	// Addresses such as http://2130706433 or http://evil%2ecom have no visible host name.
+	parts := strings.Split(value, "//")
+	for i, rest := range parts[1:] {
+		before := strings.ToLower(parts[i])
+		if !strings.HasSuffix(before, "https:") && !strings.HasSuffix(before, "http:") {
+			return true
+		}
+		if end := strings.IndexFunc(rest, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune("/?#", r) }); end >= 0 {
+			rest = rest[:end]
+		}
+		if isForbidden(portPattern.ReplaceAllString(strings.TrimRight(rest, `.,;:!?()[]"'`), "")) {
+			return true
+		}
+	}
+	return false
+}
+
+// foldLookalikes undoes what browsers undo before they open an address: full-width letters, other
+// dots and invisible characters.
+func foldLookalikes(value string) string {
+	const fullWidthFirst, fullWidthLast, distance = '\uFF01', '\uFF5E', 0xFEE0
+	return strings.Map(func(r rune) rune {
+		if r >= fullWidthFirst && r <= fullWidthLast {
+			r -= distance
+		}
+		switch {
+		case r == '\\': // browsers read it as a slash
+			return '/'
+		case r == '\u3002' || r == '\uFF61' || r == '\u2024':
+			return '.'
+		case unicode.Is(unicode.Cf, r) || r == '\u00AD':
+			return -1
+		default:
+			return r
+		}
+	}, value)
+}
+
+var discountPattern = regexp.MustCompile(`(?i)(?:%\s?|yüzde\s+)(\d{1,3})|(\d{1,3})\s?%`)
+
+func hasOtherDiscount(value string, brief *Brief) bool {
+	for _, match := range discountPattern.FindAllStringSubmatch(value, -1) {
+		percent, err := strconv.Atoi(match[1] + match[2])
+		if err != nil || brief == nil || brief.DiscountPercent == nil || *brief.DiscountPercent != percent {
+			return true
+		}
+	}
+	return false
+}
+
+// Variables returns the values for one person. The fallback keeps the greeting readable.
+func Variables(firstName, lastName string) map[string]string {
+	if strings.TrimSpace(firstName) == "" {
+		firstName = fallbackFirstName
+	}
+	return map[string]string{"first_name": firstName, "last_name": lastName}
+}
+
+// HasUnresolvedVariable reports template variables we have no value for. Launch already rejects such
+// texts; this is the last guard before a message leaves.
+func HasUnresolvedVariable(parts ...string) bool {
+	return slices.ContainsFunc(parts, func(p string) bool { return hasUnknownVariable(p, true) })
+}
+
+// HasVariable reports anything that looks like a variable, for texts that may hold none.
+func HasVariable(text string) bool { return hasUnknownVariable(text, false) }
+package domain
+
+import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+const (
+	MaxGroups     = 10
+	MaxConditions = 10
+	MaxWithinDays = 365
+	maxListValues = 50
+	maxTextValue  = 100
+)
+
+const (
+	KindProfile  = "profile"
+	KindBehavior = "behavior"
+	MetricCount  = "count"
+	MetricSum    = "sum"
+)
+
+// Operator is one of the fixed comparison names the AI may use.
+type Operator string
+
+const (
+	OpEq  Operator = "eq"
+	OpNeq Operator = "neq"
+	OpGt  Operator = "gt"
+	OpGte Operator = "gte"
+	OpLt  Operator = "lt"
+	OpLte Operator = "lte"
+	OpIn  Operator = "in"
+)
+
+// Operators lists every operator for the prompt and the output schema.
+var Operators = []Operator{OpEq, OpNeq, OpGt, OpGte, OpLt, OpLte, OpIn}
+
+// Value is a text, a number or a list of texts. Exactly one is set.
+type Value struct {
+	Text   *string
+	Number *float64
+	List   []string
+}
+
+func Text(s string) Value        { return Value{Text: &s} }
+func Number(n float64) Value     { return Value{Number: &n} }
+func List(items ...string) Value { return Value{List: items} }
+
+func (v Value) MarshalJSONTo(enc *jsontext.Encoder) error {
+	switch {
+	case v.Text != nil:
+		return json.MarshalEncode(enc, *v.Text)
+	case v.Number != nil:
+		return json.MarshalEncode(enc, *v.Number)
+	default:
+		return json.MarshalEncode(enc, v.List)
+	}
+}
+
+func (v *Value) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	*v = Value{}
+	switch dec.PeekKind() {
+	case '"':
+		return json.UnmarshalDecode(dec, &v.Text)
+	case '0':
+		return json.UnmarshalDecode(dec, &v.Number)
+	case '[':
+		return json.UnmarshalDecode(dec, &v.List)
+	default:
+		return errors.New("value must be a text, a number or a list of texts")
+	}
+}
+
+// Filter restricts which events a behavior condition looks at.
+type Filter struct {
+	Property string   `json:"property"`
+	Op       Operator `json:"op"`
+	Value    Value    `json:"value"`
+}
+
+// Condition is one test about a customer's profile or behavior.
+type Condition struct {
+	Kind       string   `json:"kind"`
+	Field      string   `json:"field,omitzero"`
+	Type       string   `json:"type,omitzero"`
+	WithinDays int      `json:"within_days,omitzero"`
+	Where      []Filter `json:"where,omitzero"`
+	Metric     string   `json:"metric,omitzero"`
+	Property   string   `json:"property,omitzero"`
+	Op         Operator `json:"op"`
+	Value      Value    `json:"value"`
+	Negate     bool     `json:"negate"`
+}
+
+// Group matches when any of its conditions matches.
+type Group struct {
+	Any []Condition `json:"any"`
+}
+
+// Rule selects customers. All groups must match. Everyone is the only way to write a rule without
+// conditions, so an empty answer from the AI can never reach every customer by accident.
+type Rule struct {
+	Everyone bool    `json:"everyone,omitzero"`
+	All      []Group `json:"all"`
+}
+
+// Validate checks the rule against the catalog. The messages go back to the AI in the single
+// correction call, so they name positions and catalog terms, never the offending value.
+func (r Rule) Validate() error {
+	if r.Everyone {
+		if len(r.All) > 0 {
+			return errors.New("everyone cannot be combined with conditions")
+		}
+		return nil
+	}
+	if len(r.All) == 0 {
+		return errors.New("the rule has no conditions")
+	}
+	if len(r.All) > MaxGroups {
+		return fmt.Errorf("the rule has more than %d groups", MaxGroups)
+	}
+	for g, group := range r.All {
+		if len(group.Any) == 0 || len(group.Any) > MaxConditions {
+			return fmt.Errorf("all[%d]: a group needs 1 to %d conditions", g, MaxConditions)
+		}
+		for c, condition := range group.Any {
+			if err := condition.validate(); err != nil {
+				return fmt.Errorf("all[%d].any[%d]: %w", g, c, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (c Condition) validate() error {
+	switch c.Kind {
+	case KindProfile:
+		if c.Type != "" || c.Metric != "" || c.Property != "" || c.WithinDays != 0 || len(c.Where) > 0 {
+			return errors.New("a profile condition takes only field, op, value and negate")
+		}
+		property, ok := findProperty(ProfileFields, c.Field)
+		if !ok {
+			return errors.New("unknown profile field")
+		}
+		return checkComparison(property, c.Op, c.Value)
+	case KindBehavior:
+		return c.validateBehavior()
+	default:
+		return errors.New("kind must be profile or behavior")
+	}
+}
+
+func (c Condition) validateBehavior() error {
+	if c.Field != "" {
+		return errors.New("a behavior condition has no field")
+	}
+	behavior, ok := findBehavior(c.Type)
+	if !ok {
+		return errors.New("unknown behavior type")
+	}
+	if c.WithinDays < 1 || c.WithinDays > MaxWithinDays {
+		return fmt.Errorf("within_days must be between 1 and %d", MaxWithinDays)
+	}
+	if len(c.Where) > MaxConditions {
+		return fmt.Errorf("where has more than %d filters", MaxConditions)
+	}
+	for i, filter := range c.Where {
+		property, ok := findProperty(behavior.Properties, filter.Property)
+		if !ok {
+			return fmt.Errorf("where[%d]: unknown property", i)
+		}
+		if err := checkComparison(property, filter.Op, filter.Value); err != nil {
+			return fmt.Errorf("where[%d]: %w", i, err)
+		}
+	}
+	switch c.Metric {
+	case MetricCount:
+		if c.Property != "" {
+			return errors.New("count takes no property")
+		}
+	case MetricSum:
+		property, ok := findProperty(behavior.Properties, c.Property)
+		if !ok || property.Type != NumberValue {
+			return errors.New("sum needs a numeric property")
+		}
+	default:
+		return errors.New("metric must be count or sum")
+	}
+	return checkComparison(Property{Type: NumberValue}, c.Op, c.Value)
+}
+
+func checkComparison(p Property, op Operator, v Value) error {
+	if p.Type == NumberValue {
+		if v.Number == nil {
+			return errors.New("value must be a number")
+		}
+		const limit = 1e12
+		// No catalog number can be negative, and "count >= -1" would quietly select everybody.
+		if math.IsNaN(*v.Number) || *v.Number < 0 || *v.Number > limit {
+			return errors.New("value is out of range")
+		}
+		if op == OpIn || !slices.Contains(Operators, op) {
+			return errors.New("operator does not fit a number")
+		}
+		return nil
+	}
+	switch op {
+	case OpEq, OpNeq:
+		if v.Text == nil || !fitsText(*v.Text) {
+			return errors.New("value must be a short text")
+		}
+	case OpIn:
+		if len(v.List) == 0 || len(v.List) > maxListValues || !allFit(v.List) {
+			return fmt.Errorf("value must be a list of 1 to %d short texts", maxListValues)
+		}
+	default:
+		return errors.New("operator does not fit a text")
+	}
+	return nil
+}
+
+func fitsText(s string) bool {
+	return strings.TrimSpace(s) != "" && len(s) <= maxTextValue && !strings.ContainsRune(s, 0)
+}
+
+func allFit(items []string) bool {
+	return !slices.ContainsFunc(items, func(s string) bool { return !fitsText(s) })
+}
+
+// WithoutUnknownValues removes conditions that name a value outside the known lists, such as a city
+// we have no customers in, and returns them as unsupported conditions for the marketer to approve.
+func (r Rule) WithoutUnknownValues() (Rule, []string) {
+	var unsupported []string
+	cleaned := Rule{Everyone: r.Everyone, All: make([]Group, 0, len(r.All))}
+	for _, group := range r.All {
+		kept := make([]Condition, 0, len(group.Any))
+		for _, condition := range group.Any {
+			if condition.hasUnknownValue() {
+				unsupported = append(unsupported, condition.describe())
+				continue
+			}
+			kept = append(kept, condition)
+		}
+		if len(kept) > 0 {
+			cleaned.All = append(cleaned.All, Group{Any: kept})
+		}
+	}
+	return cleaned, unsupported
+}
+
+func (c Condition) hasUnknownValue() bool {
+	if c.Kind == KindProfile {
+		property, _ := findProperty(ProfileFields, c.Field)
+		return isUnknown(property, c.Value)
+	}
+	behavior, _ := findBehavior(c.Type)
+	return slices.ContainsFunc(c.Where, func(f Filter) bool {
+		property, _ := findProperty(behavior.Properties, f.Property)
+		return isUnknown(property, f.Value)
+	})
+}
+
+func isUnknown(p Property, v Value) bool {
+	if len(p.Values) == 0 {
+		return false
+	}
+	if v.Text != nil {
+		return !slices.Contains(p.Values, *v.Text)
+	}
+	return slices.ContainsFunc(v.List, func(s string) bool { return !slices.Contains(p.Values, s) })
+}
+
+// Describe writes the rule as one Turkish sentence. The AI never writes this text.
+func (r Rule) Describe() string {
+	if r.Everyone {
+		return "Bütün müşteriler."
+	}
+	groups := make([]string, 0, len(r.All))
+	for _, group := range r.All {
+		parts := make([]string, 0, len(group.Any))
+		for _, condition := range group.Any {
+			parts = append(parts, condition.describe())
+		}
+		text := joinTurkish(parts, "veya")
+		if len(parts) > 1 && len(r.All) > 1 {
+			text = "(" + text + ")"
+		}
+		groups = append(groups, text)
+	}
+	return upperFirst(joinTurkish(groups, "ve")) + " müşteriler."
+}
+
+func upperFirst(s string) string {
+	first, size := []rune(s)[0], len(string([]rune(s)[0]))
+	if first == 'i' {
+		return "İ" + s[size:]
+	}
+	return strings.ToUpper(string(first)) + s[size:]
+}
+
+func joinTurkish(parts []string, last string) string {
+	if len(parts) == 1 {
+		return parts[0]
+	}
+	return strings.Join(parts[:len(parts)-1], ", ") + " " + last + " " + parts[len(parts)-1]
+}
+
+var opposite = map[Operator]Operator{
+	OpEq: OpNeq, OpNeq: OpEq, OpGt: OpLte, OpLte: OpGt, OpGte: OpLt, OpLt: OpGte,
+}
+
+var valueNames = map[string]string{"female": "kadın", "male": "erkek", "ios": "iOS", "android": "Android"}
+
+func nameOf(value string) string {
+	if name, ok := valueNames[value]; ok {
+		return name
+	}
+	return value
+}
+
+func (c Condition) describe() string {
+	op, isNegated := c.Op, c.Negate
+	if reversed, ok := opposite[op]; ok && isNegated {
+		op, isNegated = reversed, false
+	}
+	if c.Kind == KindProfile {
+		return describeProfile(c.Field, op, c.Value, isNegated)
+	}
+	return c.describeBehavior(op)
+}
+
+func describeProfile(field string, op Operator, v Value, isNegated bool) string {
+	subject := map[string]string{
+		"city": "şehri", "gender": "cinsiyeti", "age": "yaşı", "registered_days_ago": "kayıt süresi",
+	}[field]
+	unit := ""
+	if field == "registered_days_ago" {
+		unit = " gün"
+	}
+	ending := "olan"
+	if op == OpNeq || isNegated {
+		ending = "olmayan"
+	}
+	return subject + " " + describeValue(op, v, unit) + " " + ending
+}
+
+func describeValue(op Operator, v Value, unit string) string {
+	switch {
+	case v.Text != nil:
+		return nameOf(*v.Text)
+	case v.Number != nil:
+		return comparison(op, formatNumber(*v.Number)+unit)
+	default:
+		names := make([]string, 0, len(v.List))
+		for _, item := range v.List {
+			names = append(names, nameOf(item))
+		}
+		return joinTurkish(names, "veya")
+	}
+}
+
+func comparison(op Operator, amount string) string {
+	switch op {
+	case OpGt:
+		return amount + " üzerinde"
+	case OpGte:
+		return "en az " + amount
+	case OpLt:
+		return amount + " altında"
+	case OpLte:
+		return "en fazla " + amount
+	default:
+		return amount
+	}
+}
+
+func formatNumber(n float64) string { return strconv.FormatFloat(n, 'f', -1, 64) }
+
+func (c Condition) describeBehavior(op Operator) string {
+	verbs := map[string][2]string{
+		"cart_add": {"sepetine ürün ekleyen", "sepetine ürün eklemeyen"},
+		"purchase": {"satın alma yapan", "satın alma yapmayan"},
+		"visit":    {"ziyaret eden", "ziyaret etmeyen"},
+	}[c.Type]
+	window := fmt.Sprintf("son %d günde ", c.WithinDays)
+	filters := c.describeFilters()
+	if c.Metric == MetricSum {
+		what := map[string]string{"cart_add": "sepete eklediği", "purchase": "satın aldığı"}[c.Type]
+		ending := "olan"
+		if op == OpNeq {
+			ending = "olmayan"
+		}
+		return window + filters + what + " ürünlerin toplamı " + comparison(op, formatNumber(*c.Value.Number)+" TL") + " " + ending
+	}
+	count := *c.Value.Number
+	isNever := (count == 0 && (op == OpEq || op == OpLte)) || (count == 1 && op == OpLt)
+	isAny := (count == 0 && (op == OpNeq || op == OpGt)) || (count == 1 && op == OpGte)
+	switch {
+	case isNever:
+		return window + filters + "hiç " + verbs[1]
+	case isAny:
+		return window + filters + "en az 1 kez " + verbs[0]
+	case op == OpNeq:
+		return window + filters + verbs[0] + " ama sayısı " + formatNumber(count) + " olmayan"
+	default:
+		return window + filters + comparison(op, formatNumber(count)+" kez") + " " + verbs[0]
+	}
+}
+
+func (c Condition) describeFilters() string {
+	if len(c.Where) == 0 {
+		return ""
+	}
+	names := map[string]string{"category": "kategori", "brand": "marka", "price": "fiyat", "platform": "platform"}
+	parts := make([]string, 0, len(c.Where))
+	for _, filter := range c.Where {
+		unit, exclusion := "", ""
+		if filter.Property == "price" {
+			unit = " TL"
+		}
+		if filter.Op == OpNeq {
+			exclusion = " dışında"
+		}
+		parts = append(parts, names[filter.Property]+" "+describeValue(filter.Op, filter.Value, unit)+exclusion)
+	}
+	return "(" + strings.Join(parts, ", ") + ") "
+}

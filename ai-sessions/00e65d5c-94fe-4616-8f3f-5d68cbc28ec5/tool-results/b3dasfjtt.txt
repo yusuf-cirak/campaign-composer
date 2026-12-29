@@ -1,0 +1,1071 @@
+// PROTOTYPE, throw away. B: one timeline from setup to result. Rows are services, faults are blocks on them.
+import { PlusIcon } from 'lucide-react'
+import { useState } from 'react'
+import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
+import { catalog, clock, commonPromises, conflict, count, type Fault, isProcess, type KindId, kindIds, type Lane, laneOf, makeFault, presets, type Run, span, verdictNames } from './model'
+import { BlockerNote, ChannelSelect, DurationSelect, headline, History, Mark, MomentSelect, Notes, progressOf, ResultLinks, type ScreenProps, Select, StartSelect, WorkersSelect } from './shared'
+import { Meter } from './variant-c'
+
+const lanes: { id: Lane; name: string }[] = [
+  { id: 'sms', name: 'SMS' }, { id: 'email', name: 'Email' }, { id: 'webhook', name: 'Webhook' }, { id: 'worker', name: 'Worker' },
+  { id: 'api', name: 'api' }, { id: 'valkey', name: 'Valkey' }, { id: 'postgres', name: 'Postgres' },
+]
+const kindsOf = (lane: Lane) => kindIds.filter((k) => catalog[k].channels?.includes(lane as 'sms') || laneOf(makeFault(k)) === lane)
+
+export function VariantB(p: ScreenProps) {
+  const { faults, setFaults, phase, run, t, blocker } = p
+  const [open, setOpen] = useState<number | null>(null)
+  const chosen = phase === 'setup' ? faults.find((f) => f.key === open) : undefined
+  const clash = faults.map((f) => conflict(f, faults)).find(Boolean)
+  const length = phase === 'setup' ? Math.max(120, Math.ceil((Math.max(0, ...faults.map((f) => f.start + f.duration)) + 60) / 60) * 60) : Math.max(60, run.end)
+  const frame = run.frames[Math.min(t, run.end)]
+  const change = (next: Fault) => setFaults(faults.map((f) => (f.key === next.key ? next : f)))
+  const add = (kind: KindId, lane: Lane) => {
+    const fault = makeFault(kind, lane === 'sms' || lane === 'email' ? { channel: lane } : {})
+    setFaults([...faults, fault])
+    setOpen(fault.key)
+  }
+  return (
+    <div className="mx-auto grid w-full max-w-310 content-start gap-4 px-4 pt-1 pb-28 sm:px-5">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        {phase === 'done' ? <Mark verdict={run.verdict} className="size-9" /> : null}
+        <div>
+          <h1 className="text-2xl font-semibold">{phase === 'setup' ? 'Senaryo' : phase === 'done' ? headline(run) : run.name}</h1>
+          <p className="text-muted-foreground">{phase === 'setup' ? 'Arızaları zaman çizgisine koy, sonra gerçek sistemde çalıştır.' : phase === 'done' ? `${run.name}, ${span(run.end)} sürdü` : `${clock(t)} geçti, en fazla 8 dk`}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-3 sm:ml-auto">
+          {phase === 'setup' ? (
+            <>
+              <Select label="Hazır senaryo" className="min-h-11 text-base" value={p.preset ?? ''} onChange={(e) => { setOpen(null); p.pick(e.target.value) }}>
+                <option value="">{faults.length ? 'Kendi senaryom' : 'Hazır senaryo seç'}</option>
+                {presets.map((s) => <option key={s.id} value={s.id} disabled={blocker === 'docker' && s.make().some((f) => isProcess(f.kind))}>{s.name}</option>)}
+              </Select>
+              <Button disabled={!faults.length || !!clash || blocker === 'busy'} onClick={p.start}>Koşuyu başlat</Button>
+            </>
+          ) : phase === 'run' ? <Button variant="outline" onClick={p.stop}>Durdur</Button> : <><ResultLinks /><Button onClick={p.reset}>Yeni koşu</Button></>}
+        </div>
+      </div>
+      {phase === 'setup' ? <BlockerNote blocker={blocker} /> : null}
+      {frame ? <Notes frame={frame} phase={phase} /> : null}
+
+      <section aria-label="Zaman çizgisi" className="overflow-x-auto rounded-2xl bg-card px-4 py-3">
+        <div className="min-w-160">
+          <Ruler length={length} />
+          <div className="relative">
+            {lanes.map((lane) => (
+              <div key={lane.id} className="grid grid-cols-[8.5rem_1fr] border-t">
+                <div className="flex min-h-12 items-center justify-between gap-1 pr-2">
+                  <b className="font-medium">{lane.name}</b>
+                  {phase === 'setup' ? <Add lane={lane} blocked={blocker === 'docker'} onAdd={(k) => add(k, lane.id)} /> : frame ? <LaneNow lane={lane.id} frame={frame} /> : null}
+                </div>
+                <Track lane={lane.id} faults={faults} run={run} length={length} t={t} phase={phase} open={open} onOpen={setOpen} />
+              </div>
+            ))}
+            {phase === 'run' ? <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 left-34"><div className="absolute inset-y-0 w-0.5 bg-foreground" style={{ left: `${(t / length) * 100}%` }} /></div> : null}
+          </div>
+        </div>
+      </section>
+
+      {chosen ? (
+        <section aria-label="Seçili arıza" className="flex flex-wrap items-center gap-2 rounded-lg border-[1.5px] border-foreground px-3.5 py-2.5 text-sm">
+          <b className="text-base font-semibold">{catalog[chosen.kind].name}</b>
+          {chosen.kind === 'worker' ? <><WorkersSelect fault={chosen} onChange={change} /><MomentSelect fault={chosen} onChange={change} /></> : null}
+          <ChannelSelect fault={chosen} onChange={change} />
+          <span>başlangıç</span><StartSelect fault={chosen} onChange={change} />
+          {catalog[chosen.kind].hasDuration ? <><span>süre</span><DurationSelect fault={chosen} onChange={change} /></> : null}
+          <Button variant="ghost" size="quiet" className="ml-auto" onClick={() => setFaults(faults.filter((f) => f.key !== chosen.key))}>Kaldır</Button>
+          {conflict(chosen, faults) ? <p role="alert" className="basis-full font-medium text-destructive">{conflict(chosen, faults)}</p> : null}
+        </section>
+      ) : phase === 'setup' ? <p className="text-sm text-muted-foreground">{clash ?? (faults.length ? 'Ayarını değiştirmek için bir bloğa bas.' : 'Bir satırdaki artıya basıp arıza ekle.')}</p> : null}
+
+      {phase === 'setup' ? (
+        <section>
+          <h2 className="text-lg font-semibold">Denetlenecek sözler</h2>
+          <ul className="mt-1 grid gap-x-8 md:grid-cols-2">
+            {[...faults.map((f) => ({ id: String(f.key), text: catalog[f.kind].promise })), ...commonPromises(faults)].map((x) => <li key={x.id} className="grid grid-cols-[1.25rem_1fr] gap-2.5 border-t py-2"><Mark verdict="open" />{x.text}</li>)}
+          </ul>
+          <p className="mt-2 text-sm text-muted-foreground">3.000 SMS ve 5.000 email gönderilir. Bu sırada başlatılan başka kampanyalar da arızalardan etkilenir.</p>
+        </section>
+      ) : (
+        <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
+          <section>
+            <h2 className="text-lg font-semibold">Sözler</h2>
+            <ul className="mt-1">
+              {[...run.promises].sort((a, b) => (phase === 'done' ? Number(b.verdict === 'broken') - Number(a.verdict === 'broken') : 0) || Number(!!b.fault) - Number(!!a.fault)).map((x) => {
+                const { mark, text } = progressOf(x, phase, t)
+                return (
+                  <li key={x.id} className="grid grid-cols-[1.25rem_1fr] gap-x-3 border-t py-2">
+                    <Mark verdict={mark} className="mt-0.5" />
+                    <div><p className="font-medium">{x.text}</p><p className="text-sm text-muted-foreground">{phase === 'done' ? <b className="font-semibold text-foreground">{verdictNames[x.verdict]}. </b> : null}{text}</p>{x.timer && t >= x.timer.from ? <Meter spent={Math.min(t, x.timer.to) - x.timer.from} limit={x.timer.limit} /> : null}
+                      {phase === 'done' && x.examples ? <details className="text-sm"><summary className="cursor-pointer underline underline-offset-4">3 örnek</summary>{x.examples.map((e) => <code key={e} className="block">{e}</code>)}</details> : null}
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+          </section>
+          <section>
+            <h2 className="text-lg font-semibold">Olaylar</h2>
+            <ol className="mt-1 text-sm">
+              {run.events.filter((e) => e.t <= t).reverse().map((e, i) => <li key={`${e.t}-${e.text}-${i}`} className="grid grid-cols-[2.75rem_1fr] gap-2 border-t py-1.5"><time className="text-muted-foreground">{clock(e.t)}</time><span className={cn(e.isFault && 'font-semibold')}>{e.text}</span></li>)}
+            </ol>
+          </section>
+        </div>
+      )}
+      {phase !== 'run' ? <History /> : null}
+    </div>
+  )
+}
+
+function Ruler({ length }: { length: number }) {
+  const step = length > 480 ? 120 : length > 180 ? 60 : 30
+  return (
+    <div aria-hidden="true" className="grid grid-cols-[8.5rem_1fr] text-sm text-muted-foreground"><span />
+      <div className="relative h-6">{Array.from({ length: Math.floor(length / step) + 1 }, (_, i) => i * step).filter((s) => s < length * 0.97).map((s) => <span key={s} className="absolute" style={{ left: `${(s / length) * 100}%` }}>{clock(s)}</span>)}</div>
+    </div>
+  )
+}
+
+function Add({ lane, blocked, onAdd }: { lane: { id: Lane; name: string }; blocked: boolean; onAdd: (kind: KindId) => void }) {
+  const options = kindsOf(lane.id)
+  const only = options.length === 1 ? options[0] : undefined
+  const off = blocked && options.every(isProcess)
+  return (
+    <span className="relative grid size-8 place-items-center rounded-md border border-input bg-background has-[button:disabled]:bg-disabled has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ring">
+      <PlusIcon aria-hidden="true" className="size-4" />
+      {only ? <button type="button" disabled={off} aria-label={`${lane.name}: ${catalog[only].name} ekle`} className="absolute inset-0 cursor-pointer opacity-0" onClick={() => onAdd(only)} /> : (
+        <select aria-label={`${lane.name}: arıza ekle`} className="absolute inset-0 cursor-pointer opacity-0" value="" onChange={(e) => onAdd(e.target.value as KindId)}>
+          <option value="" disabled>Arıza ekle</option>
+          {options.map((k) => <option key={k} value={k}>{catalog[k].name}</option>)}
+        </select>
+      )}
+    </span>
+  )
+}
+
+function LaneNow({ lane, frame }: { lane: Lane; frame: Run['frames'][number] }) {
+  if (lane === 'sms' || lane === 'email') return <span className="text-sm">%{Math.floor((frame[lane].delivered / frame[lane].target) * 100)}</span>
+  if (lane === 'webhook') return null
+  const all = Object.entries(frame.services).filter(([name]) => name.startsWith(lane))
+  const up = all.filter(([, s]) => s === 'up').length
+  if (lane === 'worker') return <span className={cn('text-sm', up < 3 && 'font-semibold')}>{up}/3</span>
+  return up ? null : <span className="text-sm font-semibold">{all[0]?.[1] === 'down' ? 'Kapalı' : 'Açılıyor'}</span>
+}
+
+type TrackProps = { lane: Lane; faults: Fault[]; run: Run; length: number; t: number; phase: ScreenProps['phase']; open: number | null; onOpen: (key: number) => void }
+function Track({ lane, faults, run, length, t, phase, open, onOpen }: TrackProps) {
+  const mine = faults.filter((f) => laneOf(f) === lane)
+  const at = (s: number) => `${Math.min(100, (s / length) * 100)}%`
+  const isChannel = lane === 'sms' || lane === 'email'
+  const flow = isChannel && phase !== 'setup' ? stretches(run, lane, t) : []
+  const frame = run.frames[Math.min(t, run.end)]
+  return (
+    <div className="grid content-center gap-1 py-1.5">
+      {mine.map((f) => {
+        const clash = phase === 'setup' && !!conflict(f, faults)
+        const isPoint = !catalog[f.kind].hasDuration
+        return (
+          <div key={f.key} className="relative h-8">
+            <button type="button" disabled={phase !== 'setup'} aria-pressed={phase === 'setup' ? open === f.key : undefined} onClick={() => onOpen(f.key)}
+              className={cn('absolute inset-y-0 min-w-3 cursor-pointer rounded-md bg-primary px-2 text-left text-sm text-primary-foreground transition-[left,width] duration-200 ease-[cubic-bezier(.23,1,.32,1)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default aria-pressed:outline-2 aria-pressed:outline-offset-2 aria-pressed:outline-foreground', isPoint && 'rounded-l-none border-l-4 border-l-foreground bg-background text-foreground', clash && 'bg-destructive', phase === 'run' && t < f.start && 'opacity-40')}
+              style={{ left: at(f.start), width: isPoint ? 'auto' : at(f.duration) }}>
+              <span className="block truncate">{catalog[f.kind].name}{f.kind === 'worker' ? ` (${f.workers})` : ''}</span>
+            </button>
+          </div>
+        )
+      })}
+      {flow.length ? (
+        <div aria-hidden="true" className="relative h-3">
+          {flow.map((s) => <span key={s.from} title={s.note} className={cn('absolute inset-y-0', s.isStopped ? 'top-1/2 h-0 border-t-2 border-dashed border-foreground' : 'rounded-xs bg-delivered')} style={{ left: at(s.from), width: at(s.to - s.from) }} />)}
+        </div>
+      ) : null}
+      {isChannel && phase !== 'setup' && frame ? <p className="text-sm text-muted-foreground"><span className="font-medium text-foreground">{frame[lane].note}.</span> {count(frame[lane].delivered)} teslim, {count(frame[lane].awaiting)} sonuç bekliyor, {count(frame[lane].pending)} gönderilecek</p> : null}
+    </div>
+  )
+}
+
+/** Runs of seconds in which the channel was sending, or stood still. */
+function stretches(run: Run, c: 'sms' | 'email', t: number) {
+  const out: { from: number; to: number; isStopped: boolean; note: string }[] = []
+  run.frames.slice(0, t + 1).forEach((f, i) => {
+    if (!f[c].isStopped && f[c].note !== 'Gönderiliyor') return
+    const last = out.at(-1)
+    if (last && last.isStopped === f[c].isStopped && last.to === i) last.to = i + 1
+    else out.push({ from: i, to: i + 1, isStopped: f[c].isStopped, note: f[c].note })
+  })
+  return out
+}
+// PROTOTYPE, throw away. Small pieces the variants share. Layout is deliberately not shared.
+import type { ReactNode, SelectHTMLAttributes } from 'react'
+import { ExternalLinkIcon } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
+import { catalog, channelName, clock, count, type Counts, type Fault, type Frame, history, moments, type Promise_, type Run, span, type Up, type Verdict, verdictNames } from './model'
+
+export type Blocker = 'none' | 'docker' | 'busy'
+export type Phase = 'setup' | 'run' | 'done'
+export type ScreenProps = {
+  faults: Fault[]
+  setFaults: (next: Fault[]) => void
+  preset: string | null
+  pick: (id: string) => void
+  phase: Phase
+  run: Run
+  t: number
+  blocker: Blocker
+  start: () => void
+  stop: () => void
+  reset: () => void
+}
+
+/** Shape tells the results apart, not colour alone (D49). */
+export function Mark({ verdict, className }: { verdict: Verdict | 'open'; className?: string }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className={cn('size-5 shrink-0', verdict === 'broken' && 'text-failed', verdict === 'open' && 'text-input', className)}>
+      {verdict === 'kept' ? <><circle cx="10" cy="10" r="8.5" fill="currentColor" /><path stroke="white" d="m6.3 10.4 2.6 2.6 4.9-5.6" /></> : null}
+      {verdict === 'broken' ? <><path fill="currentColor" d="M6.7 2h6.6L18 6.7v6.6L13.3 18H6.7L2 13.3V6.7z" /><path stroke="white" d="m7.3 7.3 5.4 5.4m0-5.4-5.4 5.4" /></> : null}
+      {verdict === 'untried' ? <><circle cx="10" cy="10" r="8" strokeDasharray="3 3" /><path d="M6.5 10h7" /></> : null}
+      {verdict === 'limit' ? <><path d="M10 1.5 18.5 10 10 18.5 1.5 10z" /><path d="M10 6.3v4.4m0 2.6v.1" /></> : null}
+      {verdict === 'open' ? <circle cx="10" cy="10" r="8" /> : null}
+    </svg>
+  )
+}
+
+export const headline = (run: Run) => {
+  const n = (v: Verdict) => run.promises.filter((p) => p.verdict === v).length
+  if (run.verdict === 'broken') return `${n('broken')} söz bozuldu`
+  if (run.verdict === 'untried') return `${n('untried')} söz denenemedi, bozulan yok`
+  if (run.verdict === 'limit') return 'Bozulan söz yok, bilinen bir sınır görüldü'
+  return `${run.promises.length} sözün hepsi tutuldu`
+}
+
+export function progressOf(p: Promise_, phase: Phase, t: number): { mark: Verdict | 'open'; text: string } {
+  if (phase === 'done') return { mark: p.verdict, text: p.evidence }
+  if (phase === 'setup') return { mark: 'open', text: '' }
+  if (p.timer && t >= p.timer.from)
+    return t < p.timer.to
+      ? { mark: 'open', text: `Bekleniyor: ${span(t - p.timer.from)}, sınır ${span(p.timer.limit)}` }
+      : { mark: 'open', text: `${span(p.timer.to - p.timer.from)} sonra sürdü, koşu sonunda denetlenecek` }
+  return { mark: 'open', text: 'Koşu sonunda denetlenecek' }
+}
+
+type SelectProps = SelectHTMLAttributes<HTMLSelectElement> & { label: string }
+export const Select = ({ label, className, ...props }: SelectProps) => (
+  <select aria-label={label} className={cn('min-h-9 cursor-pointer rounded-md border border-input bg-background px-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring pointer-coarse:min-h-11', className)} {...props} />
+)
+
+const starts = [5, 8, 10, 15, 20, 25, 30, 45, 60, 90, 120]
+const lengths = [30, 60, 300]
+type EditProps = { fault: Fault; onChange: (next: Fault) => void; className?: string }
+export const ChannelSelect = ({ fault, onChange, className }: EditProps) => {
+  const options = catalog[fault.kind].channels
+  if (!options) return null
+  return options.length > 1 ? (
+    <Select label="Kanal" className={className} value={fault.channel} onChange={(e) => onChange({ ...fault, channel: e.target.value as Fault['channel'] })}>
+      {options.map((c) => <option key={c} value={c}>{channelName[c]}</option>)}
+    </Select>
+  ) : <span className="text-sm">{channelName[options[0] ?? 'sms']}</span>
+}
+export const StartSelect = ({ fault, onChange, className }: EditProps) => (
+  <Select label="Başlangıç" className={className} value={fault.start} onChange={(e) => onChange({ ...fault, start: Number(e.target.value) })}>
+    {starts.map((s) => <option key={s} value={s}>{span(s)}</option>)}
+  </Select>
+)
+export const DurationSelect = ({ fault, onChange, className }: EditProps) =>
+  catalog[fault.kind].hasDuration ? (
+    <Select label="Süre" className={className} value={fault.duration} onChange={(e) => onChange({ ...fault, duration: Number(e.target.value) })}>
+      {lengths.map((s) => <option key={s} value={s}>{span(s)}</option>)}
+    </Select>
+  ) : null
+export const WorkersSelect = ({ fault, onChange, className }: EditProps) => (
+  <Select label="Ölen worker sayısı" className={className} value={fault.workers} onChange={(e) => onChange({ ...fault, workers: Number(e.target.value) })}>
+    {[1, 2, 3].map((n) => <option key={n} value={n}>{n} worker</option>)}
+  </Select>
+)
+export const MomentSelect = ({ fault, onChange, className }: EditProps) => (
+  <Select label="Ölüm anı" className={className} value={fault.moment} onChange={(e) => onChange({ ...fault, moment: Number(e.target.value) })}>
+    {moments.map((m, i) => <option key={m} value={i}>{m}</option>)}
+  </Select>
+)
+
+const fills = ['delivered', 'awaiting', 'pending', 'skipped', 'failed'] as const
+export const CountBar = ({ counts, name, className }: { counts: Counts; name: string; className?: string }) => (
+  <div role="img" aria-label={`${name}: ${count(counts.target)} kişiden ${count(counts.delivered)} kişiye teslim edildi`} className={cn('flex h-5 overflow-hidden rounded-sm border border-foreground', className)}>
+    {fills.map((f) => <span key={f} data-status-fill={f} className="shrink-0 transition-[width] duration-300" style={{ width: `${(counts[f] / counts.target) * 100}%` }} />)}
+  </div>
+)
+
+export const upNames: Record<Up, string> = { up: 'Çalışıyor', down: 'Kapalı', starting: 'Açılıyor' }
+
+export function Notes({ frame, phase }: { frame: Frame; phase: Phase }) {
+  if (phase !== 'run') return null
+  const notes = [
+    frame.services.api !== 'up' && 'api kapalı. Bu ekran etkilenmez; kampanyanın takip ekranı "Bağlantı koptu" yazar ve son sayıları gösterir.',
+    frame.services.postgres !== 'up' && 'Postgres kapalı. Sayılar son okunduğu anda kaldı, dönünce güncellenir.',
+  ].filter(Boolean)
+  return notes.map((n) => <p key={String(n)} className="rounded-lg border-[1.5px] border-foreground px-3.5 py-2 text-sm">{n}</p>)
+}
+
+export function BlockerNote({ blocker }: { blocker: Blocker }) {
+  if (blocker === 'busy')
+    return <Box title="Şu an koşu başlatılamaz"><p>Başka bir kampanya gönderiliyor: "İstanbul'daki aktif müşterilere…" Bitince düğme kendiliğinden açılır.</p></Box>
+  if (blocker === 'docker')
+    return (
+      <Box title="Servis öldüren arızalar seçilemiyor">
+        <p>Docker'a erişim yok. Diğer arızalar çalışır. Açmak için şu komutu çalıştır:</p>
+        {[['Windows', '$env:SCC_DOCKER_SOCKET="//var/run/docker.sock"; docker compose up -d'], ['Mac ve Linux', 'SCC_DOCKER_SOCKET=/var/run/docker.sock docker compose up -d']].map(([os, command]) => (
+          <div key={os} className="mt-2 grid items-center gap-x-3 sm:grid-cols-[6.5rem_1fr_auto]">
+            <span>{os}</span>
+            <code className="overflow-x-auto rounded-md bg-background px-2 py-1.5 whitespace-nowrap">{command}</code>
+            <Button variant="ghost" size="quiet" onClick={() => void navigator.clipboard.writeText(command ?? '')}>Kopyala</Button>
+          </div>
+        ))}
+      </Box>
+    )
+  return null
+}
+const Box = ({ title, children }: { title: string; children: ReactNode }) => (
+  <div className="rounded-lg border-[1.5px] border-foreground bg-card px-3.5 py-2.5 text-sm"><b className="font-semibold">{title}</b>{children}</div>
+)
+
+export const ResultLinks = () => (
+  <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
+    <a href="#kampanya" className="inline-flex min-h-9 items-center underline underline-offset-4">Kampanyayı aç</a>
+    <a href="#grafana" className="inline-flex min-h-9 items-center gap-1 underline underline-offset-4">Grafana'da aç <ExternalLinkIcon aria-hidden="true" className="size-3.5" /></a>
+  </div>
+)
+
+export const History = () => (
+  <section aria-labelledby="runs">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 id="runs" className="text-lg font-semibold">Geçmiş koşular</h2>
+      <Button variant="outline">Hepsini çalıştır</Button>
+    </div>
+    <ul className="mt-2">
+      {history.map((h) => (
+        <li key={h.id} className="grid grid-cols-[1.25rem_1fr_auto] items-center gap-x-3 border-t py-2.5 hover:bg-card md:grid-cols-[1.25rem_16rem_1fr_7rem_8rem]">
+          <Mark verdict={h.verdict} />
+          <a href={`#kosu-${h.id}`} className="underline-offset-4 hover:underline">{h.name}</a>
+          <span className="text-sm text-muted-foreground max-md:col-start-2">{verdictNames[h.verdict]}: {h.note}</span>
+          <span className="text-sm text-muted-foreground max-md:hidden">{h.took}</span>
+          <span className="text-sm text-muted-foreground max-md:hidden">{h.at}</span>
+        </li>
+      ))}
+    </ul>
+  </section>
+)
+
+export const describe = (f: Fault) =>
+  [catalog[f.kind].channels && channelName[f.channel], f.kind === 'worker' && `${f.workers} worker`, `${clock(f.start)}'de`, catalog[f.kind].hasDuration && `${span(f.duration)} sürer`].filter(Boolean).join(', ')
+import { createMemoryHistory, type RouterHistory, RouterProvider } from '@tanstack/react-router'
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeAll } from 'vitest'
+import { type ScenarioName, scenarios } from '@/mocks/scenarios'
+import { playScenario } from '@/mocks/server'
+import { createAppRouter } from '@/router'
+import { server } from './server'
+
+type SentRequest = { method: string; path: string; key: string | null; body: unknown }
+/** Every request that changes something, in the order the screen sent them. */
+export const sent: SentRequest[] = []
+/** The same as "POST /launch", without the campaign's own address. */
+export const changes = () =>
+  sent.map(({ method, path }) => `${method} ${path.replace('/api/campaigns/demo', '')}`)
+
+let stop = () => {}
+
+beforeAll(() => {
+  server.events.on('request:start', ({ request }) => {
+    if (request.method === 'GET') return
+    const entry: SentRequest = {
+      method: request.method,
+      path: new URL(request.url).pathname,
+      key: request.headers.get('idempotency-key'),
+      body: null,
+    }
+    sent.push(entry)
+    void request
+      .clone()
+      .json()
+      .then((body: unknown) => {
+        entry.body = body
+      })
+  })
+})
+afterEach(() => {
+  stopScenario()
+  sent.length = 0
+})
+
+export function stopScenario() {
+  stop()
+  stop = () => {}
+}
+
+export function play(scenario: ScenarioName, startedAt?: number) {
+  stopScenario()
+  const played = playScenario(scenarios[scenario], { startedAt })
+  stop = played.stop
+  server.use(...played.handlers)
+}
+
+export function showApp(
+  path = '/campaigns/demo',
+  history: RouterHistory = createMemoryHistory({ initialEntries: [path] }),
+) {
+  const router = createAppRouter(history)
+  const { unmount } = render(<RouterProvider router={router} />)
+  return { router, unmount, user: userEvent.setup() }
+}
+
+export const button = (name: string | RegExp) => screen.findByRole('button', { name })
+
+/** Looked up anew each time: an open dialog hides the page, and a new step replaces the cards. */
+export const card = async (name: 'SMS' | 'Email' | 'Kitle') =>
+  within(await screen.findByRole('region', { name }))
+
+export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+import { FetchInterceptor } from '@mswjs/interceptors/fetch/web'
+import { defineNetwork, InterceptorSource } from 'msw/experimental'
+import { afterAll, afterEach, beforeAll } from 'vitest'
+
+/**
+ * The pretend backend of the tests. Not `setupServer`: that one answers over a fake socket, and
+ * Node's fetch throws an uncaught error when a stream is closed on it (ADR 0026).
+ */
+export const server = defineNetwork({
+  // The package types its browser and Node halves as unrelated classes.
+  sources: [new InterceptorSource({ interceptors: [new FetchInterceptor() as never] })],
+  handlers: [],
+  onUnhandledFrame: 'error',
+  context: { quiet: true },
+})
+
+beforeAll(() => server.enable())
+afterEach(() => server.resetHandlers())
+afterAll(() => server.disable())
+import '@testing-library/jest-dom/vitest'
+import { cleanup, configure } from '@testing-library/react'
+import { EventSource } from 'eventsource'
+import { afterEach } from 'vitest'
+
+// Scenarios play in real time, so waiting for the next state can take a few seconds.
+configure({ asyncUtilTimeout: 5_000 })
+afterEach(cleanup)
+
+// jsdom has none of these. It draws nothing, so scrolling has nothing to do either.
+globalThis.EventSource = class extends EventSource {
+  constructor(url: string | URL) {
+    // Unlike the browser's own, the package takes no relative address.
+    super(new URL(url, location.href))
+  }
+}
+window.matchMedia = (media) => Object.assign(new EventTarget(), { media, matches: false }) as MediaQueryList
+window.scrollTo = () => {}
+window.scrollBy = () => {}
+Element.prototype.scrollIntoView = () => {}
+import { setupWorker } from 'msw/browser'
+import { createRoot } from 'react-dom/client'
+import * as z from 'zod'
+import { ScenarioPicker } from './scenario-picker'
+import { isScenarioName, type ScenarioName, scenarios } from './scenarios'
+import { LoggedAction, playScenario } from './server'
+
+const STORAGE_KEY = 'mock-server'
+const Saved = z.object({
+  name: z.string().refine(isScenarioName),
+  startedAt: z.number(),
+  log: z.array(LoggedAction),
+})
+type Saved = { name: ScenarioName; startedAt: number; log: LoggedAction[] }
+
+function readSaved(): Saved | null {
+  try {
+    return Saved.parse(JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? 'null')) as Saved
+  } catch {
+    return null
+  }
+}
+
+const save = (value: Saved) => sessionStorage.setItem(STORAGE_KEY, JSON.stringify(value))
+
+/** ?senaryo= picks a scenario; the tab remembers it, because links inside the app drop it. */
+function currentServer(): Saved {
+  const saved = readSaved()
+  const requested = new URLSearchParams(location.search).get('senaryo')
+  if (saved && (requested === null || requested === saved.name)) return saved
+  const name = isScenarioName(requested) ? requested : 'sorunsuz-yazim'
+  const fresh = { name, startedAt: Date.now(), log: [] }
+  save(fresh)
+  return fresh
+}
+
+function play(name: ScenarioName) {
+  sessionStorage.removeItem(STORAGE_KEY)
+  const startsAtHome = name.endsWith('gecmis') || name === 'yanit-kayboldu'
+  location.assign(`${startsAtHome ? '/' : '/campaigns/demo'}?senaryo=${name}`)
+}
+
+export async function startMocks() {
+  const server = currentServer()
+  const { handlers } = playScenario(scenarios[server.name], {
+    startedAt: server.startedAt,
+    log: server.log,
+    onAction(action) {
+      server.log.push(action)
+      save(server)
+    },
+  })
+  await setupWorker(...handlers).start({ quiet: true })
+  const host = document.body.appendChild(document.createElement('div'))
+  createRoot(host).render(<ScenarioPicker current={server.name} onPick={play} />)
+}
+import { screen, within } from '@testing-library/react'
+import { http, HttpResponse } from 'msw'
+import { afterEach, expect, test, vi } from 'vitest'
+import { play, showApp } from '@/test/app'
+import { server } from '@/test/server'
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+test('home lists campaigns and shows the mode', async () => {
+  play('suruyor')
+  showApp('/')
+  expect(await screen.findByText('Test modu')).toBeVisible()
+  expect(await screen.findByText('Gönderiliyor')).toBeVisible()
+})
+
+test('campaign page follows the stream', async () => {
+  play('yarida-kalan')
+  showApp()
+  expect(
+    await screen.findByText(/Yazım yarıda kaldı, baştan yazılıyor/, {}, { timeout: 8_000 }),
+  ).toBeVisible()
+})
+
+test('unknown address and unknown campaign have their own messages', async () => {
+  play('suruyor')
+  const { unmount } = showApp('/yok')
+  expect(await screen.findByText('Sayfa bulunamadı')).toBeVisible()
+  unmount()
+  showApp('/campaigns/baska')
+  expect(await screen.findByText('Kampanya bulunamadı')).toBeVisible()
+})
+
+test('a response outside the contract shows an error instead of wrong data', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  play('suruyor')
+  server.use(http.get('/api/campaigns/:id', () => HttpResponse.json({ id: 'demo' })))
+  showApp()
+  expect(await screen.findByText('Sayfa açılamadı')).toBeVisible()
+})
+
+test('a server that is down shows loading, then an error inside the page layout', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  server.use(
+    http.get('/api/meta', () => new HttpResponse(null, { status: 502 })),
+    http.get('/api/campaigns/:id', () => new HttpResponse(null, { status: 502 })),
+  )
+  showApp()
+  expect(await screen.findByText('Yükleniyor…')).toBeVisible()
+  const main = within(screen.getByRole('main'))
+  expect(await main.findByText('Sayfa açılamadı', {}, { timeout: 8_000 })).toBeVisible()
+})
+import { screen } from '@testing-library/react'
+import type * as z from 'zod'
+import { expect, test } from 'vitest'
+import { meta } from '@/mocks/fixtures'
+import type { ScenarioName } from '@/mocks/scenarios'
+import { button, card, play, sent, showApp } from '@/test/app'
+import { Campaign, CampaignList, ErrorBody, Meta } from './schema'
+
+// Go reads the same files (D60): requests are written here, responses come from Go.
+type Files = Record<string, unknown>
+const requests: Files = import.meta.glob('../../../backend/internal/contract/testdata/api/requests/*.json', {
+  eager: true,
+  import: 'default',
+})
+const responses: Files = import.meta.glob(
+  '../../../backend/internal/contract/testdata/api/responses/*.json',
+  { eager: true, import: 'default' },
+)
+const nameOf = (path: string) => path.split('/').at(-1)!.replace('.json', '')
+const byName = (files: Files) =>
+  Object.entries(files).map(([path, body]) => [nameOf(path), body] as const)
+
+type User = ReturnType<typeof showApp>['user']
+type Send = { scenario: ScenarioName; from?: string; act: (user: User) => Promise<void> }
+
+const click = async (user: User, name: string) => user.click(await button(name))
+const clickIn = async (user: User, where: 'SMS' | 'Email' | 'Kitle', name: string) =>
+  user.click((await card(where)).getByRole('button', { name }))
+async function edit(user: User, where: 'SMS' | 'Email', texts: Record<string, string>) {
+  await click(user, 'Mesajlara geç')
+  await clickIn(user, where, 'Elle düzelt')
+  for (const [label, text] of Object.entries(texts)) {
+    const box = (await card(where)).getByLabelText(label)
+    await user.clear(box)
+    await user.click(box)
+    await user.paste(text)
+  }
+  await clickIn(user, where, 'Kaydet')
+}
+
+/** What the marketer does to send each request. */
+const sends: Record<string, Send> = {
+  create: {
+    scenario: 'sorunsuz-yazim',
+    from: '/',
+    async act(user) {
+      await click(user, meta.example_prompts[0]!.title)
+      await click(user, 'Kampanyayı hazırla')
+    },
+  },
+  'acknowledge-unsupported': {
+    scenario: 'desteklenmeyen-kosul',
+    act: (user) => click(user, 'Bu koşul olmadan devam et'),
+  },
+  audience: {
+    scenario: 'kapali-adresler',
+    act: async (user) =>
+      user.click(await screen.findByRole('switch', { name: 'Kapalı adresleri de dene' })),
+  },
+  'audience-revise': {
+    scenario: 'kapali-adresler',
+    async act(user) {
+      await clickIn(user, 'Kitle', 'Düzenleme iste')
+      await clickIn(user, 'Kitle', meta.example_instructions.audience[0]!)
+      await clickIn(user, 'Kitle', 'Gönder')
+    },
+  },
+  channels: {
+    scenario: 'kapali-adresler',
+    async act(user) {
+      await click(user, 'Mesajlara geç')
+      await user.click(screen.getByRole('switch', { name: 'SMS kanalı' }))
+    },
+  },
+  'content-generate': {
+    scenario: 'eksik-metin',
+    act: (user) => clickIn(user, 'SMS', 'Metni üret'),
+  },
+  'content-revise': {
+    scenario: 'kapali-adresler',
+    async act(user) {
+      await click(user, 'Mesajlara geç')
+      await clickIn(user, 'SMS', 'Düzenleme iste')
+      await clickIn(user, 'SMS', meta.example_instructions.sms[0]!)
+      await clickIn(user, 'SMS', 'Gönder')
+    },
+  },
+  'content-sms': {
+    scenario: 'kapali-adresler',
+    act: (user) => edit(user, 'SMS', { 'SMS metni': 'Bu hafta %15 indirim: magaza.example/sepet' }),
+  },
+  'content-email': {
+    scenario: 'kapali-adresler',
+    act: (user) =>
+      edit(user, 'Email', {
+        Başlık: 'Sepetin seni bekliyor',
+        Metin: 'Merhaba {{first_name}}, ürünlerini ayırdık.\n\nİndirim pazar günü bitiyor.',
+      }),
+  },
+  retry: { scenario: 'icerik-hatasi', act: (user) => click(user, 'Tekrar dene') },
+  launch: {
+    scenario: 'kapali-adresler',
+    async act(user) {
+      await click(user, 'Mesajlara geç')
+      await click(user, 'Kontrole geç')
+      await click(user, 'Gönderimi başlat')
+      await click(user, 'Gönder')
+    },
+  },
+  cancel: {
+    scenario: 'suruyor',
+    async act(user) {
+      await click(user, 'İptal et: SMS')
+      await click(user, 'İptal et')
+    },
+  },
+}
+
+test('every example request is sent by this screen', () => {
+  expect(byName(requests).map(([name]) => name).sort()).toEqual(Object.keys(sends).sort())
+})
+
+test.each(byName(requests))('request: %s', async (name, example) => {
+  const { scenario, from, act } = sends[name]!
+  play(scenario)
+  const { user } = showApp(from)
+  await screen.findByRole('heading', { level: 1 })
+  await act(user)
+  await expect.poll(() => sent.map(({ body }) => body)).toEqual([example])
+})
+
+const schemas: [prefix: string, z.ZodType][] = [
+  ['campaigns', CampaignList],
+  ['campaign-', Campaign],
+  ['meta-', Meta],
+  ['error-', ErrorBody],
+]
+
+if (Object.keys(responses).length === 0) test.todo('responses: Go has written no examples yet')
+else
+  test.each(byName(responses))('response: %s', (name, example) => {
+    const schema = schemas.find(([prefix]) => name.startsWith(prefix))?.[1]
+    // Unknown fields are dropped while parsing, so a difference means the two sides disagree.
+    expect(schema?.parse(example)).toEqual(example)
+  })
+import { Link } from '@tanstack/react-router'
+import type { CampaignList } from '@/api/schema'
+import { channelNames, formatDate, formatNumber } from '@/lib/messages'
+import { campaignStatusNames } from '@/lib/status-names'
+
+const describeChannels = (channels: CampaignList[number]['channels']) =>
+  channels
+    .map(({ channel, target }) =>
+      target === null ? channelNames[channel] : `${channelNames[channel]} ${formatNumber(target)}`,
+    )
+    .join(', ')
+
+export function History({ campaigns }: { campaigns: CampaignList }) {
+  return (
+    <section aria-labelledby="history-title">
+      <h2 id="history-title" className="text-lg font-semibold">
+        Geçmiş kampanyalar
+      </h2>
+      {campaigns.length === 0 ? (
+        <p className="mt-2 border-t py-3 text-muted-foreground">
+          Henüz kampanyan yok. Hazırladığın kampanyalar burada durur.
+        </p>
+      ) : (
+        <ul className="mt-2">
+          {campaigns.map(({ id, prompt, status, created_at, channels, first_attempts_done }) => (
+            <li
+              key={id}
+              className="relative grid grid-cols-[1fr_auto] items-baseline gap-x-5 gap-y-1 border-t py-3 hover:bg-card md:grid-cols-[8.5rem_minmax(0,1fr)_12.5rem_8.5rem]"
+            >
+              <b className="font-semibold">
+                {first_attempts_done ? 'Ana gönderim bitti' : campaignStatusNames[status]}
+              </b>
+              <Link
+                to="/campaigns/$id"
+                params={{ id }}
+                className="col-span-full row-start-2 line-clamp-2 wrap-anywhere after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:outline-ring md:col-span-1 md:row-start-1 md:col-start-2"
+              >
+                {prompt}
+              </Link>
+              <span className="col-span-full row-start-3 text-sm text-muted-foreground md:col-span-1 md:col-start-3 md:row-start-1">
+                {describeChannels(channels)}
+              </span>
+              <time dateTime={created_at} className="text-sm text-muted-foreground md:col-start-4 md:row-start-1">
+                {formatDate(created_at)}
+              </time>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+import { Link } from '@tanstack/react-router'
+import type { CampaignList } from '@/api/schema'
+import { channelNames, formatDate, formatNumber } from '@/lib/messages'
+import { campaignStatusNames } from '@/lib/status-names'
+
+const describeChannels = (channels: CampaignList[number]['channels']) =>
+  channels
+    .map(({ channel, target }) =>
+      target === null ? channelNames[channel] : `${channelNames[channel]} ${formatNumber(target)}`,
+    )
+    .join(', ')
+
+export function History({ campaigns }: { campaigns: CampaignList }) {
+  return (
+    <section aria-labelledby="history-title">
+      <h2 id="history-title" className="text-lg font-semibold">
+        Geçmiş kampanyalar
+      </h2>
+      {campaigns.length === 0 ? (
+        <p className="mt-2 border-t py-3 text-muted-foreground">
+          Henüz kampanyan yok. Hazırladığın kampanyalar burada durur.
+        </p>
+      ) : (
+        <ul className="mt-2">
+          {campaigns.map(({ id, prompt, status, created_at, channels, first_attempts_done }) => (
+            <li
+              key={id}
+              className="relative grid grid-cols-[1fr_auto] items-baseline gap-x-5 gap-y-1 border-t py-3 hover:bg-card md:grid-cols-[8.5rem_minmax(0,1fr)_12.5rem_8.5rem]"
+            >
+              <b className="font-semibold">
+                {first_attempts_done ? 'Ana gönderim bitti' : campaignStatusNames[status]}
+              </b>
+              <Link
+                to="/campaigns/$id"
+                params={{ id }}
+                className="col-span-full row-start-2 line-clamp-2 wrap-anywhere after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:outline-ring md:col-span-1 md:row-start-1 md:col-start-2"
+              >
+                {prompt}
+              </Link>
+              <span className="col-span-full row-start-3 text-sm text-muted-foreground md:col-span-1 md:col-start-3 md:row-start-1">
+                {describeChannels(channels)}
+              </span>
+              <time dateTime={created_at} className="text-sm text-muted-foreground md:col-start-4 md:row-start-1">
+                {formatDate(created_at)}
+              </time>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+import { Button as ButtonPrimitive } from "@base-ui/react/button"
+import { cva, type VariantProps } from "class-variance-authority"
+import { cn } from "cn"
+
+const buttonVariants = cva(
+  "group/button inline-flex shrink-0 items-center justify-center rounded-lg border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-[transform,background-color] duration-150 ease-[cubic-bezier(.23,1,.32,1)] select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring active:not-disabled:scale-[.97] disabled:cursor-not-allowed disabled:border-border disabled:bg-disabled disabled:text-muted-foreground motion-reduce:transition-none aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  {
+    variants: {
+      variant: {
+        default: "bg-primary text-primary-foreground hover:not-disabled:bg-primary/85",
+        outline:
+          "border-foreground bg-background hover:not-disabled:bg-muted aria-expanded:bg-muted aria-expanded:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
+        secondary:
+          "bg-secondary text-secondary-foreground hover:bg-[color-mix(in_oklch,var(--secondary),var(--foreground)_5%)] aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
+        ghost:
+          "hover:not-disabled:bg-disabled aria-expanded:bg-disabled disabled:border-transparent disabled:bg-transparent dark:hover:bg-muted/50",
+        destructive:
+          "bg-destructive/10 text-destructive hover:bg-destructive/20 focus-visible:border-destructive/40 focus-visible:ring-destructive/20 dark:bg-destructive/20 dark:hover:bg-destructive/30 dark:focus-visible:ring-destructive/40",
+        link: "text-primary underline-offset-4 hover:underline",
+      },
+      size: {
+        default:
+          "min-h-11 gap-2 px-4.5 py-2 text-base",
+        xs: "h-6 gap-1 rounded-[min(var(--radius-md),10px)] px-2 text-xs in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3",
+        sm: "h-7 gap-1 rounded-[min(var(--radius-md),12px)] px-2.5 text-[0.8rem] in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3.5",
+        quiet: "min-h-10 gap-1.5 px-2 text-sm pointer-coarse:min-h-11",
+        lg: "h-9 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2",
+        icon: "size-8",
+        "icon-xs":
+          "size-6 rounded-[min(var(--radius-md),10px)] in-data-[slot=button-group]:rounded-lg [&_svg:not([class*='size-'])]:size-3",
+        "icon-sm":
+          "size-7 rounded-[min(var(--radius-md),12px)] in-data-[slot=button-group]:rounded-lg",
+        "icon-lg": "size-9",
+      },
+    },
+    defaultVariants: {
+      variant: "default",
+      size: "default",
+    },
+  }
+)
+
+function Button({
+  className,
+  variant = "default",
+  size = "default",
+  ...props
+}: ButtonPrimitive.Props & VariantProps<typeof buttonVariants>) {
+  return (
+    <ButtonPrimitive
+      data-slot="button"
+      className={cn(buttonVariants({ variant, size, className }))}
+      {...props}
+    />
+  )
+}
+
+export { Button, buttonVariants }
+import * as React from "react"
+import { cva, type VariantProps } from "class-variance-authority"
+import { cn } from "cn"
+
+const alertVariants = cva(
+  "group/alert relative grid w-full gap-0.5 rounded-lg border px-2.5 py-2 text-left text-sm has-data-[slot=alert-action]:relative has-data-[slot=alert-action]:pr-18 has-[>svg]:grid-cols-[auto_1fr] has-[>svg]:gap-x-2 *:[svg]:row-span-2 *:[svg]:translate-y-0.5 *:[svg]:text-current *:[svg:not([class*='size-'])]:size-4",
+  {
+    variants: {
+      variant: {
+        default: "bg-card text-card-foreground",
+        destructive:
+          "bg-card text-destructive *:data-[slot=alert-description]:text-destructive/90 *:[svg]:text-current",
+      },
+    },
+    defaultVariants: {
+      variant: "default",
+    },
+  }
+)
+
+function Alert({
+  className,
+  variant,
+  ...props
+}: React.ComponentProps<"div"> & VariantProps<typeof alertVariants>) {
+  return (
+    <div
+      data-slot="alert"
+      role="alert"
+      className={cn(alertVariants({ variant }), className)}
+      {...props}
+    />
+  )
+}
+
+function AlertTitle({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="alert-title"
+      className={cn(
+        "font-medium group-has-[>svg]/alert:col-start-2 [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function AlertDescription({
+  className,
+  ...props
+}: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="alert-description"
+      className={cn(
+        "text-sm text-balance text-muted-foreground md:text-pretty [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground [&_p:not(:last-child)]:mb-4",
+        className
+      )}
+      {...props}
+    />
+  )
+}
+
+function AlertAction({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="alert-action"
+      className={cn("absolute top-2 right-2", className)}
+      {...props}
+    />
+  )
+}
+
+export { Alert, AlertTitle, AlertDescription, AlertAction }
+import { Alert, AlertDescription, AlertTitle } from './ui/alert'
+
+const time = new Intl.DateTimeFormat('tr-TR', { timeStyle: 'medium' })
+
+type Props = { lost: boolean; contractBroken: boolean; updatedAt: number; sending: boolean }
+
+export function ConnectionNotice({ lost, contractBroken, updatedAt, sending }: Props) {
+  if (!lost && !contractBroken) return null
+  const lastUpdate = `Ekrandaki bilgiler ${time.format(updatedAt)} itibarıyla.`
+  return (
+    <Alert role={undefined} className="mx-auto w-[calc(100%-2rem)] max-w-300">
+      {/* Only this is read aloud: the time below changes with every poll. */}
+      <AlertTitle role="status">
+        {lost ? 'Bağlantı koptu, yeniden bağlanılıyor' : 'Yeni bilgiler okunamadı'}
+      </AlertTitle>
+      <AlertDescription>
+        {sending ? 'Gönderim bu ekrandan bağımsız sürer. ' : null}
+        {lost ? lastUpdate : `Sunucudan beklenmeyen bir yanıt geldi. ${lastUpdate}`}
+      </AlertDescription>
+    </Alert>
+  )
+}
+import { screen, waitFor, within } from '@testing-library/react'
+import { http, HttpResponse } from 'msw'
+import { sse } from 'msw/sse'
+import { afterEach, expect, test, vi } from 'vitest'
+import type { Campaign } from '@/api/schema'
+import { ApiError } from '@/api/client'
+import { deliveryStatuses, formatDuration, reasonLines } from '@/lib/delivery'
+import { generationError, requestError } from '@/lib/messages'
+import { campaign, delivery, email, fromNow, sms } from '@/mocks/fixtures'
+import { type ScenarioName, scenarios } from '@/mocks/scenarios'
+import { button, card, changes, play, showApp, sleep } from '@/test/app'
+import { server } from '@/test/server'
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+function open(scenario: ScenarioName) {
+  play(scenario)
+  return showApp()
+}
+
+const findDialog = async () => within(await screen.findByRole('alertdialog'))
+/** The dialog is open and Enter would cancel it. */
+async function dialogOnCancel() {
+  const dialog = await findDialog()
+  await waitFor(() => expect(dialog.getByRole('button', { name: 'Vazgeç' })).toHaveFocus())
+  return dialog
+}
+const dialogGone = () =>
+  waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+
+/** Serves states by hand. */
+function openWith(first: Campaign) {
+  let current = first
+  const clients = new Set<(state: Campaign) => void>()
+  server.use(
+    http.get('/api/campaigns/:id', () => HttpResponse.json(current)),
+    http.get('/api/meta', () => new HttpResponse(null, { status: 404 })),
+    sse<{ state: string }>('/api/campaigns/:id/events', ({ client }) => {
+      const send = (state: Campaign) => client.send({ event: 'state', data: JSON.stringify(state) })
+      clients.add(send)
+      send(current)
+    }),
+  )
+  const push = (state: Campaign) => {
+    current = state
+    for (const send of clients) send(state)
+  }
+  return { push }
+}
+
+const inTime = (state: Campaign, ms: number): Campaign => ({
+  ...state,
+  server_time: new Date(Date.now() + ms).toISOString(),
+})
+
+const readSums = () =>
+  [...document.querySelectorAll('section')].map((section) =>
+    [...section.querySelectorAll('[data-count]')].reduce(
+      (sum, el) => sum + Number(el.textContent?.replaceAll('.', '')),
+      0,
+    ),
+  )
+
+const names = Object.entries(scenarios)
+  .filter(([, { group }]) => group === 'Takip')
+  .map(([name]) => name as ScenarioName)
+
+test.each(names)('%s opens', async (name) => {
+  open(name)
+  expect(await screen.findByRole('heading', { level: 1 })).toBeVisible()
+})
+
+test('the numbers add up to the target after every update', async () => {
+  open('suruyor')
+  await (await card('SMS')).findByText('Teslim edildi')
+  const seen: string[] = []
+  const wrong: number[][] = []
+  const check = () => {
+    const sums = readSums()
+    seen.push(document.querySelector('[data-count=delivered]')?.textContent ?? '')
+    if (sums.join() !== '3000,5000') wrong.push(sums)
+  }
+  check()
+  const observer = new MutationObserver(check)
+  observer.observe(document.body, { subtree: true, childList: true, characterData: true })
+  await sleep(5_000)
+  observer.disconnect()
+  expect(wrong).toEqual([])

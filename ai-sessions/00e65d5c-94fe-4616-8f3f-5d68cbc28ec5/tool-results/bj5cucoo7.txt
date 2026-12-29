@@ -1,0 +1,853 @@
+package scenario
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// database reads the application's tables directly: a run must see what happens while api is dead.
+type database struct{ pool *pgxpool.Pool }
+
+// databasePatience is shorter than the pause between two reads would feel: Postgres dies during runs,
+// and a connection to a killed container hangs.
+const databasePatience = 3 * time.Second
+
+func openDatabase(ctx context.Context, url string) (*database, error) {
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, errors.New("invalid database url") // pgx's message may hold the password
+	}
+	const maxConns = 5
+	cfg.MaxConns, cfg.ConnConfig.ConnectTimeout = maxConns, databasePatience
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("creating pool: %w", err)
+	}
+	return &database{pool: pool}, nil
+}
+
+// isBusy tells whether a campaign is being prepared or sent, or has a call of the AI running.
+func (d *database) isBusy(ctx context.Context) (isBusy bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, databasePatience)
+	defer cancel()
+	err = d.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM campaigns WHERE status IN ('queued', 'sending'))
+		OR EXISTS (SELECT 1 FROM ai_calls WHERE status IN ('queued', 'running'))`).Scan(&isBusy)
+	if err != nil {
+		return false, fmt.Errorf("looking for running campaigns: %w", err)
+	}
+	return isBusy, nil
+}
+
+// owner reads who started the campaign. It reports false when there is no such campaign.
+func (d *database) owner(ctx context.Context, id domain.CampaignID) (owner domain.OwnerID, isFound bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, databasePatience)
+	defer cancel()
+	var text string
+	err = d.pool.QueryRow(ctx, "SELECT owner_id::text FROM campaigns WHERE id = $1", id.String()).Scan(&text)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return owner, false, nil
+	}
+	if err == nil {
+		err = owner.UnmarshalText([]byte(text))
+	}
+	if err != nil {
+		return owner, false, fmt.Errorf("reading the owner of a campaign: %w", err)
+	}
+	return owner, true, nil
+}
+
+// snapshot is the run's campaign at one moment.
+type snapshot struct {
+	at       time.Time
+	status   domain.CampaignStatus // empty before the campaign exists
+	version  int64
+	ai       generation // the newest one
+	channels []channelNumbers
+	// open is the number of people without a final result, and unread the results not applied yet.
+	open, unread int
+}
+
+type generation struct {
+	id     string
+	status domain.GenerationStatus
+	runs   int
+}
+
+func (s snapshot) isLaunched() bool {
+	return s.status == domain.CampaignQueued || s.status == domain.CampaignSending || s.status == domain.CampaignCompleted
+}
+
+func (s snapshot) isReady() bool {
+	return s.status == domain.CampaignReady && s.ai.status == domain.GenerationSucceeded
+}
+
+// numbers are the counters of the campaign when they were last read.
+type numbers struct {
+	ReadAt   time.Time        `json:"read_at"`
+	Channels []channelNumbers `json:"channels"`
+}
+
+type channelNumbers struct {
+	Channel      domain.Channel       `json:"channel"`
+	Status       domain.ChannelStatus `json:"status"`
+	Target       int64                `json:"target"`
+	Counts       counts               `json:"counts"`
+	Wait         *wait                `json:"wait"`
+	CancelReason *domain.CancelReason `json:"cancel_reason"`
+}
+
+// counts always add up to the target.
+type counts struct {
+	Delivered   int64 `json:"delivered"`
+	Awaiting    int64 `json:"awaiting"`
+	Pending     int64 `json:"pending"`
+	Retry       int64 `json:"retry"`
+	Skipped     int64 `json:"skipped"`
+	Failed      int64 `json:"failed"`
+	Unconfirmed int64 `json:"unconfirmed"`
+}
+
+type wait struct {
+	Reason domain.PauseReason `json:"reason"`
+	Until  time.Time          `json:"until"`
+}
+
+// read looks at everything in one round trip.
+func (d *database) read(ctx context.Context, id domain.CampaignID) (s snapshot, err error) {
+	ctx, cancel := context.WithTimeout(ctx, databasePatience)
+	defer cancel()
+	batch := &pgx.Batch{}
+	batch.Queue(`SELECT now(), c.status, c.version, a.id::text, a.status, a.runs
+			FROM campaigns c, LATERAL (SELECT * FROM ai_calls WHERE campaign_id = c.id 
+				ORDER BY created_at DESC, id DESC LIMIT 1) a WHERE c.id = $1`, id.String()).
+		QueryRow(func(row pgx.Row) error {
+			err := row.Scan(&s.at, &s.status, &s.version, &s.ai.id, &s.ai.status, &s.ai.runs)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		})
+	batch.Queue(`SELECT c.channel, c.status, c.target_count, c.cancel_reason,
+			coalesce(sum(s.count) FILTER (WHERE s.status = 'delivered'), 0)::bigint,
+			coalesce(sum(s.count) FILTER (WHERE s.status IN ('sending', 'unknown', 'provider_sent')), 0)::bigint,
+			coalesce(sum(s.count) FILTER (WHERE s.status = 'pending' AND s.reason = ''), 0)::bigint,
+			coalesce(sum(s.count) FILTER (WHERE s.status = 'pending' AND s.reason = 'retry'), 0)::bigint,
+			coalesce(sum(s.count) FILTER (WHERE s.status = 'skipped'), 0)::bigint,
+			coalesce(sum(s.count) FILTER (WHERE s.status = 'failed'), 0)::bigint,
+			coalesce(sum(s.count) FILTER (WHERE s.status = 'unconfirmed'), 0)::bigint,
+			p.pause_reason, p.paused_until
+		FROM campaign_channels c LEFT JOIN campaign_stats s USING (campaign_id, channel)
+			LEFT JOIN channel_state p ON p.channel = c.channel AND p.paused_until > now()
+		WHERE c.campaign_id = $1 GROUP BY c.campaign_id, c.channel, p.channel ORDER BY c.channel DESC`, id.String()).
+		Query(func(rows pgx.Rows) error {
+			for rows.Next() {
+				var c channelNumbers
+				var reason *domain.PauseReason
+				var until *time.Time
+				if err := rows.Scan(&c.Channel, &c.Status, &c.Target, &c.CancelReason, &c.Counts.Delivered,
+					&c.Counts.Awaiting, &c.Counts.Pending, &c.Counts.Retry, &c.Counts.Skipped, &c.Counts.Failed,
+					&c.Counts.Unconfirmed, &reason, &until); err != nil {
+					return err
+				}
+				if reason != nil && until != nil && c.Status == domain.ChannelSending {
+					c.Wait = &wait{Reason: *reason, Until: *until}
+				}
+				s.channels = append(s.channels, c)
+			}
+			return rows.Err()
+		})
+	batch.Queue(`SELECT count(*) FILTER (WHERE d.status IN ('pending', 'sending', 'unknown', 'provider_sent')),
+			count(*) FILTER (WHERE EXISTS (SELECT 1 FROM webhook_events e WHERE e.delivery_id = d.id AND e.processed_at IS NULL))
+		FROM deliveries d WHERE d.campaign_id = $1`, id.String()).
+		QueryRow(func(row pgx.Row) error { return row.Scan(&s.open, &s.unread) })
+	if err := d.pool.SendBatch(ctx, batch).Close(); err != nil {
+		return snapshot{}, fmt.Errorf("reading the campaign of the run: %w", err)
+	}
+	return s, nil
+}
+package scenario
+
+import (
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+const (
+	sms   = domain.SMS
+	email = domain.Email
+)
+
+// arrive adds a request that the provider got so long after the launch.
+func (e *evidence) arrive(batch domain.BatchID, after time.Duration, answer string) {
+	e.requests = append(e.requests, arrival{Channel: sms, Batch: batch, At: e.zero.Add(after), Answer: answer})
+}
+
+// hit builds evidence with one fault and lets the test add what the fault did.
+func hit(f Fault, do func(*evidence, Fault)) func() (*evidence, Fault) {
+	return func() (*evidence, Fault) {
+		e := soundEvidence()
+		f.ID = "f"
+		e.faults, e.zero = []Fault{f}, e.records[0].AcceptedAt.Add(-2050*time.Millisecond)
+		e.lastEnd = lastEnd(e.faults, e.zero)
+		e.facts = map[string]faultFacts{"f": {ID: "f", Effects: 1}}
+		do(e, f)
+		return e, f
+	}
+}
+
+func setPeople(e *evidence, people ...int) {
+	facts := e.facts["f"]
+	for _, i := range people {
+		facts.People = append(facts.People, e.people[i].ID)
+	}
+	e.facts["f"] = facts
+}
+
+func outage(kind string) func() (*evidence, Fault) {
+	return hit(Fault{Kind: kind, Channel: sms, Seconds: 30}, func(e *evidence, _ Fault) {
+		e.arrive(domain.NewBatchID(), 5*time.Second, kind)
+		e.arrive(domain.NewBatchID(), 60*time.Second, answerAccepted)
+		e.waits = []waitSeen{{Channel: sms, Reason: "auth", At: e.zero.Add(6 * time.Second)}}
+	})
+}
+
+// faultCases hold, for every promise of a fault, evidence that keeps it and changes that break it. A
+// promise that nothing can break would always be kept.
+var faultCases = map[string]struct {
+	sound  func() (*evidence, Fault)
+	want   string // empty: kept
+	breaks map[string]func(*evidence)
+}{
+	promiseNobodyFailed: {outage(unavailable), "", map[string]func(*evidence){
+		"gave up": func(e *evidence) {
+			e.people[0].Status, e.people[0].Reason = domain.Failed, string(domain.UnknownOutcome)
+		},
+		"took a refusal": func(e *evidence) {
+			e.people[0].Status, e.people[0].Reason = domain.Failed, string(domain.RecipientRejected)
+		},
+	}},
+	promiseWaitsAsAsked: {hit(Fault{Kind: rateLimited, Channel: sms, Seconds: 30}, func(e *evidence, _ Fault) {
+		e.arrive(domain.NewBatchID(), time.Second, rateLimited)
+		e.requests[0].RetryAt = new(e.zero.Add(3 * time.Second))
+		e.arrive(domain.NewBatchID(), 3*time.Second, answerAccepted)
+	}), "", map[string]func(*evidence){
+		"came back too early": func(e *evidence) { e.requests[1].At = e.zero.Add(2 * time.Second) },
+	}},
+	promiseResumes: {outage(unavailable), "", map[string]func(*evidence){
+		"too late": func(e *evidence) { e.requests[1].At = e.zero.Add(131 * time.Second) },
+		"never":    func(e *evidence) { e.requests, e.stats[0].Counts.Pending = e.requests[:1], 1 },
+	}},
+	promiseWaitsOpenly: {outage(unauthorized), "", map[string]func(*evidence){
+		"cancelled": func(e *evidence) { e.stats[0].CancelReason = new(domain.CancelledRejected) },
+		"silent":    func(e *evidence) { e.waits = nil },
+	}},
+	promiseFoundByAsking: {hit(Fault{Kind: noReply, Channel: sms, Seconds: 30}, func(e *evidence, _ Fault) {
+		e.arrive(e.records[0].Batch, 2*time.Second, noReply)
+		e.questions = []question{{Channel: sms, Batch: e.records[0].Batch, At: e.zero.Add(20 * time.Second), Found: 1}}
+	}), "", map[string]func(*evidence){
+		"not asked": func(e *evidence) { e.questions = nil },
+		"not found": func(e *evidence) { e.questions[0].Found = 0 },
+	}},
+	promiseResultsFound: {hit(Fault{Kind: webhookLost, Channel: sms, Seconds: 30}, func(e *evidence, _ Fault) {
+		e.arrive(e.records[0].Batch, 2*time.Second, answerAccepted)
+		e.questions = []question{{Channel: sms, Batch: e.records[0].Batch, At: e.zero.Add(30 * time.Second), Found: 1}}
+		e.firstChecks = []firstCheck{{Channel: sms, People: 1, ShortestMS: 300_000, LongestMS: 300_000}}
+	}), "", map[string]func(*evidence){
+		"not asked":                func(e *evidence) { e.questions = nil },
+		"planned to ask early":     func(e *evidence) { e.firstChecks[0].ShortestMS = 60_000 },
+		"planned to ask late":      func(e *evidence) { e.firstChecks[0].LongestMS = 900_000 },
+		"asked as if it was email": func(e *evidence) { e.firstChecks[0].ShortestMS, e.firstChecks[0].LongestMS = 900_000, 900_000 },
+	}},
+	promiseAtMostThree: {hit(Fault{Kind: tooLate, Channel: sms, Seconds: 30}, func(e *evidence, _ Fault) {
+		e.arrive(e.records[0].Batch, 2*time.Second, tooLate)
+		e.records = append(e.records, e.records[0], e.records[0])
+	}), knownLimit, map[string]func(*evidence){
+		"a fourth message": func(e *evidence) { e.records = append(e.records, e.records[0]) },
+		"no final state":   func(e *evidence) { e.people[0].Status = domain.Unknown },
+	}},
+	promiseOnlyTheyFail: {hit(Fault{Kind: refusedPeople, Channel: sms}, func(e *evidence, _ Fault) {
+		e.people[2].Reason = string(domain.RecipientRejected)
+		e.records = slices.Delete(e.records, 2, 3)
+		e.refused = []domain.DeliveryID{e.people[2].ID}
+		setPeople(e, 2)
+	}), "", map[string]func(*evidence){
+		"another reason": func(e *evidence) { e.people[2].Reason = string(domain.Landline) },
+		"not failed":     func(e *evidence) { e.people[2].Status = domain.Skipped },
+	}},
+	promiseOnlyThisChannel: {hit(Fault{Kind: refusedCampaign, Channel: sms}, func(e *evidence, _ Fault) {
+		e.stats[0].Status, e.stats[0].CancelReason = domain.ChannelCancelled, new(domain.CancelledRejected)
+		e.stats = append(e.stats, channelNumbers{Channel: email, Status: domain.ChannelCompleted})
+		e.shown = slices.Clone(e.stats)
+	}), "", map[string]func(*evidence){
+		"went on":            func(e *evidence) { e.stats[0].Status = domain.ChannelCompleted },
+		"wrong reason":       func(e *evidence) { e.stats[0].CancelReason = new(domain.CancelledContent) },
+		"both are cancelled": func(e *evidence) { e.stats[1].Status = domain.ChannelCancelled },
+	}},
+	promiseSpacedRetries: {hit(Fault{Kind: phoneOff, Channel: sms}, func(e *evidence, _ Fault) { setPeople(e, 1) }), "", map[string]func(*evidence){
+		"too early": func(e *evidence) { e.records[3].AcceptedAt = e.records[1].AcceptedAt.Add(4 * time.Second) },
+		"a fourth repeat": func(e *evidence) {
+			for i := range 3 {
+				again := e.records[3]
+				again.AcceptedAt = again.AcceptedAt.Add(time.Duration(i+1) * 30 * time.Second)
+				e.records = append(e.records, again)
+			}
+		},
+		"the others wait": func(e *evidence) { e.records[2].AcceptedAt = e.records[0].AcceptedAt.Add(11 * time.Second) },
+	}},
+	promiseNotRepeated: {hit(Fault{Kind: landline, Channel: sms}, func(e *evidence, _ Fault) {
+		setPeople(e, 2)
+		e.blocked = []domain.DeliveryID{e.people[2].ID}
+	}), "", map[string]func(*evidence){
+		"repeated":            func(e *evidence) { e.records = append(e.records, e.records[2]) },
+		"the address is open": func(e *evidence) { e.blocked = nil },
+	}},
+	promiseConsentCloses: {hit(Fault{Kind: stopReply, Channel: sms}, func(e *evidence, _ Fault) { setPeople(e, 0) }), "", map[string]func(*evidence){
+		"stays open":     func(e *evidence) { e.consents = e.consents[1:] },
+		"only opened":    func(e *evidence) { e.consents[0].Allowed = true },
+		"of another one": func(e *evidence) { e.consents[0].Delivery = e.people[1].ID },
+	}},
+	promiseWaitsAMinute: {hit(Fault{Kind: unknownError, Channel: sms}, func(e *evidence, _ Fault) {
+		e.records[0].Status, e.records[0].ErrorCode = domain.ResultUndelivered, "39999"
+		e.people[0].Status, e.people[0].Reason = domain.Failed, string(domain.UnrecognizedError)
+		e.arrive(e.records[0].Batch, 2*time.Second, answerAccepted)
+		e.arrive(e.records[2].Batch, 3*time.Second, answerAccepted)
+		e.arrive(e.records[3].Batch, 64*time.Second, answerAccepted)
+	}), "", map[string]func(*evidence){
+		"went on": func(e *evidence) { e.requests[2].At = e.zero.Add(30 * time.Second) },
+	}},
+	promiseCountedOnce: {hit(Fault{Kind: webhookTwice, Channel: sms, Seconds: 30}, func(*evidence, Fault) {}), "", map[string]func(*evidence){
+		"counted twice":        func(e *evidence) { e.people[0].Attempts = 2 },
+		"a repeat not counted": func(e *evidence) { e.people[1].Attempts = 1 },
+	}},
+	promiseClosingStops: {hit(Fault{Kind: consentClosed, Channel: sms}, func(e *evidence, _ Fault) {
+		e.closings = []closing{{Fault: "f", Delivery: e.people[3].ID, At: e.zero.Add(time.Second)}}
+	}), "", map[string]func(*evidence){
+		"still waits": func(e *evidence) { e.people[3].Status, e.people[3].Reason = domain.Pending, "" },
+		"another end": func(e *evidence) { e.people[3].Reason = string(domain.AddressBlocked) },
+	}},
+}
+
+func verdictOf(e *evidence, name string) verdict {
+	list := judge(e)
+	return list[slices.IndexFunc(list, func(v verdict) bool { return v.Promise == name && v.Fault == "f" })]
+}
+
+func TestJudge_EveryFaultPromiseCanBreak(t *testing.T) {
+	t.Parallel()
+	for name := range faultJudges {
+		tt, isKnown := faultCases[name]
+		if !isKnown || len(tt.breaks) == 0 {
+			t.Errorf("no evidence breaks %s", name)
+			continue
+		}
+		want := kept
+		if tt.want != "" {
+			want = tt.want
+		}
+		e, _ := tt.sound()
+		if v := verdictOf(e, name); v.Result != want {
+			t.Errorf("%s with sound evidence: %+v", name, v)
+		}
+		for what, breakIt := range tt.breaks {
+			e, _ := tt.sound()
+			breakIt(e)
+			if v := verdictOf(e, name); v.Result != broken {
+				t.Errorf("%s, %s: %+v", name, what, v)
+			}
+		}
+		// The common promises do not object to what the fault rightly did.
+		if e, _ := tt.sound(); worst(judge(e)) != want && name != promiseResumes {
+			t.Errorf("%s: %+v", name, judge(e))
+		}
+	}
+	for _, s := range specs {
+		if len(s.promises) == 0 {
+			t.Errorf("%s promises nothing", s.kind)
+		}
+		for _, p := range s.promises {
+			if faultJudges[p] == nil {
+				t.Errorf("nobody judges %s", p)
+			}
+		}
+	}
+}
+
+func TestJudge_FaultWithoutEffectProvesNothing(t *testing.T) {
+	t.Parallel()
+	for name, tt := range faultCases {
+		e, f := tt.sound()
+		if !f.spec().ofProvider {
+			e.closings = nil
+		}
+		e.facts = map[string]faultFacts{}
+		if v := verdictOf(e, name); v.Result != untested || v.Reason != untestedNoEffect {
+			t.Errorf("%s: %+v", name, v)
+		}
+	}
+	// It came when everybody had been served.
+	e, _ := outage(unavailable)()
+	e.requests = e.requests[:1]
+	if v := verdictOf(e, promiseResumes); v.Result != untested || v.Reason != untestedNobodyLeft {
+		t.Errorf("%+v", v)
+	}
+	// Later batches had already proved that the text is fine, so nothing has to wait.
+	e, _ = faultCases[promiseWaitsAMinute].sound()
+	e.requests[0].Batch, e.requests[1].Batch = e.requests[1].Batch, e.requests[0].Batch
+	e.requests[2].At = e.zero.Add(5 * time.Second)
+	if v := verdictOf(e, promiseWaitsAMinute); v.Result != untested || v.Reason != untestedNotFirst {
+		t.Errorf("%+v", v)
+	}
+}
+
+// Whoever failed because we gave up is judged by the fault that caused it, but only where it was.
+func TestJudge_GivingUpIsNotLost(t *testing.T) {
+	t.Parallel()
+	e, _ := outage(unavailable)()
+	faultCases[promiseNobodyFailed].breaks["gave up"](e)
+	if p, _ := nobodyLost(e); p.Broken != 0 {
+		t.Errorf("%+v", p)
+	}
+	e.faults[0].Channel = email
+	if p, _ := nobodyLost(e); p.Broken != 1 {
+		t.Errorf("another channel: %+v", p)
+	}
+}
+
+func TestCheck_RefusesWhatNobodyCouldJudge(t *testing.T) {
+	t.Parallel()
+	one := func(kind string, channel domain.Channel, at, seconds int) []Fault {
+		return []Fault{{ID: "a", Kind: kind, Channel: channel, At: at, Seconds: seconds}}
+	}
+	with := func(kind string, channel domain.Channel, at, seconds int, more ...Fault) []Fault {
+		return append(one(kind, channel, at, seconds), more...)
+	}
+	for name, tt := range map[string]struct {
+		faults []Fault
+		code   string
+	}{
+		"nothing":               {nil, ""},
+		"unknown":               {one("x", sms, 0, 0), "unknown_fault"},
+		"wrong channel":         {one(phoneOff, email, 0, 0), "fault_not_on_channel"},
+		"no channel":            {one(rateLimited, "", 0, 30), "fault_not_on_channel"},
+		"a channel too many":    {one(unreachable, sms, 0, 30), "fault_not_on_channel"},
+		"odd duration":          {one(rateLimited, sms, 0, 31), "duration_not_allowed"},
+		"no duration":           {one(rateLimited, sms, 0, 0), "duration_not_allowed"},
+		"duration not possible": {one(phoneOff, sms, 0, 30), "duration_not_allowed"},
+		"before the launch":     {one(rateLimited, sms, -1, 30), "start_not_allowed"},
+		"after the end":         {one(rateLimited, sms, 301, 30), "start_not_allowed"},
+		"unreachable and an answer": {with(unreachable, "", 0, 30, Fault{ID: "b", Kind: unavailable, Channel: email, At: 29, Seconds: 30}),
+			conflictUnreachable},
+		"one after the other": {with(unreachable, "", 0, 30, Fault{ID: "b", Kind: unavailable, Channel: email, At: 30, Seconds: 30}), ""},
+		"unreachable and refused people": {with(refusedPeople, sms, 0, 0, Fault{ID: "b", Kind: unreachable, At: 60, Seconds: 30}),
+			conflictUnreachable},
+		"closed twice":        {with(refusedText, sms, 0, 0, Fault{ID: "b", Kind: refusedCampaign, Channel: sms, At: 200}), conflictTwoClosers},
+		"both closed":         {with(refusedText, sms, 0, 0, Fault{ID: "b", Kind: refusedCampaign, Channel: email}), ""},
+		"the same twice":      {with(rateLimited, sms, 0, 30, Fault{ID: "b", Kind: rateLimited, Channel: sms, At: 10, Seconds: 30}), conflictSameTwice},
+		"the same later":      {with(rateLimited, sms, 0, 30, Fault{ID: "b", Kind: rateLimited, Channel: sms, At: 30, Seconds: 30}), ""},
+		"lost and late":       {with(webhookLost, sms, 0, 30, Fault{ID: "b", Kind: webhookLate, Channel: sms, At: 60, Seconds: 30}), conflictLostWebhook},
+		"twice and lost":      {with(webhookTwice, sms, 0, 30, Fault{ID: "b", Kind: webhookLost, Channel: sms, Seconds: 30}), conflictLostWebhook},
+		"lost and late apart": {with(webhookLost, sms, 0, 30, Fault{ID: "b", Kind: webhookLate, Channel: email, Seconds: 30}), ""},
+		"answers take turns":  {with(rateLimited, sms, 0, 30, Fault{ID: "b", Kind: unavailable, Channel: sms, Seconds: 30}), ""},
+	} {
+		err := check(tt.faults)
+		var refused *domain.Error
+		switch {
+		case tt.code == "" && err != nil:
+			t.Errorf("%s: %v", name, err)
+		case tt.code != "" && (!errors.As(err, &refused) || refused.Code != tt.code || refused.Kind != domain.Unprocessable):
+			t.Errorf("%s: %v, want %s", name, err, tt.code)
+		}
+	}
+	for name, faults := range map[string][]Fault{
+		"no id":   {{Kind: phoneOff, Channel: sms}},
+		"odd id":  {{ID: "A b", Kind: phoneOff, Channel: sms}},
+		"same id": {{ID: "a", Kind: phoneOff, Channel: sms}, {ID: "a", Kind: landline, Channel: sms}},
+	} {
+		if err := check(faults); !errors.Is(err, domain.ErrInvalidRequest) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A fault that no ready-made scenario has would never be tried.
+func TestPresets_HoldEveryFault(t *testing.T) {
+	t.Parallel()
+	used := map[string]bool{}
+	for _, p := range presets {
+		if err := check(p.Faults); err != nil {
+			t.Errorf("%s: %v", p.ID, err)
+		}
+		for _, f := range p.Faults {
+			used[f.Kind] = true
+		}
+	}
+	for _, s := range specs {
+		if !used[s.kind] {
+			t.Errorf("no preset has %s", s.kind)
+		}
+	}
+}
+package test
+
+import (
+	"bufio"
+	"context"
+	"encoding/json/v2"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/bootstrap"
+	"smart-campaign-composer/internal/infrastructure/config"
+	"smart-campaign-composer/internal/infrastructure/llm"
+	"smart-campaign-composer/internal/scenario"
+	"smart-campaign-composer/internal/test/testkit"
+
+	"go.uber.org/zap"
+)
+
+// runnerEnv holds the runner's settings when it is a process of its own.
+const runnerEnv = "SCC_TEST_RUNNER"
+
+type runnerSettings struct {
+	Addr, AI, DB, API, Provider, Gate, Dir string
+	Settle                                 int // seconds
+}
+
+func runRunner(ctx context.Context, s runnerSettings, log *zap.Logger) error {
+	r, err := scenario.New(ctx, config.Runner{
+		HTTPAddr: s.Addr, AIAddr: s.AI, DatabaseURL: config.NewSecret(s.DB), APIURL: s.API,
+		ProviderURL: s.Provider, GateURL: s.Gate, GrafanaPort: 3300, RunsDir: s.Dir, SettleTime: time.Duration(s.Settle) * time.Second,
+	}, log)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	return bootstrap.Run(ctx, r.Serve, r.ServeAI, r.Play)
+}
+
+// fakeGate stands in for Docker. It notes what it was asked for.
+type fakeGate struct {
+	URL   string
+	mu    sync.Mutex
+	asked []string
+}
+
+func startFakeGate(t testing.TB) *fakeGate {
+	g := &fakeGate{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if r.Method == http.MethodPost {
+			g.asked = append(g.asked, r.URL.Path)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		_, _ = w.Write([]byte(`{"is_docker_available":true,"containers":[]}`))
+	}))
+	t.Cleanup(server.Close)
+	g.URL = server.URL
+	return g
+}
+
+func (g *fakeGate) requests() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.asked)
+}
+
+// scenarioStack is the application with a runner next to it.
+type scenarioStack struct {
+	*stack
+	gate     *fakeGate
+	settings runnerSettings
+}
+
+func newScenarioStack(t *testing.T, o stackOptions) *scenarioStack {
+	t.Helper()
+	ai := freeAddr(t)
+	free, err := llm.NewScenario(t.Context(), "http://"+ai, testPolicy, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(free.Close)
+	usual := o.ai
+	if usual == nil {
+		usual = llm.Mock{}
+	}
+	o.template, o.ai = testkit.Seeded, llm.Router{Usual: usual, Scenario: free}
+	s := &scenarioStack{stack: newStack(t, o), gate: startFakeGate(t)}
+	for _, channel := range domain.Channels {
+		s.provider.scenario(channel, fields{"webhooks": fields{"delay_ms": 10}})
+	}
+	s.settings = runnerSettings{
+		Addr: freeAddr(t), AI: ai, DB: s.db.URL, API: "http://" + s.addr, Provider: s.provider.URL,
+		Gate: s.gate.URL, Dir: t.TempDir(), Settle: 480,
+	}
+	return s
+}
+
+// shrink leaves so few people with consent that a run takes seconds.
+		cancel()
+		if err := <-done; err != nil {
+			s.Error(err)
+		}
+	})
+	s.Cleanup(stop)
+	s.waitForRunner()
+	return stop
+}
+
+func (s *scenarioStack) waitForRunner() {
+	s.Helper()
+	testkit.Eventually(s, testWait, "the runner", func() bool {
+		response, err := http.Get("http://" + s.settings.Addr + "/api/scenario/runs")
+		if err != nil {
+			return false
+		}
+		_ = response.Body.Close()
+		return response.StatusCode == http.StatusOK
+	})
+}
+
+// at lets the same browser talk to the runner.
+func (s *scenarioStack) at(v *visitor) *visitor {
+	return &visitor{TB: v.TB, client: v.client, base: "http://" + s.settings.Addr + "/api/scenario"}
+}
+
+type runState struct {
+	ID         string  `json:"id"`
+	Status     string  `json:"status"`
+	Reason     string  `json:"reason"`
+	Result     string  `json:"result"`
+	WaitingFor string  `json:"waiting_for"`
+	CampaignID *string `json:"campaign_id"`
+	Numbers    *struct {
+		Channels []struct {
+			Channel domain.Channel
+			Status  string
+			Target  int64
+			Counts  map[string]int64
+		}
+	}
+	Events   []struct{ Source, Kind, Channel string }
+	Promises []struct {
+		Promise, Fault, Result     string
+		Reason                     string
+		Checked, Broken, Undecided int
+		Samples                    []string
+	}
+}
+
+// keptAll reports every promise that the run did not prove.
+func (r runState) keptAll(t testing.TB) {
+	t.Helper()
+	if r.Status != "finished" || r.Reason != "" || r.Result != "kept" || len(r.Promises) < 5 {
+		t.Errorf("the run is %s %s %s", r.Status, r.Reason, r.Result)
+	}
+	for _, p := range r.Promises {
+		if p.Result != "kept" {
+			t.Errorf("%s", toJSON(t, p))
+		}
+	}
+}
+
+func parseRun(t testing.TB, body string) runState {
+	t.Helper()
+	var s runState
+	if err := json.Unmarshal([]byte(body), &s, json.MatchCaseInsensitiveNames(true)); err != nil {
+		t.Fatalf("%v: %s", err, body)
+	}
+	return s
+}
+
+func (r runState) has(kind string) (n int) {
+	for _, e := range r.Events {
+		if e.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *scenarioStack) begin(v *visitor, faults ...fields) string {
+	s.Helper()
+	id := newKey()
+	s.at(v).post("/runs", "", fields{"id": id, "faults": append([]fields{}, faults...)}, http.StatusOK)
+	return id
+}
+
+func (s *scenarioStack) run(v *visitor, id string) runState {
+	s.Helper()
+	return parseRun(s, s.at(v).get("/runs/"+id, http.StatusOK))
+}
+
+func (s *scenarioStack) ended(v *visitor, id string, within time.Duration) (last runState) {
+		if c.Target != want || c.Counts["delivered"] != want {
+			t.Errorf("%s: %s", c.Channel, toJSON(t, c))
+		}
+	}
+	for kind, want := range map[string]int{"run_started": 1, "campaign_ready": 1, "launched": 1, "channel_ended": 2,
+		"promises_checked": 1, "run_ended": 1} {
+		if n := got.has(kind); n != want {
+			t.Errorf("%d events %s, want %d", n, kind, want)
+		}
+	}
+	if reserved, spent := s.budget(); len(server.Requests()) != 0 || reserved != 0 || spent != 0 {
+		t.Errorf("%d requests to the real ai, %v reserved, %v spent", len(server.Requests()), reserved, spent)
+	}
+	if list := v.get("/campaigns", http.StatusOK); !strings.Contains(list, *got.CampaignID) {
+		t.Error("the campaign is not in the list of the browser that started the run")
+	}
+	if other := s.run(s.visitor(), id); other.Status != "finished" || other.CampaignID != nil {
+		t.Errorf("another browser sees %s", toJSON(t, other))
+	}
+
+	s.checkRunFile(id)
+	stop()
+	s.startRunner()
+	if again := s.run(v, id); toJSON(t, again) != toJSON(t, got) {
+		t.Errorf("after a restart: %s", toJSON(t, again))
+	}
+}
+
+// checkRunFile looks for everything that a run must not keep.
+func (s *scenarioStack) checkRunFile(id string) {
+	s.Helper()
+	raw, err := os.ReadFile(filepath.Join(s.settings.Dir, id+".jsonl"))
+	if err != nil {
+		s.Fatal(err)
+	}
+	secrets := testkit.Query[[]string](s, s.db, `SELECT array_agg(DISTINCT v) FROM customers,
+		LATERAL unnest(ARRAY[phone, email, '"' || first_name || '"', '"' || last_name || '"']) v WHERE length(v) > 4`)
+	secrets = append(secrets, testkit.Query[string](s, s.db, "SELECT owner_id::text FROM campaigns LIMIT 1"))
+	for _, secret := range secrets {
+		if strings.Contains(string(raw), secret) {
+			s.Errorf("the file of the run holds %q", secret)
+		}
+		if strings.Contains(s.logged.String(), secret) {
+			s.Errorf("the log holds %q", secret)
+			break
+		}
+	}
+}
+
+func TestScenario_RefusesForeignPages(t *testing.T) {
+	t.Parallel()
+	s := newScenarioStack(t, stackOptions{noWorker: true})
+	s.startRunner()
+	_, port, _ := strings.Cut(s.settings.Addr, ":")
+	for name, tt := range map[string]struct {
+		host, origin string
+		status       int
+	}{
+		"own page":                     {"localhost:" + port, "http://localhost:" + port, http.StatusNotFound},
+		"no page":                      {"web", "", http.StatusNotFound},
+		"foreign origin":               {"localhost:" + port, "https://evil.example", http.StatusForbidden},
+		"other port":                   {"localhost:" + port, "http://localhost:1", http.StatusForbidden},
+		"sandboxed page":               {"localhost:" + port, "null", http.StatusForbidden},
+		"foreign host with own origin": {"evil.example:" + port, "http://evil.example:" + port, http.StatusForbidden},
+	} {
+		for _, method := range []string{http.MethodPost, http.MethodGet} {
+			path := "/api/scenario/runs/" + newKey()
+			if method == http.MethodPost {
+				path += "/stop"
+			}
+			request, err := http.NewRequest(method, "http://"+s.settings.Addr+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Host = tt.host
+			if tt.origin != "" {
+				request.Header.Set("Origin", tt.origin)
+			}
+			response, err := http.DefaultClient.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = response.Body.Close()
+			if response.StatusCode != tt.status {
+				t.Errorf("%s, %s: %d, want %d", name, method, response.StatusCode, tt.status)
+			}
+		}
+	}
+}
+
+func TestScenario_OneRunAtATime(t *testing.T) {
+	t.Parallel()
+	s := newScenarioStack(t, stackOptions{})
+	s.shrink()
+	// The oldest of these has to make room.
+	for i := range 100 {
+		old := newKey()
+		line := toJSON(t, fields{"at": time.Now().Add(time.Duration(i-200) * time.Hour), "start": fields{"run": old, "campaign": newKey(), "preset": ""}})
+		end := toJSON(t, fields{"at": time.Now(), "end": fields{"status": "finished"}})
+		if err := os.WriteFile(filepath.Join(s.settings.Dir, old+".jsonl"), []byte(line+"\n"+end+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.startRunner()
+	v := s.visitor()
+	runner := s.at(v)
+	runner.post("/runs", "", fields{"id": "x"}, http.StatusBadRequest)
+	stranger := &visitor{TB: t, client: http.DefaultClient, base: runner.base}
+	stranger.post("/runs", "", fields{"id": newKey()}, http.StatusBadRequest)
+
+	busy := s.addCampaign(people{domain.SMS: 5})
+	if body := runner.post("/runs", "", fields{"id": newKey()}, http.StatusConflict); !strings.Contains(body, "campaign_active") {
+		t.Error(body)
+	}
+	if meta := runner.get("/meta", http.StatusOK); !strings.Contains(meta, `"blocker":"campaign_active"`) {
+		t.Error(meta)
+	}
+	// The email of a completed campaign may still wait for its results.
+	testkit.Exec(t, s.db, "UPDATE deliveries SET status = 'provider_sent', batch_id = uuidv7(), provider_sent_at = now(), next_check_at = now() + interval '1 hour' WHERE campaign_id = $1", busy)
+	testkit.Exec(t, s.db, "UPDATE campaign_stats SET status = 'provider_sent' WHERE campaign_id = $1", busy)
+	testkit.Exec(t, s.db, "UPDATE campaign_channels SET status = 'completed', finished_at = now() WHERE campaign_id = $1", busy)
+	testkit.Exec(t, s.db, "UPDATE campaigns SET status = 'completed', finished_at = now() WHERE id = $1", busy)
+
+	id := newKey()
+	var wg sync.WaitGroup
+	for range 5 { // a double click
+		wg.Go(func() {
+			if r := runner.send(http.MethodPost, "/runs", "", fields{"id": id}); r.status != http.StatusOK {
+				t.Errorf("%d %s", r.status, r.body)
+			}
+		})
+	}
+	wg.Wait()
+	if body := runner.post("/runs", "", fields{"id": newKey()}, http.StatusConflict); !strings.Contains(body, "run_active") {
+		t.Error(body)
+	}
+	if got := s.ended(v, id, 2*testWait); got.Status != "finished" || got.Reason != "" {
+		t.Errorf("%s", toJSON(t, got))
+	}
+	if n := testkit.Query[int](t, s.db, "SELECT count(*) FROM campaigns WHERE prompt = $1", composer.Scenario.Prompt); n != 1 {
+		t.Errorf("%d campaigns", n)
+	}
+	runner.post("/runs", "", fields{"id": id}, http.StatusOK)
+	runner.post("/runs/"+id+"/stop", "", fields{}, http.StatusConflict)
+	files, err := os.ReadDir(s.settings.Dir)
+	if err != nil || len(files) != 100 {

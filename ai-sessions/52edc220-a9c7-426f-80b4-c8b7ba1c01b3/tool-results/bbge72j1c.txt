@@ -1,0 +1,492 @@
+### D13. Kişi, izin verdiği her seçili kanaldan bir mesaj alır
+**Karar:** `deliveries` üzerindeki unique key: `campaign_id + customer_id + channel`.
+
+**Neden:** "Aynı mesaj iki kez gitmez" kuralını uygulama kodu değil, veritabanı garanti eder.
+
+### D14. SMS ve email ayrı yönetilir
+**Karar:** Her kanalın sırası, limiti, `Retry-After` beklemesi ve circuit breaker'ı ayrıdır.
+
+**Neden:** Bir kanaldaki sorun diğerini durdurmamalıdır. İki kanalı da sunan provider'larda bile limitler ve hatalar farklıdır.
+
+### D15. Arka plan işleri River ile Postgres'te çalışır
+**Karar:** Kampanya durumu ve "alıcıları hazırla" işi aynı transaction'da yazılır. İşleri [River](https://github.com/riverqueue/river) yürütür. Hangfire gibi, uygulamanın kendi veritabanını kullanan açık kaynaklı bir Go kütüphanesidir. Şu işler River'dadır: alıcı hazırlama, gönderim zinciri (D19), modüller arası durum olayları, temizlik ve izin değiştirici.
+
+**Neden:** İş ile durum [birlikte kaydedilir veya birlikte iptal olur](https://riverqueue.com/docs/transactional-enqueueing). Başlatılan kampanya kaybolmaz. Kendi kuyruğumuzu, outbox tablomuzu ve zamanlayıcımızı yazmayız.
+
+**Kurallar:**
+- River bir işi [birden çok kez çalıştırabilir](https://riverqueue.com/docs/reliable-workers). Bütün işler tekrar çalışmaya dayanıklı yazılır.
+- River yarıda kalan **işi** tekrar başlatır. Hangi **mesajın** tekrar gönderileceğine D21 ve D22'ye göre bizim kodumuz karar verir. AI çağrıları River'da çalışmaz, çünkü otomatik tekrar para yakar.
+- River çöken bir işi varsayılan olarak [1 saat sonra](https://riverqueue.com/docs/maintenance-services) kurtarır. Bizde gönderim işinin zaman aşımı 30 saniye, kurtarma süresi 60 saniyedir. Alıcı hazırlama işinin zaman aşımı 5 dakikadır.
+
+**Elenen seçenekler:**
+- Kendi outbox'ımız: River'ın hazır verdiğini yeniden yazmak olurdu.
+- asynq: Redis ister ve iş, kampanya durumuyla aynı transaction'da yazılamaz.
+
+**Bilinen sınır:** River henüz 1.0 değildir (v0.51.3, 18 Aralık 2026). Sürüm sabitlenir. Karar dokümana dayanır, deneme yapılmadı.
+
+### D16. Kişi kaydı `deliveries` tablosudur, NATS kullanılmaz
+**Karar:** Her kişi ve kanal için `deliveries` tablosunda bir satır vardır. Bu tablo kime ne olduğunun kaydıdır; işi worker'lara River dağıtır. NATS projeden çıkarıldı.
+
+**NATS neden çıkarıldı:**
+- Yalnızca üç haber taşıyordu: kampanya başladı, durum değişti, sayılar değişti. Kişiler zaten `deliveries` tablosundaydı.
+- Postgres'e yazıp sonra NATS'a yollamak arada çökmeye açıktır. Bunu önlemek için outbox yine gerekirdi.
+- Olayları tek bir uygulama dinliyor. Bir servis, iletici kodu ve "NATS kapalı" senaryosu karşılığında kazanç yoktu.
+
+**Neden her kişi ayrı bir River işi değil:** 5.000 mesaj 5.000 iş yerine yaklaşık 50 iş olur. Limit 100 mesajda bir sorguyla korunur ve provider'ın toplu gönderimi kullanılır.
+
+**Elenen seçenek:** NATS'ta kanal başına kuyruk. Tekrar teslim ve gecikmeli deneme hazır gelirdi. Ama mesaj sayısına göre hız limiti bulunamadı, izin ve tekillik için Postgres'e yine gidilirdi ve iki kuyruğu eşit tutmak ek iş olurdu.
+
+**Yeniden değerlendirilir:** Olayları başka bağımsız servisler de dinlemeye başlarsa veya hacim Postgres'i zorlarsa.
+
+### D39. Temporal kullanılmaz
+### D39. Temporal kullanılmaz
+**Karar:** Gönderim akışı Temporal ile değil, River ve `deliveries` tablosuyla yürür.
+**Karar:** Gönderim akışı Temporal ile değil, River ve `deliveries` tablosuyla yürür.
+
+
+**Neden:** Akışta az adım vardır. Temporal çökme sonrası devamı ve adım geçmişini hazır verir, ama işin zor kısımları yine bizde kalır:
+**Neden:** Akışta az adım vardır. Temporal çökme sonrası devamı ve adım geçmişini hazır verir, ama işin zor kısımları yine bizde kalır:
+- [Hız limiti](https://docs.temporal.io/develop/worker-tuning-reference) mesajı değil, başlatılan görevi sayar.
+- [Hız limiti](https://docs.temporal.io/develop/worker-tuning-reference) mesajı değil, başlatılan görevi sayar.
+- Worker gönderip bildirmeden çökerse [görev tekrar çalışır](https://docs.temporal.io/activity-definition). `message_id` ve sorgu yine gerekir.
+- Worker gönderip bildirmeden çökerse [görev tekrar çalışır](https://docs.temporal.io/activity-definition). `message_id` ve sorgu yine gerekir.
+- İşi kampanya durumuyla aynı transaction'da başlatma, izin kontrolü, tekillik ve sayaçlar yine bizde kalır.
+- İşi kampanya durumuyla aynı transaction'da başlatma, izin kontrolü, tekillik ve sayaçlar yine bizde kalır.
+
+
+**Bedeli olurdu:** Ek sunucu ve veritabanları, [workflow başına 51.200 olay sınırı](https://docs.temporal.io/self-hosted-guide/defaults), workflow kodunda sürümleme ve ikinci bir retry katmanı.
+**Bedeli olurdu:** Ek sunucu ve veritabanları, [workflow başına 51.200 olay sınırı](https://docs.temporal.io/self-hosted-guide/defaults), workflow kodunda sürümleme ve ikinci bir retry katmanı.
+
+
+**Yeniden değerlendirilir:** Zamanlanmış gönderim, durdurup sürdürme veya çok adımlı müşteri akışları kapsama girerse. Karar dokümana dayanır, deneme yapılmadı.
+**Yeniden değerlendirilir:** Zamanlanmış gönderim, durdurup sürdürme veya çok adımlı müşteri akışları kapsama girerse. Karar dokümana dayanır, deneme yapılmadı.
+
+
+### D17. Kişi bazlı kayıt tutulur, ekran sayaçlardan beslenir
+### D17. Kişi bazlı kayıt tutulur, ekran sayaçlardan beslenir
+**Karar:** `deliveries` kişi durumunu, `campaign_stats` kanal, sonuç ve neden bazında sayıları tutar. İkisi aynı transaction'da güncellenir. `deliveries` satırları kampanya bittikten 7 gün sonra silinir.
+**Karar:** `deliveries` kişi durumunu, `campaign_stats` kanal, sonuç ve neden bazında sayıları tutar. İkisi aynı transaction'da güncellenir. `deliveries` satırları kampanya bittikten 7 gün sonra silinir.
+
+
+**Neden:** Pazarlamacı tek tek kişileri değil toplamları görmek ister. Ancak worker yarıda çökerse sayaç kime gönderildiğini söyleyemez. Saniyede 100 limiti nedeniyle kişi bazlı kayıt Postgres için düşük bir yüktür.
+**Neden:** Pazarlamacı tek tek kişileri değil toplamları görmek ister. Ancak worker yarıda çökerse sayaç kime gönderildiğini söyleyemez. Saniyede 100 limiti nedeniyle kişi bazlı kayıt Postgres için düşük bir yüktür.
+
+
+**Elenen seçenekler:**
+**Elenen seçenekler:**
+- Yalnızca batch aralıkları ve sayaçlar: yarım kalan batch'te çift gönderime yol açar.
+- Yalnızca batch aralıkları ve sayaçlar: yarım kalan batch'te çift gönderime yol açar.
+- Cache'te günlük: sayaçla aynı transaction'da yazılamaz ve silinirse bilgi kaybolur. Bu yüzden Redis yoktur.
+- Cache'te günlük: sayaçla aynı transaction'da yazılamaz ve silinirse bilgi kaybolur. Bu yüzden Redis yoktur.
+
+
+### D18. Kişileri hazırlama işi tekrar çalışabilir
+### D18. Kişileri hazırlama işi tekrar çalışabilir
+**Karar:** Kurala uyanlar `deliveries` tablosuna yazılır, var olanlar atlanır, bitince `expanded_at` yazılır.
+**Karar:** Kurala uyanlar `deliveries` tablosuna yazılır, var olanlar atlanır, bitince `expanded_at` yazılır.
+
+
+**Neden:** "Bu kampanyanın bir kaydı varsa iş yapılmıştır" kontrolü, yazma yarıda kesilirse kalan kişileri sessizce kaybeder.
+**Neden:** "Bu kampanyanın bir kaydı varsa iş yapılmıştır" kontrolü, yazma yarıda kesilirse kalan kişileri sessizce kaybeder.
+
+
+### D19. Kanal başına tek gönderim zinciri vardır
+### D19. Kanal başına tek gönderim zinciri vardır
+**Karar:** Her kanalda aynı anda tek bir River işi çalışır. İş 100 kişi alır, sırasını bekler, izinleri kontrol eder, tek istekle gönderir. Sonuçları, kampanya sayaçlarını ve sonraki işi aynı transaction'da yazar. 100 kişi, bekleyeni olan kampanyalardan eşit pay alınarak seçilir.
+**Karar:** Her kanalda aynı anda tek bir River işi çalışır. İş 100 kişi alır, sırasını bekler, izinleri kontrol eder, tek istekle gönderir. Sonuçları, kampanya sayaçlarını ve sonraki işi aynı transaction'da yazar. 100 kişi, bekleyeni olan kampanyalardan eşit pay alınarak seçilir.
+
+
+**Neden:**
+**Neden:**
+- Worker'lar aynı satır için yarışmaz, kendi sahiplenme kodumuz gerekmez.
+- Worker'lar aynı satır için yarışmaz, kendi sahiplenme kodumuz gerekmez.
+- Bir milyon kişilik kampanya, 50 kişilik kampanyayı saatlerce bekletmez.
+- Bir milyon kişilik kampanya, 50 kişilik kampanyayı saatlerce bekletmez.
+- Farklı kampanyaların kişileri aynı istekte gider, sıra boşa harcanmaz.
+- Farklı kampanyaların kişileri aynı istekte gider, sıra boşa harcanmaz.
+- Sonuç ile sayaç ayrışamaz.
+- Sonuç ile sayaç ayrışamaz.
+
+
+**Elenen seçenekler:**
+**Elenen seçenekler:**
+- Kampanya başına zincir: 10 kişilik 10 kampanya 10 sıra harcar.
+- Kampanya başına zincir: 10 kişilik 10 kampanya 10 sıra harcar.
+- Hiç kapanmayan döngü: zaman aşımına takılır ve worker'ın düzgün kapanmasını zorlaştırır.
+- Hiç kapanmayan döngü: zaman aşımına takılır ve worker'ın düzgün kapanmasını zorlaştırır.
+- Sayaçları ayrı River işiyle artırmak: iş iki kez çalışırsa sayaç iki kez artar.
+- Sayaçları ayrı River işiyle artırmak: iş iki kez çalışırsa sayaç iki kez artar.
+
+
+**Zincir koparsa:** 5 saniyede bir çalışan periyodik iş, bekleyen kişi varsa zinciri yeniden başlatır.
+**Zincir koparsa:** 5 saniyede bir çalışan periyodik iş, bekleyen kişi varsa zinciri yeniden başlatır.
+
+
+**Bilinen sınırlar:**
+**Bilinen sınırlar:**
+- Aynı kanalda paralel gönderim yoktur. Provider yaklaşık 1 saniyeden yavaşsa hız düşer; 3 saniyede yaklaşık 33 mesaj/sn (hesap).
+- Aynı kanalda paralel gönderim yoktur. Provider yaklaşık 1 saniyeden yavaşsa hız düşer; 3 saniyede yaklaşık 33 mesaj/sn (hesap).
+- Worker çökerse o kanal, iş kurtarılana kadar yaklaşık 1 dakika durur.
+- Worker çökerse o kanal, iş kurtarılana kadar yaklaşık 1 dakika durur.
+
+
+### D20. Kanal başına saniyede en fazla 100 mesaj, worker sayısından bağımsızdır
+### D20. Kanal başına saniyede en fazla 100 mesaj, worker sayısından bağımsızdır
+**Karar:** Bütün worker'lar her kanal için veritabanındaki tek satırdan sıra alır. Sıralar 1,05 saniye aralıklıdır ve bir sırada en fazla 100 mesaj gider. Sırasına 50 ms'den fazla geç kalan worker göndermez, yeni sıra alır. Aktif kampanyalar 100 kişilik payı eşit bölüşür.
+**Karar:** Bütün worker'lar her kanal için veritabanındaki tek satırdan sıra alır. Sıralar 1,05 saniye aralıklıdır ve bir sırada en fazla 100 mesaj gider. Sırasına 50 ms'den fazla geç kalan worker göndermez, yeni sıra alır. Aktif kampanyalar 100 kişilik payı eşit bölüşür.
+
+
+**Neden:** Worker sayısını artırmak limiti değiştirmemelidir. Limit, alma (claim) anında değil gönderme anında uygulanır, çünkü provider gönderme hızını ölçer. 1 milyon kişilik kampanya kanalı yaklaşık 3 saat doldurur; küçük kampanya bunu beklememelidir.
+**Neden:** Worker sayısını artırmak limiti değiştirmemelidir. Limit, alma (claim) anında değil gönderme anında uygulanır, çünkü provider gönderme hızını ölçer. 1 milyon kişilik kampanya kanalı yaklaşık 3 saat doldurur; küçük kampanya bunu beklememelidir.
+
+
+**Elenen seçenekler:**
+**Elenen seçenekler:**
+- Limiti Redis'te tutmak: aynı algoritma gerekir. Kanal başına saniyede yaklaşık 1 sorgu olduğu için Redis'in hızı fayda sağlamaz. Ek bir servis ve hata noktasıdır; kalıcı kayıt açılmazsa yeniden başlayınca sıra bilgisi silinir.
+- Limiti Redis'te tutmak: aynı algoritma gerekir. Kanal başına saniyede yaklaşık 1 sorgu olduğu için Redis'in hızı fayda sağlamaz. Ek bir servis ve hata noktasıdır; kalıcı kayıt açılmazsa yeniden başlayınca sıra bilgisi silinir.
+- Claim anında saymak: worker aldığı mesajları geç gönderirse iki batch aynı saniyeye denk gelir.
+- Claim anında saymak: worker aldığı mesajları geç gönderirse iki batch aynı saniyeye denk gelir.
+
+
+Limit küçük bir interface'in arkasındadır; trafik çok artarsa yalnızca bu parça Redis'e taşınır.
+Limit küçük bir interface'in arkasındadır; trafik çok artarsa yalnızca bu parça Redis'e taşınır.
+
+
+**Ölçüm:** Postgres 17, 10 eşzamanlı worker, 0-800 ms rastgele gecikme, yaklaşık 33 saniyelik tek çalıştırma.
+**Ölçüm:** Postgres 17, 10 eşzamanlı worker, 0-800 ms rastgele gecikme, yaklaşık 33 saniyelik tek çalıştırma.
+
+
+| Tasarım | Herhangi bir 1 saniyede en fazla |
+| Tasarım | Herhangi bir 1 saniyede en fazla |
+|---|---|
+|---|---|
+| Geç kalma kontrolü yok | 200 mesaj |
+| Geç kalma kontrolü yok | 200 mesaj |
+| Geç kalan sırasını bırakır | 100 mesaj |
+| Geç kalan sırasını bırakır | 100 mesaj |
+
+
+**Bilinen sınır:** Ağ gecikmesindeki oynama provider'a varış aralığını değiştirebilir. Provider bu durumda 429 döner ve D21 uygulanır.
+**Bilinen sınır:** Ağ gecikmesindeki oynama provider'a varış aralığını değiştirebilir. Provider bu durumda 429 döner ve D21 uygulanır.
+
+
+### D21. Hatalar sınıflarına göre ele alınır
+### D21. Hatalar sınıflarına göre ele alınır
+
+
+| Durum | Davranış | Neden |
+| Durum | Davranış | Neden |
+|---|---|---|
+|---|---|---|
+| Bağlantı kurulamadı, 503, geçici alıcı hatası | Artan bekleme ve jitter ile en fazla 5 deneme | Mesajın gitmediği biliniyor, sorun geçici |
+| Bağlantı kurulamadı, 503, geçici alıcı hatası | Artan bekleme ve jitter ile en fazla 5 deneme | Mesajın gitmediği biliniyor, sorun geçici |
+| 429 | Kanala `paused_until` yazılır, kayıtlar bırakılır, deneme hakkı yanmaz | Sorun kişide değil kanalda; worker uyursa süresi dolar |
+| 429 | Kanala `paused_until` yazılır, kayıtlar bırakılır, deneme hakkı yanmaz | Sorun kişide değil kanalda; worker uyursa süresi dolar |
+| Belirsiz: timeout, 504, çökme | D22 | Gidip gitmediği bilinmiyor |
+| Belirsiz: timeout, 504, çökme | D22 | Gidip gitmediği bilinmiyor |
+| Geçersiz numara, hard bounce | Tekrar yok, `failed` | Tekrar sonucu değiştirmez |
+| Geçersiz numara, hard bounce | Tekrar yok, `failed` | Tekrar sonucu değiştirmez |
+| STOP, spam şikâyeti | `skipped`, o kanalın izni kapatılır | Alıcı mesaj istemiyor |
+| STOP, spam şikâyeti | `skipped`, o kanalın izni kapatılır | Alıcı mesaj istemiyor |
+| 401, 403 | Kanal durur, alarm verir | Hata bizde; alıcılar `failed` olmamalı |
+| 401, 403 | Kanal durur, alarm verir | Hata bizde; alıcılar `failed` olmamalı |
+| Batch'in bir kısmı hatalı | Yalnızca hatalı kişiler tekrar sıraya girer | Başarılı olanlara ikinci mesaj gitmez |
+| Batch'in bir kısmı hatalı | Yalnızca hatalı kişiler tekrar sıraya girer | Başarılı olanlara ikinci mesaj gitmez |
+| Tüm batch 400 | Batch ikiye bölünüp tekrar denenir | Tek bozuk kayıt diğerlerini engellemez |
+| Tüm batch 400 | Batch ikiye bölünüp tekrar denenir | Tek bozuk kayıt diğerlerini engellemez |
+| Art arda hatalar | Circuit breaker kanalı duraklatır | Kapalı provider'a boşuna istek gitmez |
+| Art arda hatalar | Circuit breaker kanalı duraklatır | Kapalı provider'a boşuna istek gitmez |
+
+
+`Retry-After` saniye ve HTTP tarihi formatlarında okunur.
+`Retry-After` saniye ve HTTP tarihi formatlarında okunur.
+
+
+### D22. Belirsiz sonuç önce provider'a sorulur, bulunamazsa tekrar gönderilir
+### D22. Belirsiz sonuç önce provider'a sorulur, bulunamazsa tekrar gönderilir
+**Karar:** Sıra şöyledir: önce kendi kaydımıza bakılır, `sent` ise iş biter. `sending` kaldıysa provider'a sorulur. Ancak orada da yoksa yeniden gönderilir. Her mesajın kendi `message_id` değeri vardır. Provider'a bu ID ile iki kez sorulur; bulunamazsa aynı ID ile en fazla 2 kez tekrar gönderilir. Mock provider'da sorgu ve tekilleştirme ayrı ayrı kapatılabilir, varsayılan açıktır.
+**Karar:** Sıra şöyledir: önce kendi kaydımıza bakılır, `sent` ise iş biter. `sending` kaldıysa provider'a sorulur. Ancak orada da yoksa yeniden gönderilir. Her mesajın kendi `message_id` değeri vardır. Provider'a bu ID ile iki kez sorulur; bulunamazsa aynı ID ile en fazla 2 kez tekrar gönderilir. Mock provider'da sorgu ve tekilleştirme ayrı ayrı kapatılabilir, varsayılan açıktır.
+
+
+**Neden:** Nadir durumda çift mesaj, hiç gitmeyen mesajdan iyidir. Sorgu, çift gönderim ihtimalini azaltır. Anahtar batch'e değil kişiye aittir, çünkü çökme sonrası batch'in üyeleri değişir.
+**Neden:** Nadir durumda çift mesaj, hiç gitmeyen mesajdan iyidir. Sorgu, çift gönderim ihtimalini azaltır. Anahtar batch'e değil kişiye aittir, çünkü çökme sonrası batch'in üyeleri değişir.
+
+
+**Bilinen sınır:** Sorgu ve tekilleştirme desteği olmayan provider'da çift gönderim tamamen önlenemez.
+**Bilinen sınır:** Sorgu ve tekilleştirme desteği olmayan provider'da çift gönderim tamamen önlenemez.
+
+
+## Güvenlik
+## Güvenlik
+
+
+### D23. Login yoktur, anonim kimlik vardır
+### D23. Login yoktur, anonim kimlik vardır
+**Karar:** Sunucu kimliği üretir ve imzalı, `HttpOnly` cookie olarak verir. Kampanyayı yalnızca oluşturan kimlik görür. İstek limiti kimliğe ve IP'ye göredir. Tüm sistem için günlük AI harcama tavanı vardır.
+
+**Neden:** Case login istemiyor. Tarayıcının ürettiği ID değiştirilebilir. Cookie de silinebildiği için asıl maliyet koruması IP limiti ve harcama tavanıdır.
+
+## Teslim
+
+### D24. Teslim edilecekler
+`docker compose up` (seed ve mock provider dahil), `make test`, `README.md`, `DECISIONS.md`, `ai-sessions/`.
+
+### D25. Seed 10.000 müşteri ve hazır kitleler içerir
+**Karar:** Sabit rastgelelik anahtarıyla her kurulumda aynı müşteriler oluşur. Tarihler kurulum anına göre hesaplanır. Davranış verisi, katalogdaki değerleri kullanan örnek prompt'ların şu büyüklükte kitleler seçeceği şekilde üretilir:
+
+| Örnek prompt'un seçtiği | Mesaj |
+|---|---|
+| Case'teki İstanbul örneği, SMS ve email | yaklaşık 1.000 |
+| SMS isteyen kampanya | 3.000 |
+| Email isteyen kampanya | 5.000 |
+| İki kanalı isteyen kampanya | 3.000 SMS ve 5.000 email |
+| Kimsenin uymadığı kural | 0 |
+| Desteklenmeyen koşul ve prompt injection | uyarı veya ret |
+
+Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değişikliği 2 dakika sonra geri alır ve ayarla kapatılabilir.
+
+**Neden:** Rate limit, retry ve canlı takip ancak binlerce mesajlık gönderimlerde gözlemlenebilir. Sabit tarihler "son 30 gün" kurallarını zamanla boşa düşürür. İzin worker'ı açıkken kesin sayı bekleyen testler çalışamaz. Değişiklikler geri alınmazsa izin oranı saatler içinde %50'ye kayar ve hazır kitleler bozulur.
+
+## Canlı takip
+
+### D26. Ekrana akış SSE ile yapılır
+### D26. Ekrana akış SSE ile yapılır
+**Karar:** AI metni ve gönderim durumu SSE ile gider. Başlatma ve talimatlar normal HTTP isteğidir. Ekran yeniden bağlanınca güncel durumu veritabanından alır. İzlenen kampanyanın sayılarını `api` saniyede bir veritabanından okur.
+**Karar:** AI metni ve gönderim durumu SSE ile gider. Başlatma ve talimatlar normal HTTP isteğidir. Ekran yeniden bağlanınca güncel durumu veritabanından alır. İzlenen kampanyanın sayılarını `api` saniyede bir veritabanından okur.
+
+
+**Neden:** Akış yalnızca sunucudan ekranadır. SSE, Fiber v3 içinde yerleşiktir ve tarayıcı kopunca kendisi yeniden bağlanır.
+**Neden:** Akış yalnızca sunucudan ekranadır. SSE, Fiber v3 içinde yerleşiktir ve tarayıcı kopunca kendisi yeniden bağlanır.
+
+
+**Elenen seçenek:** WebSocket. Çift yönlü iletişime ihtiyaç yoktur; ayrı paket ister ve yeniden bağlanmayı bizim yazmamız gerekir.
+**Elenen seçenek:** WebSocket. Çift yönlü iletişime ihtiyaç yoktur; ayrı paket ister ve yeniden bağlanmayı bizim yazmamız gerekir.
+
+
+**Bilinen sınır:** HTTP/2 yoksa tarayıcı, domain başına tüm sekmelerde toplam 6 bağlantı açar.
+**Bilinen sınır:** HTTP/2 yoksa tarayıcı, domain başına tüm sekmelerde toplam 6 bağlantı açar.
+
+
+### D27. AI üretimi tarayıcı bağlantısına bağlı değildir
+### D27. AI üretimi tarayıcı bağlantısına bağlı değildir
+**Karar:** Sekme kapansa bile üretim tamamlanır ve kaydedilir.
+
+**Neden:** Aynı metin için ikinci kez para harcanmaz.
+
+## Test
+
+### D28. Testler mock LLM, eval gerçek Claude kullanır
+**Karar:** `make test` API key istemez. `make eval` yaklaşık 40 Türkçe örneği gerçek Claude'a yollar. Kural örneklerinde seçilen müşteriler karşılaştırılır. İçerikte limit, indirim oranı ve yasak değişken; ayrıca prompt injection örnekleri kontrol edilir. Eşikler: güvenlik %100, kural doğruluğu en az %90.
+
+**Neden:** Testler ücretsiz ve tekrarlanabilir olmalıdır. Aynı kitle farklı JSON'larla yazılabildiği için metin karşılaştırması yanlış hata verirdi.
+
+**Test ortamı:** `make test` gerçek Postgres'i geçici container'da açar. Testler bitince container, ağ ve volume'lar silinir; test süreci çökse bile temizlik ayrı bir yardımcı container (Ryuk) tarafından yapılır.
+
+**Kanıtlanacak durumlar:**
+- Worker gönderim ortasında ölünce kimse kaybolmaz; mock'un tekilleştirmesi açıkken kimse iki mesaj almaz.
+- 5 worker birlikte çalışırken kanal saniyede 100 mesajı aşmaz.
+- `Retry-After` iki formatta da uygulanır.
+- İzni gönderimden önce kapanan kişiye mesaj gitmez.
+- Hazırlama işi iki kez çalışınca kampanya iki kez başlamaz.
+
+**Neden gerçek servisler:** Bu hataların çoğu sahte veritabanında görünmez.
+
+## Platform
+
+### D31. Servisler
+**Karar:** `web`, `api`, `worker`, `mock-provider`, `postgres`, `otel-lgtm`. `api` ve `worker` aynı Go kodundan iki ayrı süreçtir.
+
+**Neden:** AI trafiği gönderimi yavaşlatmaz ve worker sayısı ayrı artırılabilir.
+
+### D38. Kod modular monolith olarak düzenlenir
+**Karar:** Dört modül vardır: `audience`, `composer`, `campaign`, `delivery`. Her modülün kendi Postgres şeması ve migration'ları vardır. Modüller birbirini yalnızca `contracts` paketinden ve River işi olarak taşınan olaylardan tanır. Gizli kod Go'nun `internal/` kuralıyla, import yönü ayrıca testle korunur.
+
+**Neden:** Kod büyüdükçe parçalar bağımsız değiştirilebilmeli ve test edilebilmelidir. Sınırı derleyici korursa gözden kaçmaz. Bir modülü sonradan ayrı servise çıkarmak yeniden yazmak gerektirmez.
+
+**Elenen seçenekler:**
+- Mikroservisler: ağ hataları ve dağıtık işlemler getirir, bu ölçekte faydası yoktur.
+- Modülsüz tek proje: tablolar ve kurallar zamanla birbirine bağlanır.
+- Her modüle ayrı çalıştırılabilir host: ayırma ihtiyacı doğana kadar gereksizdir. `api` ve `worker` bütün modülleri birleştirir.
+
+**Bedeli:** `delivery` müşteri tablosuna doğrudan bakamaz. Alıcıları `audience` üzerinden sayfa sayfa alır; tek bir `INSERT ... SELECT` kadar hızlı değildir.
+
+### D32. Migration ve seed Go kodundan, servis açılırken çalışır
+**Karar:** Migration dosyaları binary'nin içindedir. `api` ve `worker` açılırken migration'ı çalıştırır; Postgres kilidi aynı anda yalnızca birinin çalıştırmasını sağlar. Tablo boşsa seed aynı kilit altında yüklenir. Servis bunlar bitmeden hazır sayılmaz.
+
+**Neden:** Elle yapılacak bir adım kalmaz.
+
+**Elenen seçenek:** Ayrı bir migration container'ı.
+
+### D33. Gözlemlenebilirlik tek container'dır: `grafana/otel-lgtm`
+**Karar:** İzler, metrikler ve loglar OTLP ile bu container'a gider. Dashboard repodaki dosyadan yüklenir. İzler kişi başına değil batch başına tutulur. Uygulama ayrıca `/metrics` sunar: gönderim sonucu, retry, 429, belirsiz sonuç, bekleyen iş, AI token'ı ve maliyeti.
+
+**Neden:** Tek container, hızlı açılış ve hazır dashboard şartlarının üçünü de dokümanı doğrulanan tek seçenektir. Grafana açılışın 5 saniyenin altında olduğunu belirtir.
+
+**Elenen seçenekler:**
+- Jaeger: metrik saklamaz ve dashboard sunmaz.
+- SigNoz: beş container başlatır.
+- OpenObserve: tek container'dır, ancak dashboard'un açılışta dosyadan yüklenebildiği doğrulanamadı.
+
+**Bilinen sınır:** Üreticisi bu imajı geliştirme, demo ve test için önerir. Üretimde uygulama değişmeden başka bir OTLP hedefine yönlendirilir.
+
+### D34. Health check'ler
+**Karar:** `/livez` yalnızca sürecin ayakta olduğunu söyler. `/readyz` Postgres'i şart koşar. Claude kontrol edilmez.
+
+**Neden:** `/livez` veritabanına baksaydı bir DB kesintisi bütün servisleri yeniden başlatırdı. Claude kesintisi, süren kampanyaların izlenmesini engellememelidir.
+
+## Kapsam dışı
+
+- Kullanıcı hesabı, rol ve çoklu şirket desteği
+- Gerçek kişilere veya gerçek provider'lara gönderim
+- Farklı kampanyalar arasında aynı metnin tekrarını engellemek. Tekillik kampanya içindedir; aynı kampanya iki kez oluşturulup başlatılırsa mesaj iki kez gider
+- Başlatılmış kampanyayı durdurmak
+- İleri tarihli gönderim, başarısızları elle yeniden deneme, İngilizce arayüz ve CI
+# Smart Campaign Composer: Kararlar
+
+Her madde kararı, nedenini ve elenen seçenekleri içerir.
+
+**Hedef:** Uygulamaya hazır bir spec ve sıralı iş listesi. Kodlama ayrı oturumlarda yapılır.
+
+[377 more lines]=====SPEC
+### Gönderim zinciri
+
+Her kanalın kendi River kuyruğu ve aynı anda en fazla bir gönderim işi vardır. Bunu River'ın kanal bazlı unique işi sağlar. Bir iş şu adımları izler:
+
+1. **Durum:** Kanal duraklatıldıysa sonraki işi `paused_until` anına açar ve biter.
+2. **Yarım kalanlar:** Kanalda `sending` kalmış satır varsa önceki iş yarıda kesilmiştir. Bu satırlar `unknown` olur. Zamanı gelen `unknown` satırlar provider'a sorulur.
+3. **Seçim:** Bekleyeni olan kampanyalar `campaign_stats` tablosundan bulunur. Zamanı gelmiş 100 satır bu kampanyalardan eşit pay alınarak seçilir. Payını dolduramayan kampanyanın yeri diğerlerine verilir. Kampanya sayısı 100'ü aşarsa `last_served_at` değeri en eski olanlar önce gelir.
+4. **Sıra:** `channel_state.next_send_at` tek `UPDATE` ile 1,05 saniye ileri alınır. Kalan bekleme DB saatine göre döner, worker yerel monotonik saatle bekler.
+5. **Son kontrol:** `audience` modülü 100 ID için izni ve kuralı tek sorguda kontrol eder, uygun olanların adres ve adını döner. Uymayanlar `skipped`, kalanlar yeni bir `batch_id` ile `sending` olur ve bu kaydedilir.
+6. **Çağrı:** Worker sırasına 50 ms'den fazla geç kaldıysa göndermez, satırları `pending` yapar ve yeni sıra alır. Zaman aşımı 10 saniyedir.
+7. **Yazma:** Tek transaction'da sonuçlar, kampanyaya göre gruplanmış sayaçlar, sonraki gönderim işi ve bu işin tamamlandığı yazılır. Sonuç yalnızca satır hâlâ `sending` ve `batch_id` aynıysa yazılır; sayaçlar gerçekten değişen satır kadar artar. DB hatasında 5 kez artan beklemeyle denenir.
+
+Gönderilecek kimse yoksa sonraki iş en yakın `next_attempt_at` anına açılır. Bekleyen hiç kalmadıysa zincir biter. 5 saniyede bir çalışan periyodik iş, bekleyeni olan ama işi olmayan kanalın zincirini yeniden başlatır.
+
+Gönderim işinin zaman aşımı 30 saniye, kurtarma süresi 60 saniyedir. İş hata alırsa River onu yeniden başlatır; 2. adım çift gönderimi önler.
+
+### Hata sınıfları
+
+D21'deki tabloya ek olarak:
+- 500 ve 502 yanıtları belirsiz sayılır, çünkü istek provider'a ulaşmıştır.
+- Bekleme: `min(2^deneme saniye, 60)` ve tam jitter. 5 denemeden sonra `failed`.
+- `Retry-After` yoksa veya okunamıyorsa kanal 5 saniye durur. Yeni süre öncekini kısaltamaz.
+- Art arda 5 kanal hatasında kanal 30 saniye durur, sonra tek batch ile denenir.
+- 401 ve 403'te kanal `auth` nedeniyle durur, dakikada bir denenir ve ekranda gösterilir.
+
+### Belirsiz sonuç
+
+1. Timeout alan veya `sending` durumunda kalan satır `unknown` olur.
+2. En az 10 saniye sonra provider'a `message_id` ile sorulur, bulunamazsa 10 saniye sonra bir kez daha.
+3. Bulunursa provider'ın sonucu yazılır. Sorgunun kendisi hata alırsa "bulunamadı" sayılmaz, beklenip yeniden sorulur.
+4. Bulunamazsa satır `pending` olur ve izin kontrolü dahil zincire yeniden girer. İki tekrardan sonra hâlâ belirsizse `failed`, neden `unknown_outcome`.
+
+`pending` satır hiç gönderilmemiştir ve doğrudan seçilebilir. `sent` satır bir daha seçilmez.
+
+### Bitiş ve temizlik
+
+`expanded_at` dolu ve kesinleşmemiş satır yoksa sonuçlarla aynı transaction'da `delivery.completed` işi yazılır ve kampanya `completed` olur. `deliveries` satırları bitişten 7 gün sonra silinir, sayaçlar kalır.
+
+## 7. Canlı takip
+=====MAP
+52:<div id="panel"><div aria-live="polite"><p id="cnt"></p><h2 id="ttl"></h2><p id="txt"></p><p id="why"></p><p id="ref"></p></div>
+58:<section><h2>Verdiğimiz kararlar</h2><div id="dec"></div></section>
+59:<section id="open"><h2>Hâlâ açık olanlar</h2>
+62:<p><b>Teslim:</b> <code>ai-sessions/</code> klasörünün istenen formatı bilinmiyor.</p></section>
+114:const DEC=[['Kitle',[['Davranışlar key-value satırları olarak tutulur','D1'],['AI yalnızca JSON kural üretir, SQL\'i backend kurar','D2'],['Kişi sayısı önceden görünür, 0 ise başlat�
+121:$('dec').innerHTML=DEC.map(([h,l])=>`<div><h3>${h}</h3><ul>${l.map(([t,d])=>`<li>${t} <small>${d}</small></li>`).join('')}</ul></div>`).join('');
+const DEC=[['Kitle',[['Davranışlar key-value satırları olarak tutulur','D1'],['AI yalnızca JSON kural üretir, SQL\'i backend kurar','D2'],['Kişi sayısı önceden görünür, 0 ise başlatılamaz','D3'],['Desteklenmeyen koşul onay ister','D4'],['İzin ve kural her denemeden önce kontrol edilir','D5']]],
+['İçerik',[['AI kişi başına değil, kampanya başına çalışır','D6'],['Kişiye özel değişken yalnızca email gövdesinde olur','D7'],['Düzeltme elle veya talimatla yapılır','D8'],['SMS\'e sabit ret metni eklenir, yazıya 147 karakter kalır','D36'],['Email yapılandırılmış alanlardan, bizim şablonla çizilir','D30']]],
+['AI',[['İki adım: önce kural, sonra metin','D9'],['Metinde otomatik düzeltme yok, kuralda bir kez var','D10'],['Prompt injection\'a karşı katmanlı savunma','D12'],['Claude Opus 5.6, günde en fazla 5 dolar','D29'],['Bütün modeller Bifrost ile tek formatta çağrılır','D35'],['API key varsa canlı, yoksa test modu','D37']]],
+['Gönderim',[['Kişi başına, kanal başına tek mesaj','D13'],['SMS ve email birbirini etkilemez','D14'],['Arka plan işleri River ile Postgres\'te','D15'],['Kişi kaydı deliveries tablosunda, NATS yok','D16'],['Kanal başına tek gönderim zinciri, kampanyalara eşit pay','D19'],['Saniyede 100 limiti Postgres\'te, Redis yok','D20'],['Her hata türünün kendi davranışı var','D21'],['Belirsiz sonuç önce provider\'a sorulur','D22']]],
+['Uygulama',[['Giriş ekranı yok, imzalı cookie var','D23'],['10.000 müşteri ve hazır kitleler','D25'],['Canlı ekran SSE ile çalışır','D26'],['Testler mock LLM, gerçek Postgres kullanır','D28'],['Dashboard ve izler tek container\'da','D33'],['Dört modül: audience, composer, campaign, delivery','D38'],['Temporal kullanılmaz','D39']]]];
+const map=$('map'),svg=map.querySelector('svg'),calm=matchMedia('(prefers-reduced-motion: reduce)');
+map.insertAdjacentHTML('beforeend',Object.entries(N).map(([k,[b,s,c,r]])=>`<div class="n" id="n${k}" style="grid-column:${c};grid-row:${r}"><b>${b}</b><small>${s}</small></div>`).join(''));
+$('dec').innerHTML=DEC.map(([h,l])=>`<div><h3>${h}</h3><ul>${l.map(([t,d])=>`<li>${t} <small>${d}</small></li>`).join('')}</ul></div>`).join('');
+let sc=Object.keys(S)[0],i=0,timer=0;
+$('sc').innerHTML=Object.keys(S).map((k,j)=>`<button data-j="${j}">${k}</button>`).join('');
+const box=k=>{const e=$('n'+k);return{x:e.offsetLeft+e.offsetWidth/2,y:e.offsetTop+e.offsetHeight/2,w:e.offsetWidth/2+5,h:e.offsetHeight/2+5}};
+const cut=(a,b)=>{const dx=b.x-a.x,dy=b.y-a.y,t=Math.min(dx?a.w/Math.abs(dx):9,dy?a.h/Math.abs(dy):9);return[a.x+dx*t,a.y+dy*t]};
+const draw=move=>{
+  const hops=S[sc][i][4],W=map.clientWidth,H=map.clientHeight;svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  let o='<defs>'+['act','bad'].map(c=>`<marker id="m${c}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--${c})"/></marker>`).join('')+'</defs>';
+  for(const e of EDGES){const a=box(e[0]),b=box(e[1]),p=cut(a,b),q=cut(b,a);o+=`<path d="M${p}L${q}" stroke="var(--line)" stroke-width="2" stroke-dasharray="4 5"/>`}
+  const pts=hops.map(([e,,x])=>{const a=box(e[0]),b=box(e[1]);let p=cut(a,b),q=cut(b,a);
+    if(hops.some(h=>h[0]===e[1]+e[0])){const l=Math.hypot(q[0]-p[0],q[1]-p[1])||1,nx=-(q[1]-p[1])/l*8,ny=(q[0]-p[0])/l*8;p=[p[0]+nx,p[1]+ny];q=[q[0]+nx,q[1]+ny]}
+    const c=x?'bad':'act';o+=`<path d="M${p}L${q}" stroke="var(--${c})" stroke-width="3.5" marker-end="url(#m${c})"/>`;return[p,q,c]});
+  if(move&&!calm.matches)o+=pts.map(([,,c])=>`<circle r="7" fill="var(--${c})" opacity="0"/>`).join('');
+  svg.innerHTML=o;
+  svg.querySelectorAll('circle').forEach((c,j)=>{const[p,q]=pts[j];c.animate([{transform:`translate(${p[0]}px,${p[1]}px)`,opacity:1},{transform:`translate(${q[0]}px,${q[1]}px)`,opacity:1}],{duration:650,delay:j*650,easing:'cubic-bezier(.77,0,.175,1)'})});
+};
+const chips=(id,l,k)=>$(id).innerHTML=l.map((t,j)=>`<span${j===k?' class="on" aria-current="true"':''}>${t}</span>`).join('');
+const show=move=>{
+  const L=S[sc],[t,x,w,r,h,c,d]=L[i];
+  document.querySelectorAll('#sc button').forEach(b=>b.setAttribute('aria-pressed',b.textContent===sc));
+  $('cnt').textContent=`Adım ${i+1} / ${L.length}`;$('ttl').textContent=t;$('txt').textContent=x;$('why').textContent=w;$('ref').textContent='Karar: '+r;
+  $('hops').innerHTML=h.map(([e,l,b])=>`<li${b?' class="x"':''}><b>${N[e[0]][0]} → ${N[e[1]][0]}:</b> ${l}</li>`).join('')||'<li>Bu adımda trafik yok.</li>';
+  for(const k in N){const m=h.filter(z=>z[0].includes(k));$('n'+k).className='n'+(m.length?m.every(z=>z[2])?' x':' on':'')}
+  chips('cs',CS,c);chips('ds',DS,d);
+  $('steps').innerHTML=L.map((s,j)=>`<li><button data-j="${j}"${j===i?' aria-current="step"':''}>${j+1}. ${s[0]}</button></li>`).join('');
+  $('prev').disabled=i===0;$('next').disabled=i===L.length-1;draw(move)};
+const stop=()=>{clearTimeout(timer);timer=0;$('play').textContent='Oynat'};
+const go=(j,m=true)=>{i=Math.max(0,Math.min(S[sc].length-1,j));show(m)};
+const tick=()=>{timer=setTimeout(()=>{if(i<S[sc].length-1){go(i+1);tick()}else stop()},5000)};
+$('sc').onclick=e=>{const b=e.target.closest('button');if(b){stop();sc=b.textContent;go(0)}};
+$('steps').onclick=e=>{const b=e.target.closest('button');if(b){stop();const j=+b.dataset.j;go(j);$('steps').querySelectorAll('button')[j].focus({preventScroll:true})}};
+$('prev').onclick=()=>{stop();go(i-1)};$('next').onclick=()=>{stop();go(i+1)};
+$('play').onclick=()=>{if(timer)return stop();go(i===S[sc].length-1?0:i);$('play').textContent='Durdur';tick()};
+addEventListener('keydown',e=>{const d={ArrowRight:1,ArrowLeft:-1}[e.key];if(d&&!e.ctrlKey&&!e.metaKey&&!e.altKey){stop();go(i+d,false)}});
+const ro=new ResizeObserver(()=>draw(false));ro.observe(map);show(false);
+}</script></body></html>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0a0d18);--ink:light-dark(#0b0f1f,#eef1fb);--soft:light-dark(#4a5270,#a9b2d0);--zone:light-dark(#eef2ff,#141a30);--line:light-dark(#b9c4ea,#36406a);--act:light-dark(#1240e0,#8ea6ff);--onact:light-dark(#fff,#0a
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;font-weight:600;line-height:1.1;margin:0;text-wrap:balance}
+p{margin:0}
+header,main,section{padding-inline:max(16px,calc((100vw - 1240px)/2),3vw)}
+header{background:#1240e0;color:#fff;padding-block:24px}
+h1{font-size:clamp(30px,4.5vw,44px)}header p{margin-top:8px;max-width:64ch}
+button{font:inherit;color:inherit;background:none;border:1.5px solid var(--line);border-radius:6px;min-height:44px;padding:8px 14px;cursor:pointer;transition:transform 140ms cubic-bezier(.23,1,.32,1)}
+button:disabled{opacity:.45;cursor:default}button:active{transform:scale(.97)}
+:focus-visible{outline:3px solid var(--act);outline-offset:2px}
+main{padding-block:20px 40px}
+#sc{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:20px}
+#sc [aria-pressed=true],#play{background:var(--act);border-color:var(--act);color:var(--onact);font-weight:600}
+#stage{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:24px;align-items:start}
+#map{position:relative;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(56px,8vw,92px) clamp(22px,6vw,84px);background:var(--zone);padding:clamp(14px,3vw,36px);border-radius:8px}
+#map svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.n{position:relative;background:var(--bg);border:2px solid var(--line);border-radius:6px;padding:12px 8px;text-align:center;display:grid;align-content:center;min-height:84px;transition:border-color 200ms ease}
+.n b{font-family:"Space Grotesk",Inter,sans-serif;font-size:clamp(14px,1.7vw,18px);line-height:1.2}.n small{font-size:13px;line-height:1.3;color:var(--soft)}
+.n.on{border-color:var(--act);box-shadow:0 0 0 2px var(--act)}.n.x{border-color:var(--bad);box-shadow:0 0 0 2px var(--bad)}
+#hops{margin:12px 0 0;padding:0;list-style:none;display:grid;gap:4px;min-height:80px;font-size:15px}
+#hops .x{color:var(--bad);font-weight:600}
+#panel h2{font-size:26px;margin:4px 0 10px}#cnt{color:var(--soft);font-size:14px}
+#txt{min-height:6.2em}
+#why{margin-top:12px;padding:12px 14px;background:var(--zone);border-radius:6px}
+#ref{font-size:14px;color:var(--soft);margin-top:8px}
+.nav{display:flex;gap:8px;margin:16px 0}.nav button{flex:1}
+.st{margin-top:14px}.st h3{font-size:15px;margin-bottom:6px}.st div{display:flex;flex-wrap:wrap;gap:5px}
+.st span{font-size:13px;padding:3px 8px;border-radius:4px;border:1px solid var(--line);color:var(--soft)}
+.st .on{background:var(--act);color:var(--onact);border-color:var(--act);font-weight:600}
+#steps{list-style:none;margin:24px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+#steps button{width:100%;height:100%;text-align:start;font-size:14px;line-height:1.3;padding:8px 10px}
+#steps [aria-current]{border-color:var(--act);box-shadow:inset 0 0 0 1px var(--act);font-weight:600}
+section{background:var(--zone);padding-block:40px}section h2{font-size:32px;margin-bottom:20px}
+#dec{columns:3 300px;column-gap:36px}#dec div{break-inside:avoid;margin-bottom:26px}#dec h3{font-size:20px;margin-bottom:8px;color:var(--act)}
+#dec ul{margin:0;padding:0;list-style:none}#dec li{padding:7px 0;border-top:1px solid var(--line);font-size:15px;line-height:1.45}#dec small{font-size:13px;color:var(--soft);white-space:nowrap}
+#open{background:var(--bg)}#open p{max-width:70ch;margin-bottom:10px}
+@media(max-width:820px){#stage{grid-template-columns:minmax(0,1fr)}#txt,#hops{min-height:0}#steps{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style></head><body>
+ M CLAUDE.md
+ M DECISIONS.md
+ M GLOSSARY.md
+ M docs/issues/02-proje-iskeleti.md
+ M docs/issues/09-baslatma-ve-hazirlama.md
+ M docs/issues/10-gonderim.md
+ M docs/issues/11-izin-degisimi.md
+ M docs/issues/12-provider-hatalari.md
+ M docs/issues/13-belirsiz-sonuc-ve-cokme.md
+ M docs/issues/14-canli-takip.md
+ M docs/issues/15-gozlemlenebilirlik.md
+ M docs/spec.md

@@ -1,0 +1,1 @@
+{"agentType":"general-purpose","isBuiltIn":true,"skillDenies":{"rules":["Agent(web-fetch)"],"launch":"named_model"},"description":"Audit decisions against code (second half)","toolUseId":"toolu_012o1cNkQGC4DnZRvSM1mWan","spawnDepth":1,"requestShape":"background","requestNonInteractive":true,"model":"fable","pickedEffortModel":"claude-opus-5-6","finished":true}

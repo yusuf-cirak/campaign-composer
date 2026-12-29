@@ -1,0 +1,736 @@
+  1 │ import { channelNames, formatNumber, needsAcknowledgement } from '@/lib/messages'
+  2 │ import {
+  3 │   audienceBlockers,
+  4 │   type ChannelName,
+  5 │   isRunning,
+  6 │   issueTexts,
+  7 │   launchBlockers,
+  8 │   missingTexts,
+  9 │ } from '@/lib/preparation'
+ 10 │ import type { Campaign } from '@/api/schema'
+ 11 │ import { cn } from '@/lib/utils'
+ 12 │ import { usePreparation } from './preparation-context'
+ 13 │ 
+ 14 │ /** 0 is the live writing screen; 1 to 3 are the numbered steps (D50). */
+ 15 │ export type Step = 0 | 1 | 2 | 3
+ 16 │ type Status = { text: string; tone?: 'attention' | 'error' }
+ 17 │ 
+ 18 │ function audienceStatus(campaign: Campaign): Status {
+ 19 │   if (!campaign.audience) return { text: 'İstek okunuyor' }
+ 20 │   if (needsAcknowledgement(campaign)) return { text: 'Onayın gerekiyor', tone: 'attention' }
+ 21 │   if (campaign.generation?.kind === 'audience_revision' && isRunning(campaign))
+ 22 │     return { text: 'Yeniden sayılıyor' }
+ 23 │   return { text: `${formatNumber(campaign.audience.unique_recipients)} farklı kişi` }
+ 24 │ }
+ 25 │ 
+ 26 │ function messagesStatus(campaign: Campaign, editing: readonly ChannelName[]): Status {
+ 27 │   const enabled = campaign.channels.filter((c) => c.enabled)
+ 28 │   if (audienceBlockers(campaign).length > 0) return { text: 'Önce kitle' }
+ 29 │   if (isRunning(campaign)) return { text: 'AI yazıyor' }
+ 30 │   if (enabled.length === 0) return { text: 'İki kanal da kapalı', tone: 'attention' }
+ 31 │   if (enabled.some((c) => editing.includes(c.channel)))
+ 32 │     return { text: 'Kaydedilmedi', tone: 'attention' }
+ 33 │   const nobody = enabled.find((c) => c.recipients === 0)
+ 34 │   if (nobody) return { text: `${channelNames[nobody.channel]} için 0 kişi`, tone: 'attention' }
+ 35 │   if (missingTexts(campaign).length > 0)
+ 36 │     return campaign.generation?.kind === 'content' && campaign.generation.status === 'failed'
+ 37 │       ? { text: 'Yazılamadı', tone: 'error' }
+ 38 │       : { text: 'Metin eksik', tone: 'attention' }
+ 39 │   const invalid = enabled.find((c) => issueTexts(c, 'error').length > 0)
+ 40 │   if (invalid) return { text: `${channelNames[invalid.channel]} düzeltilmeli`, tone: 'error' }
+ 41 │   return { text: `${enabled.map((c) => channelNames[c.channel]).join(' ve ')} yazıldı` }
+ 42 │ }
+ 43 │ 
+ 44 │ type Props = { step: Step; onStep: (step: Step) => void }
+ 45 │ 
+ 46 │ export function Steps({ step, onStep }: Props) {
+ 47 │   const { campaign, edits } = usePreparation()
+ 48 │   const editing = Object.keys(edits) as ChannelName[]
+ 49 │   const canReview = launchBlockers(campaign, editing).length === 0
+ 50 │   const steps = [
+ 51 │     { name: 'Kitle', open: !!campaign.audience, status: audienceStatus(campaign) },
+ 52 │     {
+ 53 │       name: 'Mesajlar',
+ 54 │       open: audienceBlockers(campaign).length === 0,
+ 55 │       status: messagesStatus(campaign, editing),
+ 56 │     },
+ 57 │     {
+ 58 │       name: 'Kontrol',
+ 59 │       open: canReview,
+ 60 │       status: { text: canReview ? 'Başlatmaya hazır' : 'Önce diğerleri bitmeli' } as Status,
+ 61 │     },
+ 62 │   ]
+ 63 │   return (
+ 64 │     <ol
+ 65 │       aria-label="Adımlar"
+ 66 │       className="mx-auto grid w-full max-w-310 grid-cols-3 gap-1.5 px-4 pt-1 sm:gap-2 sm:px-5"
+ 67 │     >
+ 68 │       {steps.map(({ name, open, status }, index) => {
+ 69 │         const number = (index + 1) as Step
+ 70 │         const current = step === number
+ 71 │         return (
+ 72 │           <li key={name}>
+ 73 │             <button
+ 74 │               type="button"
+ 75 │               aria-current={current ? 'step' : undefined}
+ 76 │               disabled={!open && !current}
+ 77 │               onClick={() => onStep(number)}
+ 78 │               className="flex h-full min-h-13 w-full cursor-pointer items-center gap-3 rounded-lg border bg-background px-2 py-1.5 text-start leading-tight transition-colors hover:not-disabled:bg-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:text-muted-foreground aria-[current=step]:border-foreground aria-[current=step]:ring-1 aria-[current=step]:ring-foreground motion-reduce:transition-none sm:px-3.5"
+ 79 │             >
+ 80 │               <span
+ 81 │                 className={cn(
+ 82 │                   'hidden size-7 shrink-0 place-items-center rounded-full border-[1.5px] border-current text-sm font-semibold sm:grid',
+ 83 │                   current && 'bg-primary text-primary-foreground',
+ 84 │                 )}
+ 85 │               >
+ 86 │                 {number}
+ 87 │               </span>
+ 88 │               <span className="min-w-0">
+ 89 │                 <b className="block font-semibold">{name}</b>
+ 90 │                 <span
+ 91 │                   className={cn(
+ 92 │                     'block text-sm wrap-anywhere text-muted-foreground',
+ 93 │                     status.tone === 'attention' && 'font-medium text-foreground',
+ 94 │                     status.tone === 'error' && 'font-medium text-destructive',
+ 95 │                   )}
+ 96 │                 >
+ 97 │                   {status.text}
+ 98 │                 </span>
+ 99 │               </span>
+100 │             </button>
+101 │           </li>
+102 │         )
+103 │       })}
+104 │     </ol>
+105 │   )
+106 │ }
+  1 │ import { useEffect, useRef, useState } from 'react'
+  2 │ import type { Campaign } from '@/api/schema'
+  3 │ import { Button } from '@/components/ui/button'
+  4 │ import { Spinner } from '@/components/ui/spinner'
+  5 │ import {
+  6 │   audienceBlockers,
+  7 │   type ChannelName,
+  8 │   isRunning,
+  9 │   launchBlockers,
+ 10 │   missingTexts,
+ 11 │   type Part,
+ 12 │   sameText,
+ 13 │ } from '@/lib/preparation'
+ 14 │ import type { CampaignDraft } from '@/live/use-campaign-live'
+ 15 │ import { useTypedDraft } from '@/live/use-typed-draft'
+ 16 │ import { AudienceStep } from './audience'
+ 17 │ import { LaunchButton } from './launch-button'
+ 18 │ import { channelBeingWritten, LiveWriting, milestone } from './live-writing'
+ 19 │ import { ChannelSwitch, MessageCard } from './message-card'
+ 20 │ import { type Edit, type Instruction, PreparationContext } from './preparation-context'
+ 21 │ import { ReviewStep } from './review-step'
+ 22 │ import { type Step, Steps } from './steps'
+ 23 │ import { UnsavedGuard } from './unsaved-guard'
+ 24 │ 
+ 25 │ const closed: Instruction = { open: false, text: '' }
+ 26 │ const stepNames = ['Canlı yazım', '1. adım', '2. adım', '3. adım']
+ 27 │ const nextLabels = ['Kitleyi kontrol et', 'Mesajlara geç', 'Kontrole geç']
+ 28 │ 
+ 29 │ type Props = { campaign: Campaign; draft: CampaignDraft | null }
+ 30 │ 
+ 31 │ /** Live writing first, then three steps. Which steps are open is derived, never stored (D50). */
+ 32 │ export function Preparation({ campaign, draft }: Props) {
+ 33 │   const [step, setStep] = useState<Step>(() =>
+ 34 │     campaign.status === 'generating' || missingTexts(campaign).length > 0 ? 0 : 1,
+ 35 │   )
+ 36 │   const [instructions, setInstructions] = useState<Record<Part, Instruction>>({
+ 37 │     audience: closed,
+ 38 │     sms: closed,
+ 39 │     email: closed,
+ 40 │   })
+ 41 │   const [edits, setEdits] = useState<Partial<Record<ChannelName, Edit>>>({})
+ 42 │   const typed = useTypedDraft(draft)
+ 43 │   const writing = channelBeingWritten(campaign, typed)
+ 44 │   const footer = useRef<HTMLDivElement>(null)
+ 45 │   const stage = useRef<HTMLDivElement>(null)
+ 46 │   const shown = useRef(step)
+ 47 │ 
+ 48 │   // The keyboard and the reader start at the top of the new step.
+ 49 │   useEffect(() => {
+ 50 │     if (shown.current === step) return
+ 51 │     shown.current = step
+ 52 │     stage.current?.focus({ preventScroll: true })
+ 53 │     scrollTo({ top: 0, behavior: 'instant' })
+ 54 │   }, [step])
+ 55 │ 
+ 56 │   const value = {
+ 57 │     campaign,
+ 58 │     typed,
+ 59 │     writing,
+ 60 │     instructions,
+ 61 │     setInstruction: (part: Part, change: Partial<Instruction>) =>
+ 62 │       setInstructions((all) => ({ ...all, [part]: { ...all[part], ...change } })),
+ 63 │     edits,
+ 64 │     setEdit: (channel: ChannelName, edit: Edit | null) =>
+ 65 │       setEdits(({ [channel]: _, ...others }) => (edit ? { ...others, [channel]: edit } : others)),
+ 66 │     showLive: () => setStep(0),
+ 67 │   }
+ 68 │ 
+ 69 │   const running = isRunning(campaign)
+ 70 │   const toLaunch = launchBlockers(campaign, Object.keys(edits) as ChannelName[])
+ 71 │   const blockers = step <= 1 ? audienceBlockers(campaign) : toLaunch
+ 72 │   const blocked = blockers.length > 0 || (step === 0 && running)
+ 73 │ 
+ 74 │   let status = blockers[0] ?? ''
+ 75 │   if (step === 0) status = milestone(campaign, writing)
+ 76 │   else if (blockers.length > 1) status += ` Ve ${blockers.length - 1} neden daha.`
+ 77 │   else if (!status && step === 1 && running) status = 'Metinler arka planda yazılıyor.'
+ 78 │   else if (!status && step === 3) status = 'Göndermeden önce onayın sorulacak.'
+ 79 │ 
+ 80 │   return (
+ 81 │     <PreparationContext value={value}>
+ 82 │       <div data-fit className="flex min-h-0 flex-1 flex-col">
+ 83 │         <h1 className="sr-only">Kampanya hazırlığı</h1>
+ 84 │         <UnsavedGuard
+ 85 │           unsaved={Object.values(edits).some(({ mine, seen }) => !sameText(mine, seen))}
+ 86 │         />
+ 87 │         <Steps step={step} onStep={setStep} />
+ 88 │         <div
+ 89 │           ref={stage}
+ 90 │           role="group"
+ 91 │           aria-label={stepNames[step]}
+ 92 │           tabIndex={-1}
+ 93 │           className="mx-auto grid w-full max-w-310 flex-1 px-4 py-3 outline-none sm:px-5 fit:min-h-0 fit:grid-rows-[minmax(0,1fr)]"
+ 94 │         >
+ 95 │           {step === 0 ? <LiveWriting footer={footer} /> : null}
+ 96 │           {step === 1 ? <AudienceStep /> : null}
+ 97 │           {step === 2 ? (
+ 98 │             <div className="grid content-start gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,8fr)] fit:min-h-0 fit:grid-rows-[minmax(0,1fr)] fit:content-stretch">
+ 99 │               <MessageCard name="sms" action={<ChannelSwitch name="sms" />} />
+100 │               <MessageCard name="email" action={<ChannelSwitch name="email" />} />
+101 │             </div>
+102 │           ) : null}
+103 │           {step === 3 ? <ReviewStep /> : null}
+104 │         </div>
+105 │         <div ref={footer} className="sticky bottom-0 border-t border-foreground bg-background">
+106 │           <div className="mx-auto flex min-h-16 max-w-310 flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2 sm:px-5">
+107 │             {step > 1 ? (
+108 │               <Button variant="outline" onClick={() => setStep((step - 1) as Step)}>
+109 │                 Geri
+110 │               </Button>
+111 │             ) : null}
+112 │             <div className="flex items-center gap-2 max-sm:order-first max-sm:basis-full sm:min-w-0 sm:flex-1">
+113 │               {running ? <Spinner aria-hidden="true" role="presentation" /> : null}
+114 │               <p id="step-status" role="status" className="text-sm font-medium">
+115 │                 {status}
+116 │               </p>
+117 │             </div>
+118 │             {step === 3 ? (
+119 │               <LaunchButton blocked={blocked} describedBy="step-status" />
+120 │             ) : (
+121 │               <Button
+122 │                 className="max-sm:flex-1"
+123 │                 disabled={blocked}
+124 │                 aria-describedby="step-status"
+125 │                 onClick={() => setStep((step + 1) as Step)}
+126 │               >
+127 │                 {nextLabels[step]}
+128 │               </Button>
+129 │             )}
+130 │           </div>
+131 │         </div>
+132 │       </div>
+133 │     </PreparationContext>
+134 │   )
+135 │ }
+ 1 │ import { UsersIcon } from 'lucide-react'
+ 2 │ import { type RefObject, useRef } from 'react'
+ 3 │ import { channelNames, needsAcknowledgement } from '@/lib/messages'
+ 4 │ import { busyWith, type ChannelName, isRunning, missingTexts } from '@/lib/preparation'
+ 5 │ import { cn } from '@/lib/utils'
+ 6 │ import { draftLength } from '@/live/use-campaign-live'
+ 7 │ import { useFollowWriting } from '@/live/use-follow-writing'
+ 8 │ import type { Campaign } from '@/api/schema'
+ 9 │ import { AudienceRule } from './audience'
+10 │ import { AudienceBars } from './audience-bars'
+11 │ import { Card } from './card'
+12 │ import { MessageCard } from './message-card'
+13 │ import { Placeholder } from './notice'
+14 │ import { usePreparation } from './preparation-context'
+15 │ 
+16 │ /** The channel the AI is on. It writes SMS first; email starts with its first letter. */
+17 │ export function channelBeingWritten(
+18 │   campaign: Campaign,
+19 │   fields: Record<string, string> | null,
+20 │ ): ChannelName | null {
+21 │   if (campaign.status !== 'ready' || !isRunning(campaign)) return null
+22 │   if (campaign.generation?.kind === 'sms_revision') return 'sms'
+23 │   if (campaign.generation?.kind === 'email_revision') return 'email'
+24 │   if (campaign.generation?.kind === 'audience_revision') return null
+25 │   if (Object.keys(fields ?? {}).some((field) => field.startsWith('email.'))) return 'email'
+26 │   return missingTexts(campaign)[0]?.channel ?? null
+27 │ }
+28 │ 
+29 │ /** The only text announced to screen readers while the AI writes (D52). */
+30 │ export function milestone(campaign: Campaign, writing: ChannelName | null): string {
+31 │   if (campaign.status === 'generating') return 'İstek okunuyor.'
+32 │   if (needsAcknowledgement(campaign)) return 'Uygulanamayan koşul için onayın bekleniyor.'
+33 │   if (writing) {
+34 │     const restarted = campaign.generation?.restarted
+35 │       ? 'Yazım yarıda kaldı, baştan yazılıyor. '
+36 │       : ''
+37 │     return `${restarted}${channelNames[writing]} yazılıyor.`
+38 │   }
+39 │   const busy = busyWith(campaign)
+40 │   if (busy) return `${busy}.`
+41 │   if (missingTexts(campaign).length > 0)
+42 │     return campaign.generation?.status === 'failed' ? 'Metinler yazılamadı.' : 'Metinler eksik.'
+43 │   return 'Metinler hazır.'
+44 │ }
+45 │ 
+46 │ export function LiveWriting({ footer }: { footer: RefObject<HTMLElement | null> }) {
+47 │   const { campaign, typed, writing } = usePreparation()
+48 │   const activeCard = useRef<HTMLElement>(null)
+49 │   useFollowWriting(activeCard, footer, writing && typed ? draftLength(typed) : 0)
+50 │ 
+51 │   return (
+52 │     <div
+53 │       className={cn(
+54 │         'grid content-start gap-4 lg:content-stretch fit:min-h-0 fit:grid-rows-[minmax(0,1fr)]',
+55 │         needsAcknowledgement(campaign)
+56 │           ? 'lg:grid-cols-[minmax(0,1.9fr)_minmax(0,1fr)_minmax(0,1fr)]'
+57 │           : 'lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1.45fr)]',
+58 │       )}
+59 │     >
+60 │       <Card title="Kitle" icon={<UsersIcon />}>
+61 │         <p className="text-sm text-muted-foreground wrap-anywhere">{campaign.prompt}</p>
+62 │         {campaign.audience ? (
+63 │           <>
+64 │             <AudienceRule />
+65 │             <AudienceBars campaign={campaign} />
+66 │           </>
+67 │         ) : (
+68 │           <Placeholder>İstek okunuyor</Placeholder>
+69 │         )}
+70 │       </Card>
+71 │       <MessageCard name="sms" ref={writing === 'sms' ? activeCard : null} />
+72 │       <MessageCard name="email" ref={writing === 'email' ? activeCard : null} />
+73 │     </div>
+74 │   )
+75 │ }
+ 1 │ import type { ReactNode, Ref } from 'react'
+ 2 │ import { requestError } from '@/lib/messages'
+ 3 │ 
+ 4 │ type CardProps = {
+ 5 │   title: string
+ 6 │   icon: ReactNode
+ 7 │   action?: ReactNode
+ 8 │   busy?: boolean
+ 9 │   ref?: Ref<HTMLElement>
+10 │   children: ReactNode
+11 │ }
+12 │ 
+13 │ export function Card({ title, icon, action, busy, ref, children }: CardProps) {
+14 │   return (
+15 │     <section
+16 │       ref={ref}
+17 │       aria-label={title}
+18 │       aria-busy={busy}
+19 │       tabIndex={-1}
+20 │       className="flex min-w-0 flex-col gap-3 rounded-2xl bg-card px-5 py-4 max-[22.5rem]:px-3 outline-none fit:min-h-0 fit:overflow-auto"
+21 │     >
+22 │       <div className="flex min-h-8 shrink-0 items-center gap-2.5 [&>span>svg]:size-5">
+23 │         <span aria-hidden="true">{icon}</span>
+24 │         <h2 className="text-xl font-semibold">{title}</h2>
+25 │         {action ? <div className="ml-auto">{action}</div> : null}
+26 │       </div>
+27 │       {children}
+28 │     </section>
+29 │   )
+30 │ }
+31 │ 
+32 │ /** Keeps the keyboard in the same card when the focused control is about to disappear. */
+33 │ export const focusCard = (element: Element | null) =>
+34 │   element?.closest<HTMLElement>('section')?.focus({ preventScroll: true })
+35 │ 
+36 │ export const ActionError = ({ error, id }: { error: Error | null; id?: string }) =>
+37 │   error ? (
+38 │     <p id={id} role="alert" className="text-sm text-destructive">
+39 │       {requestError(error)}
+40 │     </p>
+41 │   ) : null
+  1 │ import { acknowledgeUnsupported, sendChange, setIncludeBlocked } from '@/api/actions'
+  2 │ import type { Campaign } from '@/api/schema'
+  3 │ import { Button } from '@/components/ui/button'
+  4 │ import { Switch } from '@/components/ui/switch'
+  5 │ import { useIntentKey } from '@/lib/intent-key'
+  6 │ import { blockReason, formatNumber } from '@/lib/messages'
+  7 │ import {
+  8 │   blockedText,
+  9 │   blockedTotal,
+ 10 │   busyWith,
+ 11 │   failedGeneration,
+ 12 │   isRunning,
+ 13 │   missingTexts,
+ 14 │ } from '@/lib/preparation'
+ 15 │ import { AudienceBars } from './audience-bars'
+ 16 │ import { ActionError } from './card'
+ 17 │ import { InstructionBox, InstructionToggle } from './instruction'
+ 18 │ import { Notice } from './notice'
+ 19 │ import { usePreparation } from './preparation-context'
+ 20 │ import { RetryNotice } from './retry-notice'
+ 21 │ import { useCampaignAction } from './use-campaign-action'
+ 22 │ 
+ 23 │ /** The rule in words, its open questions, and the way to change it. */
+ 24 │ export function AudienceRule() {
+ 25 │   const { campaign, instructions } = usePreparation()
+ 26 │   const { audience } = campaign
+ 27 │   if (!audience) return null
+ 28 │   const failed = failedGeneration(campaign, 'audience_revision')
+ 29 │   return (
+ 30 │     <>
+ 31 │       <p className="text-lg leading-snug font-medium text-pretty wrap-anywhere">
+ 32 │         {audience.description}
+ 33 │       </p>
+ 34 │       {audience.unsupported.length > 0 ? <Unsupported audience={audience} /> : null}
+ 35 │       {failed ? (
+ 36 │         <RetryNotice
+ 37 │           campaignId={campaign.id}
+ 38 │           generation={failed}
+ 39 │           title="Kitle değiştirilemedi"
+ 40 │           kept="Önceki kitle duruyor."
+ 41 │         />
+ 42 │       ) : null}
+ 43 │       {instructions.audience.open || !isRunning(campaign) ? (
+ 44 │         <>
+ 45 │           <div className="-ml-2">
+ 46 │             <InstructionToggle part="audience" />
+ 47 │           </div>
+ 48 │           <InstructionBox part="audience" />
+ 49 │         </>
+ 50 │       ) : null}
+ 51 │     </>
+ 52 │   )
+ 53 │ }
+ 54 │ 
+ 55 │ function Unsupported({ audience }: { audience: NonNullable<Campaign['audience']> }) {
+ 56 │   const { campaign, showLive } = usePreparation()
+ 57 │   const withKey = useIntentKey()
+ 58 │   const acknowledge = useCampaignAction(
+ 59 │     campaign.id,
+ 60 │     () =>
+ 61 │       withKey(audience.unsupported.join('|'), (key) =>
+ 62 │         // The marketer accepts this rule and this number of people, nothing else.
+ 63 │         sendChange(
+ 64 │           campaign,
+ 65 │           ({ audience }) => [audience?.description, audience?.unsupported],
+ 66 │           (c) => acknowledgeUnsupported(c, key),
+ 67 │         ),
+ 68 │       ),
+ 69 │     () => {
+ 70 │       if (missingTexts(campaign).length > 0) showLive()
+ 71 │     },
+ 72 │   )
+ 73 │   return (
+ 74 │     <Notice tone="warning" title={`Bu koşul uygulanamıyor: ${audience.unsupported.join(', ')}`}>
+ 75 │       {audience.unsupported_acknowledged ? (
+ 76 │         <p>Bu koşul olmadan devam ediyorsun.</p>
+ 77 │       ) : (
+ 78 │         <>
+ 79 │           <p>
+ 80 │             Bu bilgi müşteri verisinde yok. Devam edersen mesaj, yukarıdaki kurala uyan{' '}
+ 81 │             {formatNumber(audience.unique_recipients)} kişinin hepsine gider.
+ 82 │           </p>
+ 83 │           <ActionError error={acknowledge.error} />
+ 84 │           <Button
+ 85 │             variant="outline"
+ 86 │             className="max-w-full whitespace-normal"
+ 87 │             disabled={acknowledge.isPending || isRunning(campaign)}
+ 88 │             onClick={() => acknowledge.run()}
+ 89 │           >
+ 90 │             Bu koşul olmadan devam et
+ 91 │           </Button>
+ 92 │         </>
+ 93 │       )}
+ 94 │     </Notice>
+ 95 │   )
+ 96 │ }
+ 97 │ 
+ 98 │ function BlockedAddresses() {
+ 99 │   const { campaign } = usePreparation()
+100 │   const included = campaign.audience?.include_blocked ?? false
+101 │   const change = useCampaignAction<boolean>(campaign.id, (next) =>
+102 │     sendChange(
+103 │       campaign,
+104 │       (c) => c.audience?.include_blocked,
+105 │       (c) => setIncludeBlocked(c, next),
+106 │     ),
+107 │   )
+108 │   const channels = campaign.channels.filter((c) => c.enabled && blockedTotal(c) > 0)
+109 │   if (channels.length === 0) return null
+110 │   const busy = busyWith(campaign)
+111 │   return (
+112 │     <div className="grid justify-items-start gap-2">
+113 │       <p className="font-medium">
+114 │         {channels.map(blockedText).join(' ve ')}{' '}
+115 │         {included ? 'bu kampanyada denenecek' : 'kitleye girmedi'}
+116 │       </p>
+117 │       <ul className="text-sm">
+118 │         {channels.flatMap(({ channel, blocked }) =>
+119 │           blocked.map(({ reason, count }) => (
+120 │             <li key={`${channel}-${reason}`} className="flex gap-2">
+121 │               <b className="min-w-[4ch] text-end font-semibold">{formatNumber(count)}</b>
+122 │               {blockReason(reason)}
+123 │             </li>
+124 │           )),
+125 │         )}
+126 │       </ul>
+127 │       <label className="flex min-h-11 cursor-pointer items-center gap-2.5 has-data-disabled:cursor-not-allowed has-data-disabled:text-muted-foreground">
+128 │         <Switch
+129 │           checked={change.isPending ? change.variables : included}
+130 │           disabled={!!busy}
+131 │           onCheckedChange={(next) => change.run(next)}
+132 │         />
+133 │         Kapalı adresleri de dene
+134 │       </label>
+135 │       {busy ? (
+136 │         <p className="text-sm text-muted-foreground">{busy}, bitince değiştirebilirsin.</p>
+137 │       ) : null}
+138 │       <ActionError error={change.error} />
+139 │     </div>
+140 │   )
+141 │ }
+142 │ 
+143 │ export function AudienceStep() {
+144 │   const { campaign } = usePreparation()
+145 │   return (
+146 │     <section
+147 │       aria-label="Kitle"
+148 │       tabIndex={-1}
+149 │       className="grid content-start gap-x-10 gap-y-6 rounded-2xl bg-card p-5 outline-none lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] fit:max-h-full fit:self-start fit:overflow-auto"
+150 │     >
+151 │       <div className="flex min-w-0 flex-col gap-3">
+152 │         <h2 className="font-semibold">İsteğin</h2>
+153 │         <p className="text-muted-foreground wrap-anywhere">{campaign.prompt}</p>
+154 │         <h2 className="font-semibold">Bundan çıkan kitle</h2>
+155 │         <AudienceRule />
+156 │       </div>
+157 │       <div className="flex min-w-0 flex-col gap-6">
+158 │         <AudienceBars campaign={campaign} />
+159 │         <BlockedAddresses />
+160 │       </div>
+161 │     </section>
+162 │   )
+163 │ }
+  1 │ import { useQuery } from '@tanstack/react-query'
+  2 │ import { MessageSquarePlusIcon } from 'lucide-react'
+  3 │ import { useId, useRef } from 'react'
+  4 │ import { revise, sendChange } from '@/api/actions'
+  5 │ import { hasCode } from '@/api/client'
+  6 │ import { metaQuery } from '@/api/queries'
+  7 │ import type { Campaign } from '@/api/schema'
+  8 │ import { textFits, TextMeter } from '@/components/text-meter'
+  9 │ import { Button } from '@/components/ui/button'
+ 10 │ import { Textarea } from '@/components/ui/textarea'
+ 11 │ import { useIntentKey } from '@/lib/intent-key'
+ 12 │ import { busyWith, findChannel, type Part, textOf } from '@/lib/preparation'
+ 13 │ import { ActionError, focusCard } from './card'
+ 14 │ import { usePreparation } from './preparation-context'
+ 15 │ import { useCampaignAction } from './use-campaign-action'
+ 16 │ 
+ 17 │ const LIMIT = 500
+ 18 │ 
+ 19 │ export function InstructionToggle({ part }: { part: Part }) {
+ 20 │   const { instructions, setInstruction } = usePreparation()
+ 21 │   const { open } = instructions[part]
+ 22 │   return (
+ 23 │     <Button
+ 24 │       variant="ghost"
+ 25 │       size="quiet"
+ 26 │       aria-expanded={open}
+ 27 │       onClick={() => setInstruction(part, { open: !open })}
+ 28 │     >
+ 29 │       <MessageSquarePlusIcon data-icon="inline-start" />
+ 30 │       Düzenleme iste
+ 31 │     </Button>
+ 32 │   )
+ 33 │ }
+ 34 │ 
+ 35 │ const questions: Record<Part, string> = {
+ 36 │   audience: 'Kitlede ne değişsin?',
+ 37 │   sms: "SMS'te ne değişsin?",
+ 38 │   email: "Email'de ne değişsin?",
+ 39 │ }
+ 40 │ 
+ 41 │ export function InstructionBox({ part }: { part: Part }) {
+ 42 │   const { campaign, instructions, setInstruction } = usePreparation()
+ 43 │   const { data: meta } = useQuery(metaQuery)
+ 44 │   const { open, text } = instructions[part]
+ 45 │   const box = useRef<HTMLTextAreaElement>(null)
+ 46 │   const id = useId()
+ 47 │   const withKey = useIntentKey()
+ 48 │   const revised = (c: Campaign) =>
+ 49 │     part === 'audience' ? c.audience?.description : textOf(findChannel(c, part))
+ 50 │   const send = useCampaignAction<string>(
+ 51 │     campaign.id,
+ 52 │     (instruction) =>
+ 53 │       withKey(`${part}:${instruction}`, (key) =>
+ 54 │         sendChange(campaign, revised, (c) => revise(c, part, instruction, key)),
+ 55 │       ),
+ 56 │     () => {
+ 57 │       focusCard(box.current)
+ 58 │       setInstruction(part, { open: false, text: '' })
+ 59 │     },
+ 60 │   )
+ 61 │   if (!open) return null
+ 62 │ 
+ 63 │   const busy = busyWith(campaign)
+ 64 │   const sendable = textFits(text, LIMIT)
+ 65 │   const invalid =
+ 66 │     hasCode(send.error, 'test_mode_example_only') || (!!text.trim() && !sendable)
+ 67 │   return (
+ 68 │     <form
+ 69 │       className="grid gap-1.5"
+ 70 │       onSubmit={(event) => {
+ 71 │         event.preventDefault()
+ 72 │         if (sendable && !busy) send.run(text.trim())
+ 73 │       }}
+ 74 │     >
+ 75 │       <div className="flex items-end gap-2">
+ 76 │         <Textarea
+ 77 │           ref={box}
+ 78 │           autoFocus
+ 79 │           rows={1}
+ 80 │           name="instruction"
+ 81 │           autoComplete="off"
+ 82 │           value={text}
+ 83 │           readOnly={send.isPending}
+ 84 │           placeholder="Ne değişsin?"
+ 85 │           aria-label={questions[part]}
+ 86 │           aria-invalid={invalid}
+ 87 │           aria-describedby={`${id}-error ${id}-busy ${id}-length`}
+ 88 │           className="max-h-24 min-h-11 resize-none"
+ 89 │           onChange={(event) => setInstruction(part, { text: event.target.value })}
+ 90 │         />
+ 91 │         <Button type="submit" disabled={!!busy || send.isPending || !sendable}>
+ 92 │           {send.isPending ? 'Gönderiliyor…' : 'Gönder'}
+ 93 │         </Button>
+ 94 │       </div>
+ 95 │       <ActionError id={`${id}-error`} error={send.error} />
+ 96 │       {busy ? (
+ 97 │         <p id={`${id}-busy`} className="text-sm text-muted-foreground">
+ 98 │           {busy}, bitince gönderebilirsin.
+ 99 │         </p>
+100 │       ) : null}
+101 │       <div className="flex flex-wrap gap-x-4">
+102 │         {meta?.example_instructions[part].map((example) => (
+103 │           <button
+104 │             key={example}
+105 │             type="button"
+106 │             disabled={send.isPending}
+107 │             onClick={() => {
+108 │               setInstruction(part, { text: example })
+109 │               send.reset()
+110 │               box.current?.focus()
+111 │             }}
+112 │             className="min-h-9 cursor-pointer text-start text-sm underline decoration-input underline-offset-4 hover:decoration-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:text-muted-foreground pointer-coarse:min-h-11"
+113 │           >
+114 │             {example}
+115 │           </button>
+116 │         ))}
+117 │         <TextMeter
+118 │           id={`${id}-length`}
+119 │           text={text}
+120 │           limit={LIMIT}
+121 │           className="ml-auto self-center"
+122 │         />
+123 │       </div>
+124 │     </form>
+125 │   )
+126 │ }
+ 1 │ import { useRef, useState } from 'react'
+ 2 │ import { launch, LaunchUnconfirmed } from '@/api/actions'
+ 3 │ import {
+ 4 │   AlertDialog,
+ 5 │   AlertDialogCancel,
+ 6 │   AlertDialogContent,
+ 7 │   AlertDialogDescription,
+ 8 │   AlertDialogFooter,
+ 9 │   AlertDialogHeader,
+10 │   AlertDialogTitle,
+11 │ } from '@/components/ui/alert-dialog'
+12 │ import { Button } from '@/components/ui/button'
+13 │ import { requestError } from '@/lib/messages'
+14 │ import { messageCounts } from '@/lib/preparation'
+15 │ import { usePreparation } from './preparation-context'
+16 │ import { useCampaignAction } from './use-campaign-action'
+17 │ 
+18 │ function launchError(error: Error): string {
+19 │   if (!(error instanceof LaunchUnconfirmed)) return requestError(error)
+20 │   return error.status === 'ready'
+21 │     ? 'Sunucudan yanıt gelmedi. Kampanya başlamamış görünüyor, yeniden başlatabilirsin.'
+22 │     : 'Sunucudan yanıt gelmedi ve gönderimin başlayıp başlamadığı öğrenilemedi. Bağlantı gelince güncel durum görünür.'
+23 │ }
+24 │ 
+25 │ type Props = { blocked: boolean; describedBy: string }
+26 │ 
+27 │ export function LaunchButton({ blocked, describedBy }: Props) {
+28 │   const { campaign } = usePreparation()
+29 │   /** The version the open dialog describes. Any change to the campaign needs a new confirmation. */
+30 │   const [confirming, setConfirming] = useState<number | null>(null)
+31 │   const cancel = useRef<HTMLButtonElement>(null)
+32 │   const start = useCampaignAction<number>(campaign.id, (version) => launch(campaign.id, version))
+33 │ 
+34 │   const outdated = confirming !== null && (confirming !== campaign.version || blocked)
+35 │   const open =
+36 │     start.isPending || (confirming !== null && !outdated && !start.error && !start.isSuccess)
+37 │   let message: string | null = null
+38 │   if (start.error) message = launchError(start.error)
+39 │   else if (start.isSuccess) message = 'Gönderim başladı. Bağlantı gelince takip ekranı açılır.'
+40 │   else if (outdated) message = 'Kampanya bu arada değişti. Güncel hali ekranda, yeniden kontrol et.'
+41 │ 
+42 │   return (
+43 │     <>
+44 │       {message && !start.isPending ? (
+45 │         <p role="alert" className="order-first basis-full text-sm font-medium text-destructive">
+46 │           {message}
+47 │         </p>
+48 │       ) : null}
+49 │       <Button
+50 │         className="max-sm:flex-1"
+51 │         disabled={blocked || start.isPending || start.isSuccess}
+52 │         aria-describedby={describedBy}
+53 │         onClick={() => {
+54 │           start.reset()
+55 │           setConfirming(campaign.version)
+56 │         }}
+57 │       >
+58 │         Gönderimi başlat
+59 │       </Button>
+60 │       <AlertDialog
+61 │         open={open}
+62 │         onOpenChange={(next) => {
+63 │           if (!next && !start.isPending) setConfirming(null)
+64 │         }}
+65 │       >
+66 │         <AlertDialogContent initialFocus={cancel}>
+67 │           <AlertDialogHeader>
+68 │             <AlertDialogTitle>{messageCounts(campaign)} gönderilsin mi?</AlertDialogTitle>
+69 │             <AlertDialogDescription>
+70 │               Giden mesaj geri alınamaz. Gönderimi istediğin an iptal edebilirsin.
+71 │             </AlertDialogDescription>
+72 │           </AlertDialogHeader>
+73 │           <AlertDialogFooter>
+74 │             <AlertDialogCancel ref={cancel} disabled={start.isPending}>
+75 │               Vazgeç
+76 │             </AlertDialogCancel>
+77 │             <Button
+78 │               disabled={start.isPending}
+79 │               onClick={() => {
+80 │                 if (confirming !== null) start.run(confirming)
+81 │               }}
+82 │             >
+83 │               {start.isPending ? 'Başlatılıyor…' : 'Gönder'}
+84 │             </Button>
+85 │           </AlertDialogFooter>
+86 │         </AlertDialogContent>
+87 │       </AlertDialog>
+88 │     </>
+89 │   )
+90 │ }

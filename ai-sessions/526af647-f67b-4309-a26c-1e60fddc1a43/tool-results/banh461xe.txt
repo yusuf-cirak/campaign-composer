@@ -1,0 +1,302 @@
+421: **Karar:** AI'ı `worker` çağırır. Üretim satırı, kampanya kilidi ve River işi aynı transaction'da yazılır. `worker` gelen metni bir Valkey Stream'ine, tamamlanan ham yanıtı doğrulamadan önce Postgres'e yazar. `api` yalnızca Valkey'den okuyup ekrana iletir.
+422: 
+423: **Neden:** Sekme kapansa veya `api` çökse de üretim sürer; pazarlamacı döndüğünde sonucu hazır bulur. Parası ödenmiş yanıt kaybolmaz.
+424: 
+425: **Çökmeden sonra sıra:** Postgres'te ham yanıt varsa oradan, yoksa Valkey'de tamamlanmış yanıt varsa oradan devam edilir. İkisi de yoksa AI otomatik olarak en fazla bir kez daha çağrılır.
+426: 
+427: **Tekrar dene:** Başarısız üretimi aynı satırla yeniden kuyruğa koyar. Yanıt kayıtlıysa ve sorun yanıtta değilse AI çağrılmaz. Çalıştırma numarası hiç sıfırlanmaz; önceki denemenin Valkey'deki yanıtı yeni denemede kullanılmaz.
+428: 
+429: **Valkey kapalıysa:** Üretim durmaz. Canlı metin görünmez, sonuç bitince Postgres'ten gelir.
+430: 
+431: **Bilinen sınır:** `worker`, AI yazarken çökerse yarım yanıt kullanılamaz ve ikinci çağrının parası ödenir. Claude'un kopan akışına [yeniden bağlanma yolu bulunamadı](https://platform.claude.com/docs/en/build-with-claude/streaming).
+432: 
+433: **Elenen seçenekler:** [ADR 0015](docs/adr/0015-ai-uretimi-river-valkey.md)
+434: 
+435: ## Arayüz
+436: 
+437: ### D46. Arayüz iki sayfadır
+438: **Karar:** `/` istek kutusunu, örnek istekleri ve geçmiş kampanyaları gösterir. `/campaigns/$id` kampanyanın durumuna göre hazırlık veya canlı takip görünümünü açar; başlatma onayı bu sayfada bir penceredir. Her işlem telefonda da çalışır, ama tasarım masaüstü önceliklidir. Telefonda takip ve **İptal et** ayrıca tasarlanır.
+439: 
+440: **Kampanyanın adı yoktur.** Listede isteğin başı, oluşturma tarihi ve saati, kanallar ve durum görünür; alıcıları hazırlanmış kampanyada kanal başına hedef de yazar. Elenen seçenekler: [ADR 0021](docs/adr/0021-kampanya-adi-yoktur.md)
+441: 
+442: **Neden:** Tek adres, sayfa yenilenince kampanyanın güncel halini açar. Dashboard'da gösterilecek toplu veri yoktur. Sohbet ekranı, kitle, SMS ve email'in ayrı talimat kutularına (D8) uymaz. Telefonda acil olan iş, süren gönderime müdahaledir.
+443: 
+444: ### D47. Arayüz hazır template üzerine kurulmaz
+445: **Karar:** Boş bir Vite projesine shadcn'in yalnızca gereken bileşenleri eklenir. Template'ler kod düzeni ve görsel kalite için referanstır, kodları kopyalanmaz.
+446: 
+447: **Neden:** Uygun template'ler 10-30 sayfalık admin panelleridir, bizde iki sayfa vardır. Kodun çoğu silinir ve seçmediğimiz kütüphaneler devralınırdı.
+448: 
+449: **Elenen seçenekler:** [ADR 0018](docs/adr/0018-hazir-template-kullanilmaz.md)
+450: 
+451: ### D48. Hazırlık ekranı üretim bitene kadar bekler
+452: **Karar:**
+453: - **`generating` yalnızca ilk kural çağrısıdır.** Kural geçerliyse kampanya `ready` olur. İçerik hatası bütün sayfada değil, yalnızca metin kartlarında görünür.
+454: - **Anahtarlar AI çağrısı başlatmaz.** Kanal veya kapalı adres anahtarı metni eksik bırakırsa kart **Metni üret** düğmesi gösterir. Düğme bütün eksik metinleri tek çağrıda üretir. Kapatılan kanalın metni saklanır.
+455: - **Üretim sürerken** diğer kartlara yazılabilir, ama kaydetme, talimat, anahtarlar ve başlatma bitene kadar kapalıdır. Beklerken basılan işlem sıraya alınmaz.
+456: - **Elle düzenleme** Kaydet ve Vazgeç ile yapılır. Kaydedilmemiş değişiklik varken başlatma ve o kartın talimatı kapalıdır; sayfadan çıkmak onay ister.
+457: - **409 gelince** yazılan metin silinmez. Başlatma hiçbir zaman otomatik tekrarlanmaz.
+458: - **Başlat** ve **İptal et** onay penceresi ister.
+459: 
+460: **Neden:** Hazır kitle, içerik hatası yüzünden kaybolmamalıdır. Bir anahtar habersiz para harcamamalıdır. Sıraya alınan işlem, AI'ın yeni metni görülmeden onu silebilir veya binlerce kişiye gönderebilirdi. Otomatik kayıt, üretimle ve `version` ile sürekli çakışırdı.
+461: 
+462: **Ayrıntı:** [Ekranların durumları ve akışı](docs/wayfinder/frontend/issues/01-ekran-durumlari.md)
+463: 
+464: ### D49. Görsel yön "Sayım"dır, yalnızca açık tema vardır
+465: **Karar:**
+466: - **Ana fikir:** Kitledeki her kişinin hesabı verilir. Kitle kartındaki hedef sayı, gönderimde durumlara göre dolan çubuğa dönüşür. Durum sayılarının toplamı her an hedefe eşittir. Çubuk tek başına kullanılmaz, yanında işaretli liste durur.
+467: - **Durumlar renksiz de ayrılır:** Her durumun kendi şekli, dolgu deseni ve yazısı vardır. İptal kişinin değil kanalın durumudur; sayı olarak değil, kanalın üstünde şerit olarak görünür.
+468: - **Her rengin tek anlamı vardır:** Petrol teslim, çizgili petrol sonuç bekleyen, kırmızı başarısızlık ve form hatası, hardal doğrulanamayandır. Düğmeler koyu yazı rengindedir. Kanalların kendi rengi yoktur.
+469: - **"Sonuç bekleniyor"** sayısı kabul edilenleri (`provider_sent`), yoldakileri (`sending`) ve belirsizleri (`unknown`) birlikte gösterir.
+470: - **Tema:** Yalnızca açık. Renkler anlamlarıyla adlandırılır, koyu tema sonradan ekran kodu değişmeden eklenebilir.
+471: - **Yazı tipi:** Geologica. `@fontsource-variable/geologica` paketiyle uygulamanın içinden yüklenir.
+472: - **Hareket:** Yalnızca bir değişikliği anlatır. Rakamlar sayarak artmaz, sayfa açılışında animasyon yoktur.
+473: 
+474: **Neden:** Gönderim binlerce kişiye gider ve geri alınamaz; pazarlamacı kimin ne olduğunu eksiksiz görmelidir. "Kabul edildi" müşterinin kabulü, "gönderildi" ise ulaştı sanılır. Yoldaki kişi "gönderilecek" sayılsaydı **İptal et** penceresi, mesajı alabilecek kişiler için "gönderilmeyecek" derdi. Tek tema, her durumun iki kez denetlenmesini önler.
+475: 
+476: **Bilinen sınır:** Çubukta çok küçük parçalar zor görünür. Doğru sayı listeden okunur. Belirsiz kişi provider'da bulunamazsa yeniden sıraya girer ve "Sonuç bekleniyor" sayısı azalır.
+477: 
+478: **Ayrıntı:** [Görsel yön ve tema](docs/wayfinder/frontend/issues/02-gorsel-yon.md)
+479: 
+480: **Elenen seçenekler:** [ADR 0019](docs/adr/0019-gorsel-yon-sayim.md)
+481: 
+482: ### D50. Hazırlık önce canlı yazılır, sonra üç adımda kontrol edilir
+483: **Karar:**
+484: - **Canlı yazım:** İstek gönderilince kitle, SMS ve email aynı ekranda açılır ve sırayla dolar: önce kitle, sonra SMS, sonra email. Yazılan metin hep görünür; dar ekranda sayfa yazıyı izler, pazarlamacı kaydırınca bırakır. Yazım bitince ekran kendiliğinden değişmez.
+485: - **Daktilo görünümü:** Gelen metin parçası ekrana birkaç harflik adımlarla dökülür. Gelmemiş metin gösterilmez.
+486: - **Üç adım:** 1 Kitle, 2 Mesajlar (SMS ve email yan yana), 3 Kontrol. Adımların durumu üstte hep görünür, geri dönmek serbesttir. İleri gidilemiyorsa nedeni düğmenin yanında yazar.
+487: - **Kart düğmeleri:** Metnin altında **Düzenleme iste** ve **Elle düzelt** durur; kitle kartında yalnızca **Düzenleme iste** vardır. Talimat kutusu ve örnekleri **Düzenleme iste**'ye basınca açılır, kapatılınca yazılan kaybolmaz. Düğmeler yazım bitince canlı ekranda da görünür.
+488: - **Kaydırma:** Masaüstünde sayfa kaymaz, uzun içerik kendi kartında kayar. Küçük pencerede ve telefonda sayfa kayabilir.
+489: - **Başlatma:** Son metinler, sayılar ve uyarılar Kontrol adımındadır. Onay penceresi yalnızca sayıyı, mesajın geri alınamayacağını ve **Vazgeç** ile **Gönder** düğmelerini gösterir.
+490: 
+491: **Neden:** Metnin yazılışı canlı görünmelidir; yalnızca adımlar olsaydı pazarlamacı 1. adımdayken metinler görünmeden yazılırdı. Sıralı akış tek AI çağrısıyla olur. Onay penceresi kalır, çünkü **Kontrole geç** ve **Gönderimi başlat** aynı yerdedir; çift tıklama gönderimi başlatmamalıdır.
+492: 
+493: **Elenen seçenekler:** [ADR 0023](docs/adr/0023-hazirlik-yerlesimi.md)
+494: 
+495: ### D51. Takip ekranında her kanalın kendi kartı vardır
+496: **Karar:**
+497: - **Kart:** SMS ve email yan yana iki karttır; telefonda SMS üstte, email altta durur. Kartta sırayla kanalın durumu ve **İptal et**, varsa iptal nedeni veya bekleme notu, çubuk ve yedi durumun listesi bulunur.
+498: - **Kanal satırı:** Kartlar alt altayken üstte iki kanalın adı ve durumu yan yana durur, kaydırınca da görünür kalır. İptal edilen kanal "İptal edildi" yazar. Dokununca ekran o kanalın kartına iner.
+499: - **Liste:** Sayısı 0 olan durum da soluk olarak görünür. Atlanan, başarısız ve doğrulanamayan sayılarının nedenleri kendi satırının altındadır.
+500: - **Onay penceresi:** **İptal et**, kaç kişiye gönderilmeyeceğini ve geri alınamayacağını yazar. Odak **Vazgeç** düğmesinde başlar.
+501: - **Metinler ve kural:** **Giden metinler ve kural** bağlantısıyla salt okunur pencerede açılır.
+502: - **Bağlantı koparsa** son sayılar saatleriyle kalır ve gönderimin bu ekrandan bağımsız sürdüğü yazılır.
+503: 
+504: **Neden:** Kanallar ayrı iptal edilir ve ayrı biter (D14, D44). Kararı verirken gereken sayılar aynı kartta olur. Kanal satırı olmasaydı telefonda SMS sürerken iptal edilen email, kaydırılmadan görülmezdi.
+505: 
+506: **Elenen seçenekler:** [ADR 0024](docs/adr/0024-takip-yerlesimi.md)
+507: 
+508: ### D52. Canlı veri tek bağlantıdan gelir, bağlantı her açılışta kendine yeter
+509: **Karar:**
+510: - **Açılış:** Her bağlantı önce kampanyanın tam durumunu, sonra AI yazıyorsa taslağı yollar. Ekran kaldığı yeri bildirirse yalnızca eksik parçalar, bildirmezse taslağın tamamı gelir. Önceden yazılmış metin harf harf oynatılmaz, hemen görünür.
+511: - **Değişiklikler:** Durum, metin, kanal veya sayı değişince tam durum yeniden gelir. Başka sekmenin veya sistemin yaptığı değişiklik de böyle görünür. Yazılmakta olan metin silinmez.
+512: - **Ekranda tek yer:** Kampanyanın durumu ve sayıları TanStack Query cache'indedir. Akan taslak yalnızca hazırlık ekranının kendi state'indedir ve kesin metin gelince silinir. Bağlantı açıkken cache'e bağlantı yazar; Query kendiliğinden yeniden çekmez, yoldaki eski istek yazmadan önce iptal edilir. Ekrandakinden önce okunmuş durum (`server_time`) atılır; yoksa **İptal et**'ten hemen sonra gelen eski durum kanalı yeniden sürüyor gösterir.
+513: - **Kopma:** Tarayıcı denemeyi bıraktıysa ekran 1, 2, 4, 8 ve en fazla 15 saniye arayla, rastgele sapmayla yeni bağlantı açar. 3 saniye sonra şerit çıkar. Üç başarısız denemeden sonra durum ayrıca 5 saniyede bir API'den alınır. API 404 dönerse deneme biter.
+514: - **Susan bağlantı:** Sunucu 15 saniyede bir sinyal yollar. 35 saniye hiçbir şey gelmezse bağlantı yenilenir.
+515: - **Sekmeler:** Gizli sekme 10 saniye sonra bağlantısını kapatır, görününce açar. Sonucu kesinleşmiş kampanyada bağlantı açık tutulmaz.
+516: - **AI yeniden çağrılırsa** yarım metin silinir ve "Yazım yarıda kaldı, baştan yazılıyor" yazar. Bunu ekranın bağlantısı değil, sunucunun olayı bildirir. Ekran o sırada kopuksa dönünce süren yazımı, bittiyse son hali alır.
+517: - **Ekran okuyucu:** Akan metin ve sayılar duyurulmaz. Yalnızca dönüm noktaları duyurulur: metnin yazılmaya başlaması ve hazır olması, kanalın iptal edilmesi, kampanyanın tamamlanması.
+518: 
+519: **Neden:** Sayfa yenilenince tarayıcı kaldığı yeri bildirmez, yeniden bağlanırken gelen tek bir 502 denemeyi bitirir ve geç gelen API yanıtı yeni veriyi ezer ([ölçümler](docs/wayfinder/frontend/issues/04-sse-arastirmasi.md)). Yeniden bağlanmak AI'ı hiçbir zaman çağırmaz.
+520: 
+521: **Bilinen sınır:** Aynı anda görünen altı pencere bütün istekleri bekletir. Süreler başlangıç değeridir, ölçülmedi.
+522: 
+523: **Elenen seçenekler:** [ADR 0025](docs/adr/0025-canli-veri.md)
+524: 
+525: ### D60. API sözleşmesi spec'tedir, iki taraf aynı örnekleri okur
+526: **Karar:** API'nin tek kaynağı [spec §8](docs/spec.md)'dir, OpenAPI yazılmaz. Yanıt örneklerini Go testi, istek örneklerini ekranın testi üretir; öteki taraf onları okur.
+527: 
+528: - **Yanıt:** Kampanyayı değiştiren her başarılı istek 200 ve tam durumu döner.
+529: - **Bağlantı:** Postgres'e yeni bağlantı en fazla 5 saniye bekler. pgx'in kendi sınırı yoktur; takılan tek bir bağlantı isteği veya AI işini süresiz bekletiyordu (testlerde görüldü).
+530: - **Akış:** Postgres 10 saniye okunamazsa `api` akışı kapatır; ekran kopuk olduğunu gösterir. Okumayan istemci 10 saniyede kapanır. Kimlik başına en fazla 20 akış açılır.
+531: - **Limit:** İstek limiti yalnızca AI çağrısı başlatabilen isteklere uygulanır.
+532: - **Kimlik:** Cookie'yi `GET /api/meta` ve kampanya oluşturma verir. `Origin`, isteğin `Host` değeriyle karşılaştırılır.
+533: 
+534: **Neden:** Backend bilinmeyen alanı reddeder; istekteki bir yazım farkı düğmeyi tamamen bozardı. Yalnızca `ping` yollayan bir akış, veritabanı kapalıyken eski sayıları canlı gösterirdi.
+535: 
+536: **Elenen seçenekler:** [ADR 0033](docs/adr/0033-http-api-sozlesmesi.md)
+537: 
+538: ### D53. Arayüz az kütüphane kullanır
+539: **Karar:**
+540: - **Bileşenler:** shadcn, Base UI tabanıyla. İkonlar `lucide-react`.
+541: - **Dış shadcn kayıtları** (affectUI, beUI, OrbUI gibi) paket olarak bağlanmaz. Tek bir parça şu şartlarla kopyalanabilir: shadcn'de karşılığı yoktur, MIT lisanslıdır, yeni paket getirmez, renkleri bizim temamızdan alır ve azaltılmış hareketi destekler. Kopyalamadan önce kodu okunur.
+542: - **Formlar:** React'in kendi state'i. Elle düzeltme, yazılan metni ve başladığı `version`'ı tutar.
+543: - **API yanıtları:** Zod şemalarından geçer, tipler şemadan çıkar. API yanıtı ve SSE olayı aynı şemayı kullanır. Uymayan yanıtta son doğru veri kalır ve hata görünür. Backend gelince Go testinin ürettiği örnek yanıtlar aynı şemayla denetlenir.
+544: - **Sahte API:** MSW, yalnızca geliştirme ve testte. `docker compose up` çıktısına girmez.
+545: - **Test:** Vitest, jsdom ve Testing Library. `make test` içinde, `node` container'ında çalışır. Playwright ve gerçek tarayıcı kullanılmaz. Kaldığı yerden devam Go testiyle sınanır (D62).
+546: - **Eklenmeyenler:** Grafik, hareket, form ve state kütüphanesi.
+547: 
+548: **Neden:** İki sayfa ve üç küçük form vardır. Çubuk düz HTML, hareketler CSS'tir. TypeScript tipi çalışırken denetlemez; adı değişen bir alan ekranda sessizce 0 görünebilirdi.
+549: 
+550: **Bilinen sınır:** jsdom sayfayı çizmez. Taşma, ekrana sığma, kaydırma, yazı tipi ve azaltılmış hareket otomatik sınanmaz; ekran değişince gözle kontrol edilir. jsdom'da `EventSource` yoktur, testte `eventsource` paketi kullanılır.
+551: 
+552: **Elenen seçenekler:** [ADR 0026](docs/adr/0026-arayuz-kutuphaneleri.md)
+553: 
+554: ## Test
+555: 
+556: ### D28. Testler mock LLM, eval gerçek Claude kullanır
+557: **Karar:** `make test` API key istemez. `make eval` yaklaşık 40 Türkçe örneği gerçek Claude'a yollar. Kural örneklerinde seçilen müşteriler karşılaştırılır. İçerikte limit, indirim oranı ve yasak değişken; ayrıca prompt injection örnekleri kontrol edilir. Eşikler: güvenlik %100, kural doğruluğu en az %90.
+558: 
+559: **Neden:** Testler ücretsiz ve tekrarlanabilir olmalıdır. Aynı kitle farklı JSON'larla yazılabildiği için metin karşılaştırması yanlış hata verirdi.
+560: 
+561: **Test ortamı:** `make test` gerçek Postgres ve Valkey'i geçici container'da açar, yalnızca Docker ister (D62). Testler bitince container, ağ ve volume'lar silinir; test süreci çökse bile temizlik ayrı bir yardımcı container (Ryuk) tarafından yapılır.
+562: 
+563: **Kanıtlanacak durumlar:**
+564: - Worker gönderim ortasında ölünce kimse kaybolmaz; provider sorgusu çalışırken kimse iki mesaj almaz.
+565: - 5 worker birlikte çalışırken kanal saniyede 100 mesajı aşmaz.
+566: - `Retry-After` iki formatta da uygulanır.
+567: - İzni gönderimden önce kapanan kişiye mesaj gitmez.
+568: - Webhook iki kez, sırasız veya hiç gelmese de sonuç ve sayaçlar doğru kalır.
+569: - Sürekli hata alan 50 kişi, diğerlerinin gönderimini durdurmaz.
+570: - Hazırlama işi iki kez çalışınca kampanya iki kez başlamaz.
+571: - `api` veya `worker` AI üretimi sırasında ölünce sonuç kaybolmaz; AI en fazla iki kez çağrılır.
+572: 
+573: **Neden gerçek servisler:** Bu hataların çoğu sahte veritabanında görünmez.
+574: 
+575: ## Platform
+576: 
+577: ### D31. Servisler
+578: **Karar:** `web`, `api`, `worker`, `mock-provider`, `postgres`, `valkey`, `otel-lgtm`. `api` ve `worker` aynı Go kodundan iki ayrı süreçtir.
+579: 
+580: **Neden:** Uzun süren işler HTTP isteklerini etkilemez ve worker sayısı ayrı artırılabilir. AI üretimi ile gönderim ayrı River kuyruklarındadır, biri diğerini bekletmez.
+581: 
+582: ### D38. Kod tek projedir, clean architecture kullanır
+583: **Karar:** Dört katman vardır: `domain`, `application`, `infrastructure`, `presentation`. Bağımlılık içe doğrudur; somut servisleri interface'lere yalnızca `cmd` bağlar. Use case'ler `composer`, `campaign` ve `delivery` paketlerindedir, `domain` tek pakettir. `api`, `worker` ve `mock-provider` ayrı programlardır.
+584: 
+585: - Interface'i kullanan use case paketi tanımlar; tablo başına repository yazılmaz.
+586: - Use case transaction görmez. Değişikliğin tamamını tek metotla kaydeder; transaction `infrastructure/postgres` içinde pgx ile yazılır, ORM kullanılmaz.
+587: - Bağımlılık yönünü `make test` içindeki bir Go testi denetler.
+588: - Modular monolith yapılmaz. Design pattern yalnızca somut bir sorunu çözüyorsa kullanılır.
+589: 
+590: **Neden:** Webhook işleme tek transaction'da gönderime, sayaca, izne, kapalı adrese ve kampanyaya yazar; alanlara bölünmüş bir düzen bunu böler. Kayıt tek metotta olunca, bir yazmanın yanlışlıkla transaction dışında kalıp zinciri koparması önlenir.
+591: 
+592: **Kod düzeni:** [docs/design/backend.md](docs/design/backend.md)
+593: 
+594: **Elenen seçenekler:** [ADR 0012](docs/adr/0012-modular-monolith.md)
+595: 
+596: ### D62. Testler yalnızca Docker ister, yarış ve çökme gerçekten üretilir
+597: **Karar:** Go testleri sabit sürümlü `golang` container'ında `-race` ile koşar. Test container'ı Docker soketiyle Postgres ve Valkey açar.
+598: 
+599: - **Taklit:** Postgres, Valkey ve River hiçbir testte taklit edilmez. Taklit edilebilenler AI, saat ve provider'dır; provider için entegrasyondan itibaren gerçek mock provider kullanılır.
+600: - **Ayrılık:** Her test, hazır bir şablon veritabanının kopyasını alır ve paralel koşar.
+601: - **Yarış:** Test satırı kilitler, iki işin de beklediğini Postgres'ten doğrular, sonra kilidi bırakır. Sabit süre beklemek yasaktır.
+602: - **Çökme:** Öldürme anını satır kilidi veya provider senaryosu belirler, koda test noktası konmaz. Süreç gerçekten öldürülür.
+603: - **Paralellik:** Aynı anda en fazla 12 test koşar. Gönderim gerçek saniyelik sıralar kullanır; daha fazlası bilgisayarı yavaşlatıp sıra kaçırtır. Kesin sıra bekleyen testler kaçan sıraları hesaba katar.
+604: - **Süreler** testte kısaltılır. Gerçek ayarla tek bir çökme testi `make test-e2e` içinde koşar.
+605: - **Uçtan uca** test ayrı komuttur: `make test-e2e`. `docker compose` ortamıyla HTTP ve SSE üzerinden konuşan Go testidir, tarayıcı kullanmaz. `make test` onu çalıştırmaz.
+606: - **Ortak kontrol:** Gönderim yapan her testin sonunda sayaçlar, açık kanalın işi, kişi başına mesaj sayısı ve izinler denetlenir.
+607: - **Kanıt:** Beş kritik koruma bir kez bilerek bozulur ve testin düştüğü görülür. Kabul kriteri, onu kanıtlayan testin adıyla işaretlenir.
+608: 
+609: **Neden:** Windows'ta yarış denetimi ve SIGTERM çalışmaz. Taklit bir kayıt katmanı kilitleri göstermez. Ayrı kopya 30-115 ms sürer (ölçüldü).
+610: 
+611: **Bilinen sınır:** Test container'ı Docker soketine erişir. Çökme testleri River'ın sabit lider süresi yüzünden 16-18 saniye sürer. Tarayıcının bağlantı sınırı elle denenir.
+612: 
+613: **Elenen seçenekler:** [ADR 0035](docs/adr/0035-test-yaklasimi.md)
+614: 
+615: ### D54. Durumu olan dört nesne vardır, geçiş kuralı yalnızca Go kodundadır
+616: **Karar:** Kampanya, üretim, kampanya kanalı ve gönderim. Müşteri nesne değildir; yalnızca seçilir ve okunur.
+617: 
+618: - **Kopya yoktur:** Başlatılmış kampanya değişmediği için kuralı ve metni ikinci bir tabloya kopyalanmaz.
+619: - **Durum olayı yoktur:** Kampanyanın durumu, onu değiştiren transaction'da yazılır.
+620: - **Geçişler:** Hangi durumdan hangisine geçileceğine `domain` karar verir. SQL yalnızca satırın hâlâ okunan durumda olduğunu kontrol eder.
+621: - **Çelişkili durum kurulamaz:** Kampanya, üretim ve kanalda durum yalnızca metotlarla değişir. Atlanma ve başarısızlık nedenleri ayrı tiplerdir.
+622: - **Toplu değişiklik:** Sonuç kişiye göre değişiyorsa satırlar gruplarla okunur ve `domain` karar verir. Herkeste aynıysa yalnızca SQL çalışır.
+623: - **Kurala uymayan metin** saklanır ve gösterilir, ama kampanya başlatılamaz. Sorunlar saklanmaz, her okumada hesaplanır. İstenenden farklı indirim yalnızca uyarıdır.
+624: - **Başarısız kampanya** hangi aşamada kaldığını saklar. Alıcı hazırlama kendiliğinden 5 kez denenir; sonra kampanya kesin olarak `failed` olur ve **Tekrar dene** çalışmaz.
+625: 
+626: **Neden:** Kural tek yerde olunca kod ile SQL ayrışamaz. Durum olayla değişseydi mesajlar giderken ekranda "Alıcılar hazırlanıyor" yazabilirdi. Aşama bilinmeseydi, eski bir başarısız üretimi yeniden denemek başlatılmış kampanyayı canlandırıp AI'a para harcatabilirdi.
+627: 
+628: **Elenen seçenekler:** [ADR 0027](docs/adr/0027-domain-modeli.md)
+629: 
+630: ### D56. Veritabanı çelişkili kaydı kabul etmez, SQL elle yazılır
+631: **Karar:** Postgres 18. Uygulama tabloları `public`, River tabloları `river` şemasındadır.
+632: 
+633: - **Gönderim ID'si** veritabanının ürettiği UUIDv7'dir. Provider'a giden etiket budur.
+634: - **Durumlar** düz metindir; `CHECK` yalnızca bilinen değerleri ve birlikte dolması gereken kolonları kabul eder.
+635: - **Foreign key'ler** kullanılır. İki istisna: webhook olayı bilinmeyen gönderimi de kaydedebilir; kampanyanın üretimi commit anında denetlenir, çünkü iki satır birbirini gösterir.
+636: - **İzinler** ayrı tablodadır: müşteri ve kanal başına yalnızca anlık değer. İzin değiştirici, araya STOP veya şikâyet girdiyse eski izni geri açmaz.
+637: - **Tekrar:** Bekleyen kişinin deneme zamanı doluysa tekrar, boşsa ilk gönderimdir. Provider'da bulunamayan belirsiz kişi tekrar sayılır.
+638: - **AI'ın ham yanıtı** düz metin olarak saklanır.
+639: - **Sorgular** pgx ile elle yazılır, sqlc kullanılmaz.
+640: 
+641: **Neden:** Koddaki bir hata yanlış kaydı sessizce yazmak yerine hata almalıdır. Artan sayı ID'si olsaydı, veritabanı sıfırlanınca eski bir mesajın geç gelen sonucu başka bir kişiye yazılabilirdi. Yarıda kesilen AI yanıtı geçerli JSON değildir; JSONB olsaydı kaydedilemezdi. En kritik üç sorgu kural SQL'ini içerdiği için sqlc'ye giremez.
+642: 
+643: **Elenen seçenekler:** [ADR 0029](docs/adr/0029-postgres-semasi.md)
+644: 
+645: ### D57. Go'nun kendi araçları öncelikli, kurulum elle yapılır
+646: **Karar:** Standart kütüphanenin yettiği yerde paket eklenmez.
+647: 
+648: - **Config:** koanf; koddaki varsayılanlar, sonra ortam değişkenleri. `.env` dosyasını Compose okur. Boş değer verilmemiş sayılır. Bizim ayarlarımız `SCC_` ile başlar, bilinmeyen `SCC_*` adı veya hatalı değer açılışı durdurur; bütün hatalar birlikte yazılır.
+649: - **Ne ayar olur:** Ortama göre değişenler ve spec'in ayar dediği değerler. Batch boyutu, tur aralığı, iş zaman aşımı ve kurtarma süresi kodda sabittir.
+650: - **AI anahtarı** yalnızca `worker`'a verilir. `api` modu `SCC_LIVE_MODE` ile öğrenir. Anahtarlar, yazdırılınca `[redacted]` çıkan `Secret` tipindedir.
+651: - **Kurulum:** `infrastructure/bootstrap` paketi telemetry, Postgres, migration, seed ve Valkey'i açar; `api` ve `worker` paylaşır. Geri kalanını her `main` kendisi bağlar.
+652: - **Yaşam döngüsü:** İlk hata bütün süreci durdurur, kaynaklar ters sırayla kapanır. Sahibi olmayan goroutine başlatılmaz.
+653: - **JSON:** Her yerde `encoding/json/v2`. AI çıktısında ve ekrandan gelen istekte bilinmeyen alan reddedilir; webhook ve provider yanıtında yok sayılır.
+654: - **ID:** Standart `uuid` paketi ve tek generic tip, `ID[T]`.
+655: - **Valkey** kapalıyken de client kurulur ve sonra kendisi bağlanır. Kütüphanenin retry'ı kapalıdır.
+656: - **Provider istemcisi:** `net/http`. `Idempotency-Key` başlığı yollanmaz ve yönlendirme izlenmez; ikisi de POST'u kendiliğinden tekrarlatabilir.
+657: - **Test ve linter:** `testing`, `testing/synctest`, `go-cmp`, `testcontainers-go`. `golangci-lint` ayrı `make lint` komutundadır, `make test`'i etkilemez.
+658: 
+659: **Neden:** Sessizce 0 olan bir limit veya gizli bir HTTP tekrarı, yanlış veya çift gönderime yol açar. İnternete açık süreçte AI anahtarı bulunmamalıdır. Provider'ın gövdeye alan eklemesi sonuçları kaybettirmemelidir.
+660: 
+661: **Elenen seçenekler:** [ADR 0030](docs/adr/0030-kutuphaneler-ve-kurulum.md)
+662: 
+663: ### D58. Beklenen hata tiplidir, bir kez loglanır ve kişisel veri taşımaz
+664: **Karar:**
+665: 
+666: - **Tip:** Beklenen hata `domain`'de tür ve kod taşır. HTTP koduna yalnızca `httpapi`'deki tek işleyici çevirir. Tanınmayan hata 500 olur, metni dışarı gitmez.
+667: - **Yazma satır değiştirmezse** kampanya bir kez okunur ve aynı `domain` kontrolü nedeni bulur. Yazma tekrarlanmaz.
+668: - **Provider ve AI yanıtını** `infrastructure` sınıflandırır, ne yapılacağına `domain` ve use case karar verir. Tanınmayan sonuç "gitmedi" değil, belirsiz sayılır.
+669: - **River'a hata** yalnızca iş yarım kaldıysa döner. 429 veya AI reddi gibi sonuçlar kaydedilir ve iş başarılı biter.
+670: - **Log:** Hatayı yalnızca son bulduğu yer loglar.
+671: - **Kişisel veri:** JSON hatasının metni ve provider'ın hata gövdesi hiçbir hataya, loga veya span'e girmez; yalnızca kod ve konum yazılır.
+672: - **Panic:** İstek ve River işi panic'i yakalanır. Süreç boyu çalışan parçada yakalanmaz, süreç yeniden başlar.
+673: 
+674: **Neden:** JSON kütüphanesinin hata metni girdiyi aynen içerir (ölçüldü) ve River bu metni saklar. Aynı hatanın her katmanda loglanması gerçek nedeni gizler. Yazmayı kendiliğinden tekrarlamak, pazarlamacının görmediği bir değişikliği ezebilir.
+675: 
+676: **Elenen seçenekler:** [ADR 0031](docs/adr/0031-hata-yonetimi.md)
+677: 
+678: ### D61. Bir kampanyaya ne olduğu, kampanya kimliğiyle tek ekrandan görülür
+679: **Karar:** `campaign_id` ortak kimliktir. Kampanyayla ilgili her span ve log onu taşır; Grafana'daki kampanya sayfası hepsini bu kimlikle birleştirir.
+680: 
+681: - **İzler:** HTTP isteği ve açtığı iş aynı izdedir. Her batch'in kendi izi vardır ve iz kimliği `batch_id`'dir. Webhook ve kontrol işi kendi izindedir, batch'e link verir.
+682: - **Span'ler anlamlı adımlarda açılır:** kampanya oluşturma, her AI denemesi, kural doğrulama, kitle sayımı, alıcı hazırlama, batch, provider çağrısı, sonuç işleme, iptal. Başarısız AI denemesi ayrı ve hatalı görünür.
+683: - **Kampanya sayfası** olayları sırasıyla, AI denemelerini, batch'leri sonuçlarıyla ve hataları gösterir.
+684: - **Gürültü:** İzi yalnızca HTTP isteği, gerçek iş ve batch başlatır. Boş periyodik iş ve saniyelik okuma iz açmaz. Örnekleme yapılmaz.
+685: - **Metrikler:** Tek ölçüm OTLP'ye ve `/metrics`'e gider, Grafana yalnızca OTLP'yi okur. Veritabanından okunan sayıları yalnızca `api` verir. Etiketlerde kimlik bulunmaz.
+686: - **Kişisel veri:** Benzersiz değerli bir müşteriyle bütün akış çalıştırılır; telefonu, email'i, ismi veya istek metni herhangi bir çıktıda bulunursa test düşer.
+687: 
+688: **Neden:** 8.000 kişilik kampanya 80 batch ve saatler sonra gelen webhook demektir; hepsi tek izde okunamaz. Kampanya kimliği ilk istekten beri bellidir, ikinci bir kimlik gerekmez.
+689: 
+690: **Bilinen sınır:** Süreç, commit ile sayaç artışı arasında ölürse metrik biraz eksik kalır. Kesin sayı `campaign_stats` tablosundadır. İzler ve loglar container ile birlikte silinir.
+691: 
+692: **Elenen seçenekler:** [ADR 0034](docs/adr/0034-gozlemlenebilirlik.md)
+693: 
+694: ### D32. Migration ve seed Go kodundan, servis açılırken çalışır
+695: **Karar:** Migration dosyaları binary'nin içindedir. `api` ve `worker` açılırken migration'ı çalıştırır; Postgres kilidi aynı anda yalnızca birinin çalıştırmasını sağlar. Sıra aynı kilit altında şudur: uygulama migration'ları, River migration'ı, müşteri tablosu boşsa seed. Seed tek transaction'dır. Geri alma migration'ı yazılmaz. Servis bunlar bitmeden hazır sayılmaz.
+696: 
+697: **Neden:** Elle yapılacak bir adım kalmaz. Seed parça parça yazılsaydı yarıda kesilince sonraki açılış tabloyu dolu görür ve eksik müşteriyle devam ederdi.
+698: 
+699: **Elenen seçenekler:** [ADR 0013](docs/adr/0013-ek-container-eklenmez.md)
+700: 
+701: ### D33. Gözlemlenebilirlik tek container'dır: `grafana/otel-lgtm`
+702: **Karar:** İzler, metrikler ve loglar OTLP ile bu container'a gider. Dashboard repodaki dosyadan yüklenir. İzler kişi başına değil batch başına tutulur (D61). Uygulama ayrıca `/metrics` sunar: gönderim sonucu, retry, 429, belirsiz sonuç, sonuç bekleyen gönderim, bekleyen iş, AI token'ı ve maliyeti.
+703: 
+704: **Neden:** Tek container, hızlı açılış ve hazır dashboard şartlarının üçünü de dokümanı doğrulanan tek seçenektir. Grafana açılışın 5 saniyenin altında olduğunu belirtir.
+705: 
+706: **Bilinen sınır:** Üreticisi bu imajı geliştirme, demo ve test için önerir. Üretimde uygulama değişmeden başka bir OTLP hedefine yönlendirilir.
+707: 
+708: **Elenen seçenekler:** [ADR 0013](docs/adr/0013-ek-container-eklenmez.md)
+709: 
+710: ### D34. Health check'ler
+711: **Karar:** `/livez` yalnızca sürecin ayakta olduğunu söyler. `/readyz` Postgres'i şart koşar. Valkey ve Claude kontrol edilmez.
+712: 
+713: **Neden:** `/livez` veritabanına baksaydı bir DB kesintisi bütün servisleri yeniden başlatırdı. Claude veya Valkey kesintisi, süren kampanyaların gönderimini ve izlenmesini engellememelidir.
+714: 
+715: ## Kapsam dışı
+716: 
+717: - Kullanıcı hesabı, rol ve çoklu şirket desteği
+718: - Gerçek kişilere veya gerçek provider'lara gönderim
+719: - Farklı kampanyalar arasında aynı metnin tekrarını engellemek. Tekillik kampanya içindedir; aynı kampanya iki kez oluşturulup başlatılırsa mesaj iki kez gider
+720: - Başlatılmış kampanyanın metnini değiştirmek
+721: - Müşteri ekranı ve kapalı adresi tek tek elle açma
+722: - İleri tarihli gönderim, başarısızları elle yeniden deneme, İngilizce arayüz ve CI

@@ -1,0 +1,1181 @@
+package postgres
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/river"
+)
+
+// ToggleConsents implements delivery.ToggleStore. Turning the same consent around twice would leave it
+// wrong for good, because only the later change could be undone.
+func (db *DB) ToggleConsents(ctx context.Context, customers int, revertAfter time.Duration) error {
+	return db.inTx(ctx, func(tx *transaction) error {
+		rows, err := tx.Query(ctx, `WITH waiting AS (
+				SELECT (c->>'customer_id')::bigint AS customer_id, c->>'channel' AS channel
+				FROM river.river_job j, jsonb_array_elements(j.args->'changes') c
+				WHERE j.kind = $2 AND j.finalized_at IS NULL),
+			chosen AS (SELECT customer_id, channel FROM (
+					SELECT customer_id, channel, row_number() OVER (PARTITION BY customer_id ORDER BY random()) AS n FROM customer_consents k
+					WHERE NOT EXISTS (SELECT 1 FROM waiting w WHERE w.customer_id = k.customer_id AND w.channel = k.channel)) one
+				WHERE n = 1 ORDER BY random() LIMIT $1),
+			locked AS (SELECT k.customer_id, k.channel FROM customer_consents k JOIN chosen USING (customer_id, channel)
+				ORDER BY k.customer_id, k.channel FOR NO KEY UPDATE OF k)
+			UPDATE customer_consents k SET allowed = NOT k.allowed, updated_at = clock_timestamp()
+			FROM locked WHERE k.customer_id = locked.customer_id AND k.channel = locked.channel
+			RETURNING k.customer_id, k.channel, k.allowed, k.updated_at`, customers, river.RevertConsentsArgs{}.Kind())
+		if err != nil {
+			return fmt.Errorf("toggling consents: %w", err)
+		}
+		consents, err := pgx.CollectRows(rows, pgx.RowToStructByPos[domain.Consent])
+		if err != nil {
+			return fmt.Errorf("toggling consents: %w", err)
+		}
+		changes := make([]domain.ConsentChange, len(consents))
+		for i, c := range consents {
+			changes[i] = c.Change()
+		}
+		return db.jobs.InsertAt(ctx, tx, river.RevertConsentsArgs{Changes: changes}, time.Now().Add(revertAfter))
+	})
+}
+
+// RevertConsents implements delivery.ToggleStore.
+func (db *DB) RevertConsents(ctx context.Context, changes []domain.ConsentChange) error {
+	customers := make([]domain.CustomerID, len(changes))
+	channels := make([]domain.Channel, len(changes))
+	times := make([]time.Time, len(changes))
+	for i, c := range changes {
+		customers[i], channels[i], times[i] = c.CustomerID, c.Channel, c.UpdatedAt
+	}
+	_, err := db.pool.Exec(ctx, `WITH locked AS (SELECT k.customer_id, k.channel
+			FROM customer_consents k JOIN unnest($1::bigint[], $2::text[], $3::timestamptz[]) AS c(customer_id, channel, updated_at)
+				USING (customer_id, channel)
+			WHERE k.updated_at = c.updated_at ORDER BY k.customer_id, k.channel FOR NO KEY UPDATE OF k)
+		UPDATE customer_consents k SET allowed = NOT k.allowed, updated_at = clock_timestamp()
+		FROM locked WHERE k.customer_id = locked.customer_id AND k.channel = locked.channel`, customers, channels, times)
+	if err != nil {
+		return fmt.Errorf("reverting consents: %w", err)
+	}
+	return nil
+}
+
+// WithdrawConsents implements delivery.Tx. It also renews the time of a consent that is closed already, so
+// the toggler cannot open it.
+func (tx *transaction) WithdrawConsents(ctx context.Context, consents []domain.Consent) error {
+	if err := tx.enter(atConsents); err != nil {
+		return err
+	}
+	customers, channels := make([]domain.CustomerID, len(consents)), make([]domain.Channel, len(consents))
+	for i, c := range consents {
+		customers[i], channels[i] = c.CustomerID, c.Channel
+	}
+	if _, err := tx.Exec(ctx, `WITH locked AS (SELECT customer_id, channel FROM customer_consents
+			WHERE (customer_id, channel) IN (SELECT * FROM unnest($1::bigint[], $2::text[]))
+			ORDER BY customer_id, channel FOR NO KEY UPDATE)
+		UPDATE customer_consents k SET allowed = false, updated_at = clock_timestamp()
+		FROM locked WHERE k.customer_id = locked.customer_id AND k.channel = locked.channel`, customers, channels); err != nil {
+		return fmt.Errorf("closing consents: %w", err)
+	}
+	return nil
+}
+package delivery
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+type CancelStore interface {
+	Transactor
+	Campaign(ctx context.Context, id domain.CampaignID) (domain.Campaign, error)
+}
+
+// Canceller stops a channel of a campaign for good.
+type Canceller struct {
+	store CancelStore
+	log   *zap.Logger
+}
+
+func NewCanceller(store CancelStore, log *zap.Logger) *Canceller {
+	return &Canceller{store: store, log: log}
+}
+
+// CancelChannel stops a channel of the owner's campaign. No batch is claimed once it has returned.
+func (c *Canceller) CancelChannel(
+	ctx context.Context, owner domain.OwnerID, id domain.CampaignID, channel domain.Channel,
+) (err error) {
+	ctx, span := obs.Start(ctx, "channel.stop", obs.Campaign(id), obs.Channel(channel))
+	defer func() { obs.End(span, err) }()
+	campaign, err := c.store.Campaign(ctx, id)
+	if err != nil {
+		return err
+	}
+	if campaign.OwnerID() != owner {
+		return domain.ErrNotFound
+	}
+	var saved settled
+	if err := c.store.Transact(ctx, func(tx Tx) (err error) {
+		saved, err = cancelChannel(ctx, tx, id, channel, time.Now())
+		return err
+	}); err != nil {
+		return err
+	}
+	saved.report(ctx, c.log)
+	return nil
+}
+
+// cancelChannel stops the channel and queues the job that skips everybody still waiting. A channel that is
+// stopped already stays as it is.
+func cancelChannel(
+	ctx context.Context, tx Tx, id domain.CampaignID, channel domain.Channel, now time.Time,
+) (saved settled, err error) {
+	ch, err := tx.LockChannel(ctx, id, channel)
+	if errors.Is(err, domain.ErrNotFound) {
+		return saved, domain.ErrChannelStateChanged
+	}
+	if err != nil {
+		return saved, err
+	}
+	if isChanged, err := ch.CancelByUser(); err != nil || !isChanged {
+		return saved, err
+	}
+	if saved, err = settle(ctx, tx, ch, nil, nil, now); err != nil {
+		return saved, err
+	}
+	saved.isCancelled = true
+	return saved, tx.SkipWaitingLater(ctx, refOf(ch))
+}
+package delivery
+
+import (
+	"context"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// SkipWaiting finishes a cancellation: it skips everybody who still waits.
+func (c *Canceller) SkipWaiting(ctx context.Context, id domain.CampaignID, channel domain.Channel) (err error) {
+	ctx, span := obs.Start(ctx, "channel.cancel", obs.Campaign(id), obs.Channel(channel))
+	defer func() { obs.End(span, err) }()
+	n, err := endWaiting(ctx, c.store, c.log, id, channel, domain.AllSkipped(domain.ChannelStopped))
+	if err != nil {
+		return err
+	}
+	c.log.Info("people skipped after a cancellation", obs.Ctx(ctx), zap.Int("people", n))
+	return nil
+}
+// Package delivery sends launched campaigns and follows every message to its result.
+package delivery
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// Job is the running job of a chain. Saving a turn completes it and adds the next one.
+type Job struct {
+	ID      int64
+	Attempt int
+}
+
+// Turn is whom a channel serves next: up to 100 people of one campaign.
+type Turn struct {
+	Campaign domain.CampaignState
+	Channel  domain.Channel
+	People   []domain.DeliveryID
+}
+
+type SendStore interface {
+	Transactor
+
+	// NextTurn returns nil when the channel is paused or nobody is due.
+	NextTurn(ctx context.Context, channel domain.Channel) (*Turn, error)
+	// TakeSlot reserves the channel's next free second for one request and returns the time until then.
+	TakeSlot(ctx context.Context, channel domain.Channel) (time.Duration, error)
+	// InterruptedBatches lists batches with people still on the way.
+	InterruptedBatches(ctx context.Context, channel domain.Channel) ([]domain.BatchID, error)
+	// WakeChannel starts the chain if somebody waits and no job is on its way. It reports whether it did.
+	WakeChannel(ctx context.Context, channel domain.Channel) (bool, error)
+}
+
+type Provider interface {
+	// Send never repeats a request on its own.
+	Send(ctx context.Context, m Message) domain.Outcome
+}
+
+// Sender runs the turns of the send chains.
+type Sender struct {
+	store     SendStore
+	provider  Provider
+	receipts  Receipts
+	results   *Results
+	buttonURL string
+	log       *zap.Logger
+	notes     sync.WaitGroup // receipts being written
+}
+
+func NewSender(
+	store SendStore, provider Provider, receipts Receipts, results *Results, buttonURL string, log *zap.Logger,
+) *Sender {
+	return &Sender{store: store, provider: provider, receipts: receipts, results: results, buttonURL: buttonURL, log: log}
+}
+
+// slotTolerance is how late a request may leave. Later it could share a second with the next one.
+const slotTolerance = 50 * time.Millisecond
+
+// SendTurn sends one request of the channel at most.
+func (s *Sender) SendTurn(ctx context.Context, job Job, channel domain.Channel) (err error) {
+	if err := s.recover(ctx, channel); err != nil {
+		return err
+	}
+	turn, err := s.store.NextTurn(ctx, channel)
+	if err != nil {
+		return err
+	}
+	if turn == nil {
+		return s.endTurn(ctx, job, channel)
+	}
+	batch := domain.NewBatchID()
+	ctx, span := obs.StartRoot(ctx, "delivery.batch", batch,
+		obs.Batch(batch), obs.Campaign(turn.Campaign.ID), obs.Channel(channel))
+	defer func() { obs.End(span, err) }()
+
+	latest, err := s.waitForSlot(ctx, channel)
+	if err != nil {
+		return err
+	}
+	message, checked, err := s.claimBatch(ctx, *turn, batch)
+	if err != nil {
+		return err
+	}
+	if len(message.To) == 0 {
+		s.log.Info("batch had nobody left", obs.Ctx(ctx), zap.Int("skipped", checked))
+		span.SetAttributes(attribute.String("outcome", "nobody_left"), attribute.Int("selected", checked), attribute.Int("skipped", checked))
+		return s.endTurn(ctx, job, channel)
+	}
+	outcome, took := domain.Outcome{Kind: domain.NotSent}, time.Duration(0)
+	if time.Now().Before(latest) {
+		outcome, took = s.send(ctx, message)
+	}
+	rows, err := s.SaveTurn(ctx, job, *turn, batch, outcome)
+	early := 0
+	if err == nil && outcome.Kind == domain.Accepted {
+		early = len(message.To) - len(rows)
+	}
+	s.report(ctx, turn.Channel, outcome, took, turnCounts{checked: checked, sent: len(message.To), early: early}, rows)
+	return err
+}
+
+func (s *Sender) send(ctx context.Context, m Message) (domain.Outcome, time.Duration) {
+	ctx, span := obs.Start(ctx, "provider.send")
+	defer span.End()
+	began := time.Now()
+	outcome := s.provider.Send(ctx, m)
+	took := time.Since(began)
+	if outcome.Kind == domain.Accepted {
+		s.note(ctx, m.Batch, outcome.OperationID)
+	} else {
+		obs.Fail(span, string(outcome.Kind))
+	}
+	obs.ProviderDuration.Record(ctx, took.Seconds(),
+		obs.Labels("operation", "send", "channel", string(m.Channel), "outcome", string(outcome.Kind)))
+	return outcome, took
+}
+
+// waitForSlot returns the time after which the slot is lost. The database measured the wait somewhere
+// between asking and hearing the answer, so the start counts from the later end and the loss from the
+// earlier one.
+func (s *Sender) waitForSlot(ctx context.Context, channel domain.Channel) (latest time.Time, err error) {
+	asked := time.Now()
+	wait, err := s.store.TakeSlot(ctx, channel)
+	if err != nil {
+		return time.Time{}, err
+	}
+	select {
+	case <-ctx.Done():
+		return time.Time{}, ctx.Err()
+	case <-time.After(wait):
+		return asked.Add(wait + slotTolerance), nil
+	}
+}
+package delivery
+
+import (
+	"context"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// claimed is a batch after the last check.
+type claimed struct {
+	settled
+
+	checked []domain.Delivery  // everybody who was looked at
+	leaving []domain.Recipient // those who passed
+}
+
+// claimBatch makes the last check and reserves the people who pass it.
+func (s *Sender) claimBatch(ctx context.Context, turn Turn, batch domain.BatchID) (m Message, checked int, err error) {
+	m, isReady, err := newMessage(turn.Campaign, turn.Channel, s.buttonURL)
+	if err != nil {
+		return m, 0, err
+	}
+	m.Batch = batch
+	var c claimed
+	if err := s.store.Transact(ctx, func(tx Tx) (err error) {
+		c, err = claim(ctx, tx, turn, batch, isReady, time.Now())
+		return err
+	}); err != nil {
+		return m, 0, err
+	}
+	c.report(ctx, s.log)
+	for _, d := range c.checked {
+		if d.Status == domain.Skipped {
+			obs.Count(ctx, obs.Turns, 1, "channel", string(turn.Channel), "status", string(d.Status), "reason", d.Reason)
+		}
+	}
+	for _, person := range c.leaving {
+		m.add(person)
+	}
+	return m, len(c.checked), nil
+}
+
+// claim does nothing on a channel that no longer sends.
+func claim(
+	ctx context.Context, tx Tx, turn Turn, batch domain.BatchID, isTextReady bool, now time.Time,
+) (c claimed, err error) {
+	ch, err := tx.LockChannel(ctx, turn.Campaign.ID, turn.Channel)
+	if err != nil || !ch.IsSending() {
+		return c, err
+	}
+	if err := tx.NoteTurn(ctx, turn.Campaign.ID, turn.Channel); err != nil {
+		return c, err
+	}
+	waiting, err := tx.LockWaiting(ctx, turn.People)
+	if err != nil {
+		return c, err
+	}
+	people, err := tx.Recipients(ctx, turn, waiting)
+	if err != nil {
+		return c, err
+	}
+	c.checked = domain.CheckRecipients(people, batch, turn.Campaign.IncludeBlocked, isTextReady)
+	for i, d := range c.checked {
+		if d.Status == domain.Sending {
+			c.leaving = append(c.leaving, people[i])
+		}
+	}
+	c.settled, err = settle(ctx, tx, ch, waiting, c.checked, now)
+	return c, err
+}
+package delivery
+
+import (
+	"context"
+	"time"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+	"smart-campaign-composer/internal/retry"
+)
+
+// savedTurn is what one transaction changed, reported after the commit.
+type savedTurn struct {
+	settled
+
+	people []domain.Delivery
+	pause  *pause
+}
+
+// SaveTurn tries hard: after an answer the database is the only thing between a person and "maybe sent".
+func (s *Sender) SaveTurn(
+	ctx context.Context, job Job, turn Turn, batch domain.BatchID, o domain.Outcome,
+) ([]domain.Delivery, error) {
+	const tries, firstWait, longest = 5, 200 * time.Millisecond, 15 * time.Second
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), longest)
+	defer cancel()
+	now := time.Now()
+	for try := 1; ; try++ {
+		var saved savedTurn
+		err := s.store.Transact(ctx, func(tx Tx) (err error) {
+			saved, err = closeTurn(ctx, tx, job, turn, batch, o, now)
+			return err
+		})
+		if err == nil {
+			saved.report(ctx, s.log)
+			saved.pause.report(ctx, s.log)
+			return saved.people, nil
+		}
+		if try == tries {
+			return nil, err
+		}
+		s.log.Warn("saving a batch failed", obs.Ctx(ctx), zap.Int("try", try), zap.Error(err))
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(retry.WithJitter(retry.Backoff(firstWait, longest, try))):
+		}
+	}
+}
+
+// closeTurn writes what the provider's answer means and continues the chain.
+func closeTurn(
+	ctx context.Context, tx Tx, job Job, turn Turn, batch domain.BatchID, o domain.Outcome, now time.Time,
+) (saved savedTurn, err error) {
+	ch, err := tx.LockChannel(ctx, turn.Campaign.ID, turn.Channel)
+	if err != nil {
+		return saved, err
+	}
+	// A run that froze may find its people settled, on their way with a newer batch, or called unclear by
+	// its replacement. Its answer is still the truth about this batch.
+	people, err := tx.LockBatch(ctx, batch, domain.Sending, domain.Unknown)
+	if err != nil {
+		return saved, err
+	}
+
+	result := domain.CloseTurn(ch, people, o, now)
+	isCancelled := result.Cancel != nil && ch.IsSending()
+	if isCancelled {
+		ch.Cancel(*result.Cancel)
+	}
+	if saved.settled, err = settle(ctx, tx, ch, people, result.Rows, now); err != nil {
+		return saved, err
+	}
+	saved.people, saved.isCancelled = result.Rows, isCancelled
+
+	if result.IsHealthy {
+		if err := tx.ResetFailures(ctx, turn.Channel); err != nil {
+			return saved, err
+		}
+	}
+	if result.Interruption != nil {
+		if saved.pause, err = pauseChain(ctx, tx, turn.Channel, *result.Interruption, string(o.Kind)); err != nil {
+			return saved, err
+		}
+	}
+	if isCancelled {
+		if err := tx.SkipWaitingLater(ctx, refOf(ch)); err != nil {
+			return saved, err
+		}
+	}
+	return saved, tx.ContinueChain(ctx, job, turn.Channel)
+}
+
+// endTurn completes a job that sent nothing and adds the next one if anybody waits.
+func (s *Sender) endTurn(ctx context.Context, job Job, channel domain.Channel) error {
+	return s.store.Transact(ctx, func(tx Tx) error { return tx.ContinueChain(ctx, job, channel) })
+}
+// Package mockprovider is an SMS and email provider modelled on Twilio. It shares no code with the
+// application, as a real outside service would not.
+package mockprovider
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/json/v2"
+	"fmt"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"uuid"
+
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/infrastructure/config"
+)
+
+// Server accepts sends and reports their results later.
+type Server struct {
+	cfg       config.MockProvider
+	log       *zap.Logger
+	public    http.Handler
+	admin     http.Handler
+	client    *http.Client
+	channels  map[string]*channel
+	startedAt time.Time
+	// background ends the waiting webhooks.
+	background context.Context //nolint:containedctx // belongs to the process, not to a request
+	stop       context.CancelFunc
+	reports    sync.WaitGroup
+
+	// bootID changes with every start. Whoever saw another one knows that the records are lost.
+	bootID          string
+	hashKey         string
+	waitingWebhooks atomic.Int64
+	plan            atomic.Pointer[plan] // the last one, also after its end
+	changePlan      sync.Mutex
+}
+
+func New(cfg config.MockProvider, log *zap.Logger) *Server {
+	s := &Server{
+		cfg: cfg, log: log, startedAt: time.Now().Truncate(time.Millisecond),
+		client: &http.Client{Timeout: 10 * time.Second}, bootID: uuid.New().String(), hashKey: rand.Text(),
+		channels: map[string]*channel{
+			"sms": newChannel("sms", cfg.RandomSeed), "email": newChannel("email", cfg.RandomSeed),
+		},
+	}
+	s.background, s.stop = context.WithCancel(context.Background())
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/{channel}/messages", s.guard(s.send))
+	mux.HandleFunc("GET /v1/{channel}/messages", s.guard(s.query))
+	s.public = otelhttp.NewHandler(mux, "mock-provider")
+	s.admin = s.adminHandler()
+	return s
+}
+
+// ServeHTTP serves both parts at one address, for tests. The process gives each its own port.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/admin/") {
+		s.admin.ServeHTTP(w, r)
+		return
+	}
+	s.public.ServeHTTP(w, r)
+}
+
+// Close drops the webhooks still waiting, as a crash would.
+func (s *Server) Close() {
+	s.stop()
+	s.reports.Wait()
+}
+
+// Run serves the public part until ctx ends. While a plan makes the provider unreachable nobody listens,
+// so the computer itself refuses the connections.
+func (s *Server) Run(ctx context.Context) error {
+	defer s.Close()
+	server := &http.Server{Handler: s.public, ReadHeaderTimeout: 5 * time.Second}
+	defer context.AfterFunc(ctx, func() { _ = server.Close() })()
+	for {
+		listener, err := listen(ctx, s.cfg.HTTPAddr)
+		if err != nil {
+			return err
+		}
+		serving, stopServing := context.WithCancel(ctx)
+		var isCut atomic.Bool
+		var watch sync.WaitGroup
+		watch.Go(func() {
+			if s.waitUntilUnreachable(serving, true) {
+				isCut.Store(true)
+				_ = listener.Close()
+			}
+		})
+		err = server.Serve(listener)
+		stopServing()
+		watch.Wait()
+		if ctx.Err() != nil {
+			return nil
+		}
+		if !isCut.Load() {
+			return fmt.Errorf("serving http: %w", err)
+		}
+		if !s.waitUntilUnreachable(ctx, false) {
+			return nil
+		}
+	}
+}
+
+// ServeAdmin serves /admin until ctx ends. The internal network is its only guard: the port is never
+// published.
+func (s *Server) ServeAdmin(ctx context.Context) error {
+	listener, err := listen(ctx, s.cfg.AdminAddr)
+	if err != nil {
+		return err
+	}
+	server := &http.Server{Handler: s.admin, ReadHeaderTimeout: 5 * time.Second}
+	defer context.AfterFunc(ctx, func() { _ = server.Close() })()
+	if err := server.Serve(listener); ctx.Err() == nil {
+		return fmt.Errorf("serving admin: %w", err)
+	}
+	return nil
+}
+
+func listen(ctx context.Context, addr string) (net.Listener, error) {
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("listening on %s: %w", addr, err)
+	}
+	return listener, nil
+}
+
+func (s *Server) isUnreachable() bool {
+	now := time.Now()
+	p := s.currentPlan(now)
+	return p != nil && p.isUnreachable(now)
+}
+
+// waitUntilUnreachable waits for that state to become want. It reports false when ctx ends first.
+func (s *Server) waitUntilUnreachable(ctx context.Context, want bool) bool {
+	const every = 20 * time.Millisecond
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for s.isUnreachable() != want {
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return true
+}
+
+type channelHandler func(http.ResponseWriter, *http.Request, *channel)
+
+func (s *Server) guard(next channelHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		want := []byte("Bearer " + s.cfg.ProviderKey.Reveal())
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
+			refuse(w, http.StatusUnauthorized, 20003, "Authentication Error")
+			return
+		}
+		c, ok := s.channels[r.PathValue("channel")]
+		if !ok {
+			refuse(w, http.StatusNotFound, 20404, "Unknown channel")
+			return
+		}
+		next(w, r, c)
+	}
+}
+
+func (s *Server) send(w http.ResponseWriter, r *http.Request, c *channel) {
+	const maxBody = 1 << 20
+	var request sendRequest
+	err := json.UnmarshalRead(http.MaxBytesReader(w, r.Body, maxBody), &request, json.RejectUnknownMembers(true))
+	if err != nil || len(request.To) == 0 || request.Content == (content{}) {
+		refuse(w, http.StatusBadRequest, 20001, "Invalid request")
+		return
+	}
+	now := time.Now()
+	if p := s.currentPlan(now); p != nil {
+		s.sendPlanned(w, r, c, request, p)
+		return
+	}
+	answer, isScripted, hasScenario := c.take(func(sc *scenario) *[]scenarioResponse { return &sc.Responses })
+	if !hasScenario {
+		answer = s.randomAnswer(c, now)
+	} else if !isScripted {
+		answer.Status = http.StatusAccepted
+	}
+	if answer.Status != http.StatusAccepted {
+		respond(w, answer)
+		return
+	}
+	if !c.allow(len(request.To), now) {
+		respond(w, scenarioResponse{Status: http.StatusTooManyRequests, RetryAfter: c.retryAfter(now)})
+		return
+	}
+	s.accept(c, request)
+	if answer.NoReply {
+		s.leaveWaiting(r.Context())
+	}
+	writeAccepted(w)
+}
+
+// accept records the people and reports their results later.
+func (s *Server) accept(c *channel, request sendRequest) {
+	now := time.Now()
+	p := s.currentPlan(now)
+	var planned [][]outcome
+	if p != nil {
+		planned = p.fates(c.name, request.To, now)
+	}
+	messages, fates := c.accept(request, planned, s.cfg.PersonErrors, now)
+	if p != nil {
+		s.reportLater(c, messages, fates, p.travel(c.name, s.cfg.WebhookDelay, now))
+		return
+	}
+	s.reportLater(c, messages, fates, c.plan(s.cfg.WebhookFaults, s.cfg.WebhookDelay))
+}
+
+// randomAnswer imitates a bad day. 400 and 401 are left to scenarios: they mean a mistake of ours,
+// and a random one would cancel a healthy campaign.
+func (s *Server) randomAnswer(c *channel, now time.Time) scenarioResponse {
+	if c.roll() < s.cfg.RateLimited {
+		return scenarioResponse{Status: http.StatusTooManyRequests, RetryAfter: c.retryAfter(now)}
+	}
+	if c.roll() >= s.cfg.RequestErrors {
+		return scenarioResponse{Status: http.StatusAccepted}
+	}
+	switch kind := c.roll(); {
+	case kind < 0.4:
+		return scenarioResponse{Status: http.StatusServiceUnavailable}
+	case kind < 0.7:
+		return scenarioResponse{Status: http.StatusInternalServerError}
+	default:
+		return scenarioResponse{Status: http.StatusAccepted, NoReply: true}
+	}
+}
+
+func (s *Server) query(w http.ResponseWriter, r *http.Request, c *channel) {
+	answer, isScripted, _ := c.take(func(sc *scenario) *[]scenarioResponse { return &sc.Queries.Responses })
+	if isScripted && answer.Status != http.StatusOK {
+		respond(w, answer)
+		return
+	}
+	const defaultSize, maxSize = 50, 1000
+	batch, err := uuid.Parse(r.FormValue("batch_id"))
+	size, sizeErr := number(r.FormValue("page_size"), defaultSize)
+	offset, offsetErr := number(r.FormValue("page_token"), 0)
+	if err != nil || sizeErr != nil || offsetErr != nil || size == 0 {
+		refuse(w, http.StatusBadRequest, 20001, "Invalid query")
+		return
+	}
+	page, isKnown := c.page(batch.String(), offset, min(size, maxSize))
+	now := time.Now()
+	if p := s.currentPlan(now); p != nil && offset == 0 {
+		p.asked(c.name, batch.String(), len(page.Messages), now)
+	}
+	if !isKnown && createdAt(batch).Before(s.startedAt) {
+		// It may have been accepted before the restart, so "nobody" would be a lie.
+		refuse(w, http.StatusServiceUnavailable, 20503, "Records are not available")
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func number(text string, fallback int) (int, error) {
+	if text == "" {
+		return fallback, nil
+	}
+	n, err := strconv.ParseUint(text, 10, 31)
+	return int(n), err //nolint:gosec // limited to 31 bits above
+}
+
+// createdAt reads the time inside a version 7 UUID.
+func createdAt(id uuid.UUID) time.Time {
+	var ms int64
+	for _, b := range id[:6] {
+		ms = ms<<8 | int64(b)
+	}
+	return time.UnixMilli(ms)
+}
+
+func (s *Server) setScenario(w http.ResponseWriter, r *http.Request) {
+	var next scenario
+	if err := json.UnmarshalRead(r.Body, &next, json.RejectUnknownMembers(true)); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	c, ok := s.channels[next.Channel]
+	if !ok {
+		http.Error(w, "unknown channel", http.StatusBadRequest)
+		return
+	}
+	c.set(&next)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) clearScenarios(w http.ResponseWriter, _ *http.Request) {
+	for _, c := range s.channels {
+		c.set(nil)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) received(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, append(s.channels["sms"].all(), s.channels["email"].all()...))
+}
+
+func refuse(w http.ResponseWriter, status, code int, message string) {
+	writeJSON(w, status, errorBody{Errors: []requestError{{Code: code, Message: message}}})
+}
+
+func respond(w http.ResponseWriter, answer scenarioResponse) {
+	if answer.RetryAfter != "" {
+		w.Header().Set("Retry-After", answer.RetryAfter)
+	}
+	if answer.Body == "" {
+		refuse(w, answer.Status, answer.Status, http.StatusText(answer.Status))
+		return
+	}
+	w.WriteHeader(answer.Status)
+	_, _ = w.Write([]byte(answer.Body))
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.MarshalWrite(w, body)
+}
+package mockprovider
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"time"
+	"uuid"
+
+	"go.uber.org/zap"
+)
+
+// reportLater posts the results of one batch. Second results, such as a delivery after a deferral,
+// travel in a second post.
+func (s *Server) reportLater(c *channel, messages []*message, fates [][]outcome, plan webhookPlan) {
+	var posts [][]event
+	for i, m := range messages {
+		for step, o := range fates[i] {
+			if len(posts) == step {
+				posts = append(posts, nil)
+			}
+			posts[step] = append(posts[step], s.newEvent(m, o))
+		}
+	}
+	delay := time.Duration(plan.DelayMS) * time.Millisecond
+	if !plan.Drop {
+		s.waitingWebhooks.Add(int64(len(posts)))
+	}
+	s.reports.Go(func() {
+		for step := range posts {
+			if !s.sleep(delay) {
+				return
+			}
+			for i, m := range messages {
+				if step < len(fates[i]) {
+					c.report(m, fates[i][step])
+				}
+			}
+			if !plan.Shuffle && !plan.Drop {
+				s.post(c, posts[step], plan.Duplicate)
+			}
+		}
+		if plan.Shuffle && !plan.Drop {
+			for step := len(posts) - 1; step >= 0; step-- {
+				s.post(c, posts[step], plan.Duplicate)
+			}
+		}
+	})
+}
+
+func (s *Server) newEvent(m *message, o outcome) event {
+	e := event{EventID: uuid.New().String(), OccurredAt: time.Now().UTC(), Status: o.status, To: m.Address, Tags: m.Tags}
+	if o.code != "" {
+		e.ErrorCode = &o.code
+	}
+	return e
+}
+
+func (s *Server) post(c *channel, events []event, isTwice bool) {
+	defer s.waitingWebhooks.Add(-1)
+	body, err := json.Marshal(events)
+	if err != nil {
+		s.log.Error("encoding webhook", zap.Error(err))
+		return
+	}
+	s.deliver(c, body)
+	if isTwice {
+		s.deliver(c, body)
+	}
+}
+
+// deliver posts one body. Like Twilio and SendGrid, only email webhooks are tried again.
+func (s *Server) deliver(c *channel, body []byte) {
+	const attempts, firstWait = 6, 500 * time.Millisecond
+	wait := firstWait
+	for attempt := range attempts {
+		if attempt > 0 {
+			if !s.sleep(wait) {
+				return
+			}
+			wait *= 2
+		}
+		status, err := s.postOnce(c.name, body)
+		if err == nil && status < http.StatusInternalServerError {
+			return
+		}
+		s.log.Warn("webhook was not accepted", zap.String("channel", c.name), zap.Int("status", status), zap.Error(err))
+		if c.name == "sms" {
+			return
+		}
+	}
+}
+
+func (s *Server) postOnce(channel string, body []byte) (int, error) {
+	if s.isUnreachable() {
+		return 0, errors.New("the provider is cut off")
+	}
+	ctx, cancel := context.WithTimeout(s.background, 10*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.WebhookURL+"/"+channel, bytes.NewReader(body))
+	if err != nil {
+		return 0, fmt.Errorf("building webhook: %w", err)
+	}
+	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set(timestampHeader, timestamp)
+	request.Header.Set(signatureHeader, sign(s.cfg.WebhookSecret.Reveal(), timestamp, body))
+	response, err := s.client.Do(request)
+	if err != nil {
+		return 0, fmt.Errorf("posting webhook: %w", err)
+	}
+	_ = response.Body.Close()
+	return response.StatusCode, nil
+}
+
+func (s *Server) sleep(d time.Duration) bool {
+	select {
+	case <-time.After(d):
+		return s.background.Err() == nil
+	case <-s.background.Done():
+		return false
+	}
+}
+	key := channel + address
+	if has := p.people[key]; has != nil {
+		if has.recovers {
+			return []outcome{{delivered, ""}}
+		}
+		return has.outcomes
+	}
+	for _, kind := range personFaults {
+		for _, f := range p.active(channel, now, kind.kind) {
+			if f.people == kind.people {
+				continue
+			}
+			f.note(now)
+			p.people[key] = &personFault{outcomes: kind.outcomes, recovers: kind.kind == phoneOff && f.people%2 == 0}
+			f.people++
+			return kind.outcomes
+		}
+	}
+	return []outcome{{delivered, ""}}
+}
+
+// travel decides how the results of one request travel.
+func (p *plan) travel(channel string, delay time.Duration, now time.Time) webhookPlan {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	w := webhookPlan{DelayMS: int(delay / time.Millisecond)}
+	for _, f := range p.active(channel, now, webhookLate, webhookDuplicate, webhookShuffled, webhookLost) {
+		f.note(now)
+		switch f.Kind {
+		case webhookLate:
+			w.DelayMS *= lateFactor
+		case webhookDuplicate:
+			w.Duplicate = true
+		case webhookShuffled:
+			w.Shuffle = true
+		case webhookLost:
+			w.Drop = true
+		}
+	}
+	return w
+}
+
+func (p *plan) asked(channel, batch string, found int, now time.Time) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.questions = append(p.questions, question{Channel: channel, BatchID: batch, At: now, Found: found})
+}
+
+type planStatus struct {
+	ID              string        `json:"id"`
+	EndsAt          time.Time     `json:"ends_at"`
+	IsRunning       bool          `json:"is_running"`
+	Faults          []faultStatus `json:"faults"`
+	Questions       []question    `json:"questions"`
+	WaitingRequests int           `json:"waiting_requests"` // held, or to be accepted late
+}
+
+type faultStatus struct {
+	ID            string     `json:"id"`
+	Channel       string     `json:"channel"`
+	Kind          string     `json:"kind"`
+	StartedAt     *time.Time `json:"started_at"`
+	EndedAt       *time.Time `json:"ended_at"`
+	FirstEffectAt *time.Time `json:"first_effect_at"`
+	Effects       int        `json:"effects"`
+	RefusedPeople []string   `json:"refused_people"` // delivery ids
+	BatchID       string     `json:"batch_id"`       // of the held request
+	Hold          string     `json:"hold"`
+}
+
+func (p *plan) status(now time.Time) *planStatus {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s := &planStatus{
+		ID: p.id, EndsAt: p.endsAt, IsRunning: p.isRunning(now), Faults: []faultStatus{},
+		Questions: append([]question{}, p.questions...), WaitingRequests: len(p.late),
+	}
+	// A deleted plan ends the faults that ran and never starts the others.
+	reached := now
+	if !p.stoppedAt.IsZero() {
+		reached = p.stoppedAt
+	}
+	for _, f := range p.faults {
+		one := faultStatus{
+			ID: f.ID, Channel: f.Channel, Kind: f.Kind, Effects: f.effects,
+			RefusedPeople: append([]string{}, f.refused...), BatchID: f.batch, Hold: f.hold,
+		}
+		if !reached.Before(f.StartsAt) {
+			one.StartedAt = &f.StartsAt
+			switch {
+			case !reached.Before(f.EndsAt):
+				one.EndedAt = &f.EndsAt
+			case !p.stoppedAt.IsZero():
+				one.EndedAt = &p.stoppedAt
+			}
+		}
+		if f.effects > 0 {
+			one.FirstEffectAt = &f.firstEffect
+		}
+		if f.hold == holdWaiting {
+			s.WaitingRequests++
+		}
+		s.Faults = append(s.Faults, one)
+	}
+	return s
+}
+cat: obs/fields.go: The system cannot find the file specified. (os error 2)
+46:func counter(name, description string) metric.Int64Counter {
+53:func Announce(ctx context.Context) {
+60:func histogram(name, description string, bounds ...float64) metric.Float64Histogram {
+66:func must[T any](instrument T, err error) T {
+74:func Count(ctx context.Context, c metric.Int64Counter, n int, labels ...string) {
+82:func Labels(pairs ...string) metric.MeasurementOption {
+113:func Fields(ctx context.Context) []attribute.KeyValue {
+119:func With(ctx context.Context, fields ...attribute.KeyValue) context.Context {
+133:func Tag(ctx context.Context, fields ...attribute.KeyValue) context.Context {
+138:func Event(ctx context.Context, log *zap.Logger, name string, fields ...zap.Field) {
+142:func hasKey(fields []attribute.KeyValue, key attribute.Key) bool {
+151:func Campaign(id fmt.Stringer) attribute.KeyValue   { return attribute.Stringer("campaign_id", id) }
+152:func Generation(id fmt.Stringer) attribute.KeyValue { return attribute.Stringer("generation_id", id) }
+153:func Batch(id fmt.Stringer) attribute.KeyValue      { return attribute.Stringer("batch_id", id) }
+154:func Job(id int64) attribute.KeyValue               { return attribute.Int64("job_id", id) }
+156:func Channel[T ~string](channel T) attribute.KeyValue {
+161:func Start(ctx context.Context, name string, fields ...attribute.KeyValue) (context.Context, trace.Span) {
+166:func withoutSpan(ctx context.Context) context.Context {
+172:func StartRoot(
+187:func RootRequest(ctx context.Context) (traceID trace.TraceID, isRoot bool) {
+193:func LinkToTrace(ctx context.Context, traceID [16]byte) {
+203:func End(span trace.Span, err error) {
+217:func Fail(span trace.Span, code string) {
+223:func Ctx(ctx context.Context) zap.Field {
+228:func Untraced(ctx context.Context) context.Context { return withoutSpan(ctx) }
+// Package postgres holds all SQL, the migrations and the transactions.
+package postgres
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/exaring/otelpgx"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"smart-campaign-composer/internal/infrastructure/river"
+)
+
+// DB runs the use cases' writes, each in one transaction.
+type DB struct {
+	pool *pgxpool.Pool
+	jobs *river.Jobs
+}
+
+func New(pool *pgxpool.Pool, jobs *river.Jobs) *DB {
+	return &DB{pool: pool, jobs: jobs}
+}
+
+// Open connects lazily: the first query dials.
+func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, errors.New("invalid database url") // pgx's message may hold the password
+	}
+	const maxConns = 20
+	cfg.MaxConns = maxConns
+	// pgx has no limit of its own: one connection that hangs while it opens would hold its request for ever.
+	const connectTimeout = 5 * time.Second
+	cfg.ConnConfig.ConnectTimeout = connectTimeout
+	cfg.ConnConfig.Tracer = otelpgx.NewTracer(
+		otelpgx.WithDisableConnectionDetailsInAttributes(),
+	)
+	cfg.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
+		conn.TypeMap().RegisterType(&pgtype.Type{Name: "jsonb", OID: pgtype.JSONBOID, Codec: &pgtype.JSONBCodec{
+			Marshal:   func(v any) ([]byte, error) { return json.Marshal(v) },
+			Unmarshal: func(b []byte, v any) error { return json.Unmarshal(b, v) },
+		}})
+		return nil
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("creating pool: %w", err)
+	}
+	return pool, nil
+}
+package valkey
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/valkey-io/valkey-go"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+const receiptLife = 24 * time.Hour
+
+// Receipts keeps the provider's operation id of every accepted batch. A record proves the acceptance,
+// a missing one proves nothing.
+type Receipts struct{ client valkey.Client }
+
+func NewReceipts(client valkey.Client) *Receipts { return &Receipts{client: client} }
+
+func receiptKey(batch domain.BatchID) string { return fmt.Sprintf("send:{%s}", batch) }
+
+func (r *Receipts) Note(ctx context.Context, batch domain.BatchID, operationID string) error {
+	err := r.client.Do(ctx, r.client.B().Set().Key(receiptKey(batch)).Value(operationID).Ex(receiptLife).Build()).Error()
+	if err != nil {
+		return failed(ctx, "writing receipt", err)
+	}
+	return nil
+}
+
+func (r *Receipts) Find(ctx context.Context, batch domain.BatchID) (operationID string, isFound bool, err error) {
+	operationID, err = r.client.Do(ctx, r.client.B().Get().Key(receiptKey(batch)).Build()).ToString()
+	if valkey.IsValkeyNil(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, failed(ctx, "reading receipt", err)
+	}
+	return operationID, true, nil
+}

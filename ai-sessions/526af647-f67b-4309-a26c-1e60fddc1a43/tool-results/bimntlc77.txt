@@ -1,0 +1,1445 @@
+package test
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"os"
+	"os/exec"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gofiber/fiber/v3"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+
+	"smart-campaign-composer/internal/application/campaign"
+	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/application/delivery"
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/llm"
+	"smart-campaign-composer/internal/infrastructure/postgres"
+	"smart-campaign-composer/internal/infrastructure/river"
+	"smart-campaign-composer/internal/infrastructure/valkey"
+	"smart-campaign-composer/internal/presentation/httpapi"
+	"smart-campaign-composer/internal/presentation/worker"
+	"smart-campaign-composer/internal/test/testkit"
+)
+
+// The test program starts itself again as a second process when a test has to kill one.
+const (
+	roleEnv   = "SCC_TEST_ROLE"
+	dbEnv     = "SCC_TEST_DB"
+	valkeyEnv = "SCC_TEST_VALKEY"
+	aiEnv     = "SCC_TEST_AI"
+	addrEnv   = "SCC_TEST_ADDR"
+)
+
+func TestMain(m *testing.M) {
+	switch os.Getenv(roleEnv) {
+	case "":
+		os.Exit(m.Run())
+	case "worker":
+		must(runWorker(context.Background(), os.Getenv(dbEnv), os.Getenv(valkeyEnv), remoteAI{os.Getenv(aiEnv)}, zap.NewNop()))
+	case "api":
+		app, _, err := newAPI(context.Background(), os.Getenv(dbEnv), os.Getenv(valkeyEnv), stackOptions{log: zap.NewNop()})
+		must(err)
+		must(httpapi.Listen(app, os.Getenv(addrEnv))(context.Background()))
+	}
+}
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func openStore(ctx context.Context, url string) (*postgres.DB, func(), error) {
+	pool, err := postgres.Open(ctx, url)
+	if err != nil {
+		return nil, nil, err
+	}
+	jobs, err := river.NewJobs(pool)
+	return postgres.New(pool, jobs), pool.Close, err
+}
+
+var testPolicy = domain.ContentPolicy{AllowedDomains: []string{"magaza.example"}}
+
+func newAPI(ctx context.Context, url, cache string, o stackOptions) (*fiber.App, func(), error) {
+	log := o.log
+	const manyRequests = 1000 // tests create campaigns faster than people
+	store, closeStore, err := openStore(ctx, url)
+	if err != nil {
+		return nil, nil, err
+	}
+	client, err := valkey.Open(cache, log)
+	if err != nil {
+		return nil, nil, err
+	}
+	stop := func() { client.Close(); closeStore() }
+	return httpapi.New(httpapi.Options{
+		Log: log, IsLiveMode: o.isLive,
+		OwnerLimit: cmp.Or(o.ownerLimit, manyRequests), IPLimit: cmp.Or(o.ipLimit, manyRequests),
+		Composer:  composer.New(store, log, !o.isLive),
+		Campaigns: campaign.New(store, testPolicy),
+		Live:      campaign.NewLive(store, log, campaign.LiveTimings{Every: 100 * time.Millisecond, GiveUp: 2 * time.Second}),
+		Feed:      composer.NewFeed(valkey.NewDrafts(client), log),
+		Policy:    testPolicy,
+		ButtonURL: "https://magaza.example/sepet",
+	}), stop, nil
+}
+
+func runWorker(ctx context.Context, url, cache string, ai composer.LLM, log *zap.Logger) error {
+	pool, err := postgres.Open(ctx, url)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	jobs, err := river.NewJobs(pool)
+	if err != nil {
+		return err
+	}
+	client, err := valkey.Open(cache, log)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	store := postgres.New(pool, jobs)
+	runner, err := river.NewClient(pool, log, river.ClientOptions{
+		Workers: worker.New(worker.Options{
+			Cleanup:   delivery.NewCleanup(store),
+			Generator: composer.NewGenerator(store, valkey.NewDrafts(client), ai, testBudget, log),
+			Preparer:  delivery.NewPreparer(store, log),
+		}),
+		Periodic:     worker.Periodic(),
+		PollInterval: 100 * time.Millisecond,
+	})
+	if err != nil {
+		return err
+	}
+	return river.Run(ctx, runner, 10*time.Second)
+}
+
+// scriptedAI answers with a function and remembers the calls.
+type scriptedAI struct {
+	mu     sync.Mutex
+	calls  []composer.Call
+	answer func(ctx context.Context, n int, call composer.Call) (string, error)
+}
+
+func (*scriptedAI) MostUSD(composer.Call) float64 { return 0.01 }
+
+func (a *scriptedAI) Write(ctx context.Context, call composer.Call, onText func(string)) (composer.Answer, error) {
+	a.mu.Lock()
+	a.calls = append(a.calls, call)
+	n := len(a.calls)
+	a.mu.Unlock()
+	if a.answer == nil {
+		return llm.Mock{}.Write(ctx, call, onText)
+	}
+	text, err := a.answer(ctx, n, call)
+	if err == nil {
+		onText(text)
+	}
+	return composer.Answer{Text: text, Usage: composer.Usage{Model: "scripted", InputTokens: 10, OutputTokens: 5, CostUSD: 0.001}}, err
+}
+
+func (a *scriptedAI) kinds() []domain.GenerationKind {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var kinds []domain.GenerationKind
+	for _, c := range a.calls {
+		kinds = append(kinds, c.Kind)
+	}
+	return kinds
+}
+
+func answers(texts ...string) func(context.Context, int, composer.Call) (string, error) {
+	return func(_ context.Context, n int, _ composer.Call) (string, error) {
+		return texts[min(n, len(texts))-1], nil
+	}
+}
+
+func toJSON(t testing.TB, v any) string {
+	t.Helper()
+	raw, err := json.Marshal(v, json.Deterministic(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+type stackOptions struct {
+	template testkit.Template
+	ai       composer.LLM
+	log      *zap.Logger
+	isLive   bool
+	noWorker bool
+	cache    string // the shared Valkey unless set
+	// AI requests per minute, unlimited unless set.
+	ownerLimit, ipLimit int
+}
+
+// stack is api and worker in this process over real Postgres and Valkey.
+type stack struct {
+	testing.TB
+	db      testkit.DB
+	addr    string
+	options stackOptions
+	log     *zap.Logger
+	logged  *lockedBuffer // what api and worker of this process log, unless the test brings its own logger
+}
+
+const (
+	testWait   = 60 * time.Second
+	testBudget = 5.0 // dollars a day
+)
+
+// memoryLog keeps the log lines so a test can read them.
+func memoryLog() (*zap.Logger, *lockedBuffer) {
+	kept := &lockedBuffer{}
+	return zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewDevelopmentEncoderConfig()), kept, zapcore.DebugLevel)), kept
+}
+
+func newStack(t testing.TB, o stackOptions) *stack {
+	t.Helper()
+	log, logged := memoryLog()
+	if o.log == nil {
+		o.log = log
+	}
+	if o.ai == nil {
+		o.ai = llm.Mock{}
+	}
+	if o.cache == "" {
+		o.cache = testkit.ValkeyAddr(t)
+	}
+	db := testkit.NewDB(t, o.template)
+	app, closeStore, err := newAPI(t.Context(), db.URL, o.cache, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(closeStore)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = app.Listener(listener, fiber.ListenConfig{DisableStartupMessage: true}) }()
+	t.Cleanup(func() { _ = app.ShutdownWithTimeout(time.Second) })
+	s := &stack{TB: t, db: db, addr: listener.Addr().String(), options: o, log: o.log, logged: logged}
+	if !o.noWorker {
+		s.work()
+	}
+	return s
+}
+
+// work runs a worker in this process until stop or the end of the test.
+func (s *stack) work() (stop func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- runWorker(ctx, s.db.URL, s.options.cache, s.options.ai, s.log) }()
+	stop = sync.OnceFunc(func() {
+		cancel()
+		if err := <-done; err != nil {
+			s.Error(err)
+		}
+	})
+	s.Cleanup(stop)
+	return stop
+}
+
+// visitor is one browser: it keeps its cookie.
+type visitor struct {
+	testing.TB
+	base   string
+	client *http.Client
+	header http.Header // sent with every request
+}
+
+func newVisitor(t testing.TB, addr string) *visitor {
+	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := &visitor{TB: t, base: "http://" + addr + "/api", client: &http.Client{Jar: jar, Timeout: 20 * time.Second}}
+	v.get("/meta", http.StatusOK)
+	return v
+}
+
+func (s *stack) visitor() *visitor { return newVisitor(s.TB, s.addr) }
+
+type reply struct {
+	status int
+	body   string
+	err    error
+	header http.Header
+}
+
+func (v *visitor) send(method, path, key string, body any) reply {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return reply{err: err}
+	}
+	request, err := http.NewRequest(method, v.base+path, bytes.NewReader(raw))
+	if err != nil {
+		return reply{err: err}
+	}
+	maps.Copy(request.Header, v.header)
+	if key != "" {
+		request.Header.Set("Idempotency-Key", key)
+	}
+	response, err := v.client.Do(request)
+	if err != nil {
+		return reply{err: err}
+	}
+	defer func() { _ = response.Body.Close() }()
+	content, err := io.ReadAll(response.Body)
+	return reply{status: response.StatusCode, body: string(content), err: err, header: response.Header}
+}
+
+func (v *visitor) expect(r reply, status int) string {
+	v.Helper()
+	if r.err != nil || r.status != status {
+		v.Fatalf("got %d %s %v, want %d", r.status, r.body, r.err, status)
+	}
+	return r.body
+}
+
+func (v *visitor) get(path string, status int) string {
+	v.Helper()
+	return v.expect(v.send(http.MethodGet, path, "", struct{}{}), status)
+}
+
+func (v *visitor) post(path, key string, body any, status int) string {
+	v.Helper()
+	return v.expect(v.send(http.MethodPost, path, key, body), status)
+}
+
+// state is the part of the response that tests look at.
+type state struct {
+	ID         string  `json:"id"`
+	Status     string  `json:"status"`
+	Version    int64   `json:"version"`
+	Reason     *string `json:"rejection_reason"`
+	Failure    *struct{ Stage, Code string }
+	Generation struct {
+		ID, Kind, Status string
+		Run              int
+		Restarted        bool
+		Error            *string
+	}
+	Audience *struct {
+		Description  string
+		Everyone     bool
+		Unique       int64 `json:"unique_recipients"`
+		Unsupported  []string
+		Acknowledged bool `json:"unsupported_acknowledged"`
+	}
+	Channels []struct {
+		Channel    domain.Channel
+		Enabled    bool
+		Recipients int64
+		Content    map[string]any
+		Delivery   *progress
+	}
+}
+
+type progress struct {
+	Status  string
+	Target  int64
+	Counts  map[string]int64
+	Reasons []struct {
+		Status, Reason string
+		Count          int64
+	}
+	Wait *struct {
+		Reason string
+		Until  time.Time
+	}
+	CancelReason *string `json:"cancel_reason"`
+}
+
+func (s state) isIdle() bool {
+	return s.Generation.Status == "succeeded" || s.Generation.Status == "failed"
+}
+
+func (s state) recipients(channel domain.Channel) int64 {
+	for _, c := range s.Channels {
+		if c.Channel == channel {
+			return c.Recipients
+		}
+	}
+	return 0
+}
+
+func (s state) delivery(channel domain.Channel) progress {
+	for _, c := range s.Channels {
+		if c.Channel == channel && c.Delivery != nil {
+			return *c.Delivery
+		}
+	}
+	return progress{}
+}
+
+func parse(t testing.TB, body string) state {
+	t.Helper()
+	var s state
+	if err := json.Unmarshal([]byte(body), &s, json.MatchCaseInsensitiveNames(true)); err != nil {
+		t.Fatalf("%v: %s", err, body)
+	}
+	return s
+}
+
+func prompt(text string) map[string]string { return map[string]string{"prompt": text} }
+
+func newKey() string { return domain.NewGenerationID().String() }
+
+func (v *visitor) campaign(id string) state {
+	v.Helper()
+	return parse(v, v.get("/campaigns/"+id, http.StatusOK))
+}
+
+// settled waits until no AI generation runs.
+func (v *visitor) settled(id string) state {
+	v.Helper()
+	var s state
+	testkit.Eventually(v, 60*time.Second, "the ai work to finish", func() bool {
+		s = v.campaign(id)
+		return s.isIdle()
+	})
+	return s
+}
+
+func (v *visitor) create(text string) state {
+	v.Helper()
+	id := newKey()
+	v.post("/campaigns", id, prompt(text), http.StatusOK)
+	return v.settled(id)
+}
+
+// remoteAI asks the test that started this process.
+type remoteAI struct{ url string }
+
+func (remoteAI) MostUSD(composer.Call) float64 { return 0.01 }
+
+func (a remoteAI) Write(ctx context.Context, call composer.Call, onText func(string)) (composer.Answer, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, a.url+"/"+string(call.Kind), nil)
+	if err != nil {
+		return composer.Answer{}, err
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return composer.Answer{}, err
+	}
+	defer func() { _ = response.Body.Close() }()
+	piece := make([]byte, 1024)
+	for {
+		n, err := response.Body.Read(piece)
+		if n > 0 {
+			onText(string(piece[:n]))
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return composer.Answer{}, err
+		}
+	}
+	if response.StatusCode != http.StatusOK {
+		return composer.Answer{}, errors.New("the test gave no answer")
+	}
+	return llm.Mock{}.Write(ctx, call, func(string) {})
+}
+
+// startSelf runs this test program as another process.
+func startSelf(t testing.TB, role string, env ...string) *exec.Cmd {
+	t.Helper()
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	process := exec.Command(program)
+	process.Env = append(append(os.Environ(), roleEnv+"="+role), env...)
+	process.Stdout, process.Stderr = t.Output(), t.Output()
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { kill(process) })
+	return process
+}
+
+// kill ends a process that startSelf started, without any chance to clean up.
+func kill(process *exec.Cmd) {
+	_ = process.Process.Kill()
+	_ = process.Wait()
+}
+// Package testkit holds the helpers shared by tests that need real services.
+package testkit
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/wait"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/postgres"
+)
+
+const (
+	postgresImage = "postgres:18.7-alpine"
+	valkeyImage   = "valkey/valkey:9.2.2"
+	startTimeout  = 2 * time.Minute
+)
+
+// Template names a prepared database that tests copy.
+type Template string
+
+const (
+	Empty  Template = "tmpl_empty"  // migrated, no customers
+	Seeded Template = "tmpl_seeded" // migrated, with the 10,000 demo customers
+)
+
+// Every test package runs in its own process, so these are one container per package.
+var (
+	postgresURL = sync.OnceValues(startPostgres)
+	valkeyAddr  = sync.OnceValues(func() (string, error) { return startValkey(context.Background()) })
+	templates   = map[Template]func() error{
+		Empty:  sync.OnceValue(func() error { return buildTemplate(Empty, nil) }),
+		Seeded: sync.OnceValue(func() error { return buildTemplate(Seeded, postgres.Seed) }),
+	}
+)
+
+func startPostgres() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
+	defer cancel()
+	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: testcontainers.ContainerRequest{
+			Image:        postgresImage,
+			ExposedPorts: []string{"5432/tcp"},
+			Env:          map[string]string{"POSTGRES_PASSWORD": "test"},
+			Tmpfs:        map[string]string{"/var/lib/postgresql": "rw"},
+			Cmd: []string{
+				"postgres", "-c", "fsync=off", "-c", "full_page_writes=off", "-c", "synchronous_commit=off",
+				"-c", "max_connections=1000", "-c", "shared_buffers=256MB",
+			},
+			WaitingFor: wait.ForLog("database system is ready to accept connections").WithOccurrence(2),
+		},
+		Started: true,
+	})
+	if err != nil {
+		return "", fmt.Errorf("starting postgres: %w", err)
+	}
+	endpoint, err := container.PortEndpoint(ctx, "5432/tcp", "")
+	if err != nil {
+		return "", fmt.Errorf("finding postgres port: %w", err)
+	}
+	return "postgres://postgres:test@" + endpoint + "/", nil
+}
+
+func startValkey(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, startTimeout)
+	defer cancel()
+	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: testcontainers.ContainerRequest{
+			Image: valkeyImage, ExposedPorts: []string{"6379/tcp"},
+			WaitingFor: wait.ForLog("Ready to accept connections"),
+		},
+		Started: true,
+	})
+	if err != nil {
+		return "", fmt.Errorf("starting valkey: %w", err)
+	}
+	return container.PortEndpoint(ctx, "6379/tcp", "")
+}
+
+func buildTemplate(name Template, seed postgres.Seeder) error {
+	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
+	defer cancel()
+	base, err := postgresURL()
+	if err != nil {
+		return err
+	}
+	if err := onServer(ctx, "CREATE DATABASE "+string(name)); err != nil {
+		return err
+	}
+	pool, err := postgres.Open(ctx, base+string(name))
+	if err != nil {
+		return err
+	}
+	defer pool.Close() // a template cannot be copied while somebody is connected
+	if err := postgres.Migrate(ctx, pool, seed); err != nil {
+		return err
+	}
+	if _, err := pool.Exec(ctx, "VACUUM ANALYZE"); err != nil {
+		return fmt.Errorf("analyzing template: %w", err)
+	}
+	return nil
+}
+
+func onServer(ctx context.Context, sql string) error {
+	base, err := postgresURL()
+	if err != nil {
+		return err
+	}
+	conn, err := pgx.Connect(ctx, base+"postgres")
+	if err != nil {
+		return fmt.Errorf("connecting to postgres: %w", err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if _, err := conn.Exec(ctx, sql); err != nil {
+		return fmt.Errorf("running %q: %w", sql, err)
+	}
+	return nil
+}
+
+// DB is one test's own database.
+type DB struct {
+	*pgxpool.Pool
+	URL string
+}
+
+// NewDB copies a template. The copy is dropped when the test ends.
+func NewDB(t testing.TB, template Template) DB {
+	t.Helper()
+	if err := templates[template](); err != nil {
+		t.Fatal(err)
+	}
+	name := "test_" + strings.ReplaceAll(domain.NewBatchID().String(), "-", "")
+	if err := onServer(t.Context(), "CREATE DATABASE "+name+" TEMPLATE "+string(template)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := onServer(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
+			t.Error(err)
+		}
+	})
+	base, err := postgresURL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := postgres.Open(t.Context(), base+name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return DB{Pool: pool, URL: base + name}
+}
+
+// BlankDB creates a database without any table.
+func BlankDB(t testing.TB) DB {
+	t.Helper()
+	base, err := postgresURL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "blank_" + strings.ReplaceAll(domain.NewBatchID().String(), "-", "")
+	if err := onServer(t.Context(), "CREATE DATABASE "+name); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := postgres.Open(t.Context(), base+name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return DB{Pool: pool, URL: base + name}
+}
+
+// ValkeyAddr returns the package's shared Valkey. Keys hold UUIDs, so tests do not collide.
+func ValkeyAddr(t testing.TB) string {
+	t.Helper()
+	addr, err := valkeyAddr()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return addr
+}
+
+// Query reads one value and fails the test on any error.
+func Query[T any](t testing.TB, db DB, sql string, args ...any) T {
+	t.Helper()
+	var value T
+	if err := db.QueryRow(context.WithoutCancel(t.Context()), sql, args...).Scan(&value); err != nil {
+		t.Fatalf("query %s: %v", sql, err)
+	}
+	return value
+}
+
+// Exec runs one statement and fails the test on any error.
+func Exec(t testing.TB, db DB, sql string, args ...any) int64 {
+	t.Helper()
+	tag, err := db.Exec(t.Context(), sql, args...)
+	if err != nil {
+		t.Fatalf("exec %s: %v", sql, err)
+	}
+	return tag.RowsAffected()
+}
+
+// Eventually polls until check is true. It replaces sleeping for a fixed time.
+func Eventually(t testing.TB, within time.Duration, what string, check func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for !check() {
+		if time.Now().After(deadline) {
+			t.Fatalf("gave up after %v waiting for: %s", within, what)
+		}
+		const interval = 20 * time.Millisecond
+		time.Sleep(interval)
+	}
+}
+package valkey
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/valkey-io/valkey-go"
+
+	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/domain"
+)
+
+const (
+	draftLife  = time.Hour
+	fieldField = "field"
+	deltaField = "delta"
+	doneField  = "done"
+)
+
+// Drafts keeps the text of every AI run in its own stream, one entry per piece. A screen that lost its
+// connection continues after the last entry it has seen.
+type Drafts struct{ client valkey.Client }
+
+func NewDrafts(client valkey.Client) *Drafts { return &Drafts{client: client} }
+
+func draftKey(id domain.GenerationID, run int) string { return fmt.Sprintf("gen:{%s}:%d", id, run) }
+
+func (d *Drafts) Append(ctx context.Context, id domain.GenerationID, run int, parts []composer.DraftPart) error {
+	key := draftKey(id, run)
+	commands := make(valkey.Commands, 0, len(parts)+1)
+	for _, part := range parts {
+		commands = append(commands, d.client.B().Xadd().Key(key).Id("*").
+			FieldValue().FieldValue(fieldField, part.Field).FieldValue(deltaField, part.Delta).Build())
+	}
+	return d.write(ctx, key, commands)
+}
+
+func (d *Drafts) Complete(ctx context.Context, id domain.GenerationID, run int, answer string) error {
+	key := draftKey(id, run)
+	return d.write(ctx, key, valkey.Commands{
+		d.client.B().Xadd().Key(key).Id("*").FieldValue().FieldValue(doneField, answer).Build(),
+	})
+}
+
+func (d *Drafts) write(ctx context.Context, key string, commands valkey.Commands) error {
+	commands = append(commands, d.client.B().Expire().Key(key).Seconds(int64(draftLife/time.Second)).Build())
+	for _, result := range d.client.DoMulti(ctx, commands...) {
+		if err := result.Error(); err != nil {
+			return fmt.Errorf("writing draft: %w", err)
+		}
+	}
+	return nil
+}
+
+// Completed looks at the runs after+1 to last, newest first.
+func (d *Drafts) Completed(
+	ctx context.Context, id domain.GenerationID, after, last int,
+) (answer string, isFound bool, err error) {
+	for run := last; run > after; run-- {
+		entries, err := d.client.Do(ctx,
+			d.client.B().Xrevrange().Key(draftKey(id, run)).End("+").Start("-").Count(1).Build()).AsXRange()
+		if err != nil && !valkey.IsValkeyNil(err) {
+			return "", false, fmt.Errorf("reading draft: %w", err)
+		}
+		if len(entries) == 1 {
+			if answer, isFound = entries[0].FieldValues[doneField]; isFound {
+				return answer, true, nil
+			}
+		}
+	}
+	return "", false, nil
+}
+
+func (d *Drafts) Has(ctx context.Context, id domain.GenerationID, run int, entry string) (bool, error) {
+	entries, err := d.client.Do(ctx,
+		d.client.B().Xrange().Key(draftKey(id, run)).Start(entry).End(entry).Build()).AsXRange()
+	if err != nil && !valkey.IsValkeyNil(err) {
+		return false, fmt.Errorf("finding draft entry: %w", err)
+	}
+	return len(entries) == 1, nil
+}
+
+func (d *Drafts) Read(
+	ctx context.Context, id domain.GenerationID, run int, after string, wait time.Duration,
+) ([]composer.DraftEntry, error) {
+	if after == "" {
+		after = "0"
+	}
+	key := draftKey(id, run)
+	command := d.client.B().Xread().Streams().Key(key).Id(after).Build()
+	if wait > 0 {
+		command = d.client.B().Xread().Block(wait.Milliseconds()).Streams().Key(key).Id(after).Build()
+	}
+	streams, err := d.client.Do(ctx, command).AsXRead()
+	if valkey.IsValkeyNil(err) {
+		return nil, nil // nothing new
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading draft: %w", err)
+	}
+	entries := make([]composer.DraftEntry, 0, len(streams[key]))
+	for _, e := range streams[key] {
+		_, isDone := e.FieldValues[doneField]
+		entries = append(entries, composer.DraftEntry{
+			ID: e.ID, IsDone: isDone,
+			Part: composer.DraftPart{Field: e.FieldValues[fieldField], Delta: e.FieldValues[deltaField]},
+		})
+	}
+	return entries, nil
+}
+// Package valkey keeps the live text of a running generation and the provider's acceptance records.
+// Postgres holds the truth: every error here is counted and survived.
+package valkey
+
+import (
+	"fmt"
+
+	"github.com/valkey-io/valkey-go"
+	"github.com/valkey-io/valkey-go/valkeyotel"
+	"go.uber.org/zap"
+)
+
+// Open returns a client that connects on its own once Valkey is up.
+func Open(addr string, log *zap.Logger) (valkey.Client, error) {
+	client, err := valkey.NewClient(valkey.ClientOption{
+		InitAddress: []string{addr}, ForceSingleClient: true, DisableRetry: true,
+	})
+	if client == nil {
+		return nil, fmt.Errorf("creating valkey client: %w", err)
+	}
+	if err != nil {
+		log.Warn("valkey is not reachable yet", zap.Error(err))
+	}
+	// valkeyotel.NewClient drops the client when the first connection fails, and we start without Valkey.
+	return valkeyotel.WithClient(client), nil //nolint:staticcheck // see above
+}
+// Package config reads settings from environment variables over defaults written in code.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/go-viper/mapstructure/v2"
+	"github.com/knadh/koanf/providers/env/v2"
+	"github.com/knadh/koanf/v2"
+)
+
+const (
+	prefix   = "SCC_"
+	aiKeyEnv = "AI_API_KEY"
+)
+
+// Secret prints as [redacted] everywhere. Reveal is the only way to read it.
+type Secret struct{ value string }
+
+const redacted = "[redacted]"
+
+func NewSecret(value string) Secret            { return Secret{value: value} }
+func (s Secret) Reveal() string                { return s.value }
+func (s Secret) IsSet() bool                   { return s.value != "" }
+func (Secret) String() string                  { return redacted }
+func (Secret) GoString() string                { return redacted }
+func (Secret) Format(f fmt.State, _ rune)      { _, _ = f.Write([]byte(redacted)) }
+func (Secret) MarshalText() ([]byte, error)    { return []byte(redacted), nil }
+func (s *Secret) UnmarshalText(b []byte) error { s.value = string(b); return nil }
+
+// Base holds what api and worker share.
+type Base struct {
+	DatabaseURL  Secret `koanf:"database_url"`
+	ValkeyAddr   string `koanf:"valkey_addr"`
+	OTLPEndpoint string `koanf:"otlp_endpoint"`
+	InternalAddr string `koanf:"internal_addr"`
+	// Content rules must be the same in both processes, since both check texts.
+	ButtonURL      string   `koanf:"button_url"`
+	AllowedDomains []string `koanf:"allowed_domains"`
+}
+
+func baseDefaults() Base {
+	return Base{
+		ValkeyAddr:     "valkey:6379",
+		InternalAddr:   ":9090",
+		ButtonURL:      "https://magaza.example/sepet",
+		AllowedDomains: []string{"magaza.example"},
+	}
+}
+
+func (b Base) validate() []error {
+	var problems []error
+	if !b.DatabaseURL.IsSet() {
+		problems = append(problems, errors.New("SCC_DATABASE_URL is required"))
+	}
+	if b.ValkeyAddr == "" {
+		problems = append(problems, errors.New("SCC_VALKEY_ADDR is required"))
+	}
+	if len(b.AllowedDomains) == 0 {
+		problems = append(problems, errors.New("SCC_ALLOWED_DOMAINS needs at least one domain"))
+	}
+	return problems
+}
+
+// API holds the settings of cmd/api.
+type API struct {
+	Base          `koanf:",squash"`
+	HTTPAddr      string `koanf:"http_addr"`
+	LiveMode      bool   `koanf:"live_mode"`
+	WebhookSecret Secret `koanf:"webhook_secret"`
+	// AI requests allowed per minute.
+	OwnerRateLimit int `koanf:"owner_rate_limit"`
+	IPRateLimit    int `koanf:"ip_rate_limit"`
+}
+
+func LoadAPI(environ []string) (API, error) {
+	c := API{Base: baseDefaults(), HTTPAddr: ":8080", OwnerRateLimit: 10, IPRateLimit: 30}
+	problems := load(environ, &c)
+	problems = append(problems, c.validate()...)
+	if !c.WebhookSecret.IsSet() {
+		problems = append(problems, errors.New("SCC_WEBHOOK_SECRET is required"))
+	}
+	problems = append(problems, positive("SCC_OWNER_RATE_LIMIT", c.OwnerRateLimit), positive("SCC_IP_RATE_LIMIT", c.IPRateLimit))
+	return c, errors.Join(problems...)
+}
+
+// Worker holds the settings of cmd/worker.
+type Worker struct {
+	Base           `koanf:",squash"`
+	AIKey          Secret          `koanf:"AI_API_KEY"`
+	AIModel        string          `koanf:"ai_model"`
+	AIDailyBudget  float64         `koanf:"ai_daily_budget_usd"`
+	ProviderURL    string          `koanf:"provider_url"`
+	ProviderKey    Secret          `koanf:"provider_key"`
+	RetryWaits     []time.Duration `koanf:"retry_waits"`
+	ConsentToggler bool            `koanf:"consent_toggler"`
+}
+
+func LoadWorker(environ []string) (Worker, error) {
+	c := Worker{
+		Base:           baseDefaults(),
+		AIModel:        "claude-opus-5-6",
+		AIDailyBudget:  5,
+		ProviderURL:    "http://mock-provider:8090",
+		RetryWaits:     []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute},
+		ConsentToggler: true,
+	}
+	problems := load(environ, &c)
+	problems = append(problems, c.validate()...)
+	if !c.ProviderKey.IsSet() {
+		problems = append(problems, errors.New("SCC_PROVIDER_KEY is required"))
+	}
+	if c.AIDailyBudget <= 0 {
+		problems = append(problems, errors.New("SCC_AI_DAILY_BUDGET_USD must be positive"))
+	}
+	if len(c.RetryWaits) == 0 || slices.ContainsFunc(c.RetryWaits, func(d time.Duration) bool { return d <= 0 }) {
+		problems = append(problems, errors.New("SCC_RETRY_WAITS needs positive durations"))
+	}
+	return c, errors.Join(problems...)
+}
+
+// MockProvider holds the settings of cmd/mock-provider. Rates are between 0 and 1.
+type MockProvider struct {
+	HTTPAddr      string        `koanf:"http_addr"`
+	InternalAddr  string        `koanf:"internal_addr"`
+	OTLPEndpoint  string        `koanf:"otlp_endpoint"`
+	WebhookURL    string        `koanf:"webhook_url"`
+	WebhookSecret Secret        `koanf:"webhook_secret"`
+	ProviderKey   Secret        `koanf:"provider_key"`
+	RequestErrors float64       `koanf:"request_error_rate"`
+	RateLimited   float64       `koanf:"rate_limited_rate"`
+	PersonErrors  float64       `koanf:"person_error_rate"`
+	WebhookFaults float64       `koanf:"webhook_fault_rate"`
+	WebhookDelay  time.Duration `koanf:"webhook_delay"`
+	// The same seed repeats the same faults.
+	RandomSeed uint64 `koanf:"random_seed"`
+}
+
+func LoadMockProvider(environ []string) (MockProvider, error) {
+	c := MockProvider{
+		HTTPAddr:      ":8090",
+		InternalAddr:  ":9090",
+		WebhookURL:    "http://api:8080/webhooks",
+		RequestErrors: 0.02,
+		RateLimited:   0.02,
+		PersonErrors:  0.08,
+		WebhookFaults: 0.05,
+		WebhookDelay:  2 * time.Second,
+	}
+	problems := load(environ, &c)
+	if !c.WebhookSecret.IsSet() {
+		problems = append(problems, errors.New("SCC_WEBHOOK_SECRET is required"))
+	}
+	if !c.ProviderKey.IsSet() {
+		problems = append(problems, errors.New("SCC_PROVIDER_KEY is required"))
+	}
+	for name, rate := range map[string]float64{
+		"SCC_REQUEST_ERROR_RATE": c.RequestErrors, "SCC_RATE_LIMITED_RATE": c.RateLimited,
+		"SCC_PERSON_ERROR_RATE": c.PersonErrors, "SCC_WEBHOOK_FAULT_RATE": c.WebhookFaults,
+	} {
+		if rate < 0 || rate > 1 {
+			problems = append(problems, fmt.Errorf("%s must be between 0 and 1", name))
+		}
+	}
+	return c, errors.Join(problems...)
+}
+
+func positive(name string, n int) error {
+	if n <= 0 {
+		return fmt.Errorf("%s must be positive", name)
+	}
+	return nil
+}
+
+// load writes the environment over the defaults already in target and returns every problem.
+func load(environ []string, target any) []error {
+	k := koanf.New(".")
+	provider := env.Provider(".", env.Opt{
+		EnvironFunc: func() []string { return environ },
+		TransformFunc: func(name, value string) (string, any) {
+			switch {
+			case value == "":
+				return "", nil // an empty value means "not set"
+			case name == aiKeyEnv:
+				return aiKeyEnv, value
+			case strings.HasPrefix(name, prefix):
+				return strings.ToLower(strings.TrimPrefix(name, prefix)), value
+			default:
+				return "", nil
+			}
+		},
+	})
+	if err := k.Load(provider, nil); err != nil {
+		return []error{fmt.Errorf("reading environment: %w", err)}
+	}
+
+	err := k.UnmarshalWithConf("", target, koanf.UnmarshalConf{DecoderConfig: &mapstructure.DecoderConfig{
+		Result:           target,
+		TagName:          "koanf",
+		WeaklyTypedInput: true,
+		MatchName:        func(key, field string) bool { return key == field },
+		DecodeHook: mapstructure.ComposeDecodeHookFunc(
+			trimmedList,
+			mapstructure.StringToTimeDurationHookFunc(),
+			mapstructure.TextUnmarshallerHookFunc(),
+		),
+	}})
+	var problems []error
+	if err != nil {
+		problems = append(problems, fmt.Errorf("wrong setting value: %w", err))
+	}
+	known := settingNames(reflect.TypeOf(target).Elem())
+	for _, key := range k.Keys() {
+		// Only the worker reads the AI key, but it may be exported in the shell of the others.
+		if key != aiKeyEnv && !slices.Contains(known, key) {
+			problems = append(problems, fmt.Errorf("unknown setting %s%s", prefix, strings.ToUpper(key)))
+		}
+	}
+	return problems
+}
+
+func settingNames(t reflect.Type) []string {
+	var names []string
+	for field := range t.Fields() {
+		if field.Anonymous {
+			names = append(names, settingNames(field.Type)...)
+			continue
+		}
+		names = append(names, field.Tag.Get("koanf"))
+	}
+	return names
+}
+
+func trimmedList(from, to reflect.Type, data any) (any, error) {
+	text, ok := data.(string)
+	if !ok || from.Kind() != reflect.String || to.Kind() != reflect.Slice {
+		return data, nil
+	}
+	parts := strings.Split(text, ",")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return parts, nil
+}
+package domain
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	SMSOptOut   = " RET yaz 1234"
+	EmailOptOut = "Bu emailleri almak istemiyorsan aboneliğini buradan kapatabilirsin."
+
+	MaxSMSLength     = 160 // includes the opt-out text
+	MaxSubjectLength = 80
+
+	fallbackFirstName = "Değerli Müşterimiz"
+)
+
+// Brief is what the first AI call extracted from the prompt. The content call sees only this.
+type Brief struct {
+	Offer           string `json:"offer"`
+	DiscountPercent *int   `json:"discount_percent"`
+	Tone            string `json:"tone"`
+	Goal            string `json:"goal"`
+}
+
+// SMSContent is the SMS template without the opt-out text.
+type SMSContent struct {
+	Text string `json:"text"`
+}
+
+// EmailContent is the email template. Our own HTML layout renders these fields.
+type EmailContent struct {
+	Subject    string   `json:"subject"`
+	Heading    string   `json:"heading"`
+	Paragraphs []string `json:"paragraphs"`
+	ButtonText string   `json:"button_text"`
+}
+
+// Limits against absurd input. The content rules are stricter where it matters, but breaking those only
+// marks a text, while breaking these refuses it.
+const (
+	maxFieldLength = 5000
+	maxParagraphs  = 10
+)
+
+func checkSize(texts ...string) error {
+	for _, text := range texts {
+		if utf8.RuneCountInString(text) > maxFieldLength || strings.ContainsRune(text, 0) || !utf8.ValidString(text) {
+			return ErrInvalidRequest
+		}
+	}
+	return nil
+}
+
+func (s SMSContent) CheckSize() error { return checkSize(s.Text) }
+
+func (e EmailContent) CheckSize() error {
+	if len(e.Paragraphs) > maxParagraphs {
+		return ErrInvalidRequest
+	}
+	return checkSize(append([]string{e.Subject, e.Heading, e.ButtonText}, e.Paragraphs...)...)
+}
+
+type Severity string
+
+const (
+	SeverityError   Severity = "error"
+	SeverityWarning Severity = "warning"
+)
+
+const (
+	IssueTooLong         = "too_long"
+	IssueEmpty           = "empty"
+	IssueUnknownVariable = "unknown_variable"
+	IssueLinkNotAllowed  = "link_not_allowed"
+	IssueDiscountChanged = "discount_changed"
+)
+
+// Issue is one problem of a text. Issues are computed on every read and never stored.
+type Issue struct {
+	Field    string   `json:"field"`
+	Code     string   `json:"code"`
+	Severity Severity `json:"severity"`
+}
+
+// ContentPolicy holds the settings the content checks depend on.
+type ContentPolicy struct {
+	AllowedDomains []string
+}
+
+// Check returns every problem of the SMS text.
+func (s SMSContent) Check(brief *Brief, policy ContentPolicy) []Issue {
+	c := checker{brief: brief, policy: policy}
+	c.text("text", s.Text, false)
+	c.length("text", s.Text+SMSOptOut, MaxSMSLength)
+	return c.issues
+}
+
+// Check returns every problem of the email fields.
+func (e EmailContent) Check(brief *Brief, policy ContentPolicy) []Issue {
+	c := checker{brief: brief, policy: policy}
+	c.text("subject", e.Subject, false)
+	c.length("subject", e.Subject, MaxSubjectLength)
+	c.text("heading", e.Heading, true)
+	if len(e.Paragraphs) == 0 {
+		c.add("paragraphs", IssueEmpty, SeverityError)
+	}
+	for i, paragraph := range e.Paragraphs {
+		c.text(fmt.Sprintf("paragraphs.%d", i), paragraph, true)
+	}
+	c.text("button_text", e.ButtonText, true)
+	return c.issues
+}
+
+// HasErrors tells whether any issue blocks the launch.
+func HasErrors(issues []Issue) bool {
+	return slices.ContainsFunc(issues, func(i Issue) bool { return i.Severity == SeverityError })
+}
+
+type checker struct {
+	brief  *Brief
+	policy ContentPolicy
+	issues []Issue
+}
+
+func (c *checker) add(field, code string, severity Severity) {
+	c.issues = append(c.issues, Issue{Field: field, Code: code, Severity: severity})
+}
+
+func (c *checker) length(field, value string, limit int) {
+	if utf8.RuneCountInString(value) > limit {
+		c.add(field, IssueTooLong, SeverityError)
+	}
+}
+
+func (c *checker) text(field, value string, allowsVariables bool) {
+	if strings.TrimSpace(value) == "" {
+		c.add(field, IssueEmpty, SeverityError)
+		return
+	}
+	if hasUnknownVariable(value, allowsVariables) {
+		c.add(field, IssueUnknownVariable, SeverityError)
+	}
+	if hasForbiddenLink(value, c.policy.AllowedDomains) {
+		c.add(field, IssueLinkNotAllowed, SeverityError)
+	}
+	if hasOtherDiscount(value, c.brief) {
+		c.add(field, IssueDiscountChanged, SeverityWarning)
+	}
+}
+
+var knownVariables = strings.NewReplacer("{{first_name}}", "", "{{last_name}}", "")
+
+func hasUnknownVariable(value string, allowsVariables bool) bool {
+	if allowsVariables {
+		value = knownVariables.Replace(value)
+	}
+	return strings.Contains(value, "{{") || strings.Contains(value, "}}") || strings.Contains(value, "{%")
+}
+
+// Phones and mail programs turn more than well-formed URLs into links, so every address anywhere in the
+// text counts, not one per word. A host needs a last label that starts with a letter: "15.000" and
+// "1.299TL" are not links.
+var (
+	hostPattern = regexp.MustCompile(`[\p{L}\p{M}\d_-]+(?:\.[\p{L}\p{M}\d_-]+)*\.\p{L}[\p{L}\p{M}\d-]+`)
+	ipPattern   = regexp.MustCompile(`\d{1,3}(?:\.\d{1,3}){3}`)
+	portPattern = regexp.MustCompile(`:\d*$`)
+	hostOnly    = regexp.MustCompile(`^[\p{L}\p{M}\d-]+(?:\.[\p{L}\p{M}\d-]+)*$`)
+)
+
+func hasForbiddenLink(value string, allowed []string) bool {
+	value = foldLookalikes(value)
+	isForbidden := func(host string) bool {
+		host = strings.ToLower(host)
+		return !hostOnly.MatchString(host) || !slices.ContainsFunc(allowed, func(domain string) bool {
+			return host == domain || strings.HasSuffix(host, "."+domain)
+		})
+	}
+	if ipPattern.MatchString(value) || slices.ContainsFunc(hostPattern.FindAllString(value, -1), isForbidden) {
+		return true
+	}
+	// Addresses such as http://2130706433 or http://evil%2ecom have no visible host name.
+	parts := strings.Split(value, "//")
+	for i, rest := range parts[1:] {
+		before := strings.ToLower(parts[i])
+		if !strings.HasSuffix(before, "https:") && !strings.HasSuffix(before, "http:") {
+			return true
+		}
+		if end := strings.IndexFunc(rest, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune("/?#", r) }); end >= 0 {
+			rest = rest[:end]
+		}
+		if isForbidden(portPattern.ReplaceAllString(strings.TrimRight(rest, `.,;:!?()[]"'`), "")) {
+			return true
+		}
+	}
+	return false
+}
+
+// foldLookalikes undoes what browsers undo before they open an address: full-width letters, other
+// dots and invisible characters.
+func foldLookalikes(value string) string {
+	const fullWidthFirst, fullWidthLast, distance = '\uFF01', '\uFF5E', 0xFEE0
+	return strings.Map(func(r rune) rune {
+		if r >= fullWidthFirst && r <= fullWidthLast {
+			r -= distance
+		}
+		switch {
+		case r == '\\': // browsers read it as a slash
+			return '/'
+		case r == '\u3002' || r == '\uFF61' || r == '\u2024':
+			return '.'
+		case unicode.Is(unicode.Cf, r) || r == '\u00AD':
+			return -1
+		default:
+			return r
+		}
+	}, value)
+}
+
+var discountPattern = regexp.MustCompile(`(?i)(?:%\s?|yüzde\s+)(\d{1,3})|(\d{1,3})\s?%`)
+
+func hasOtherDiscount(value string, brief *Brief) bool {
+	for _, match := range discountPattern.FindAllStringSubmatch(value, -1) {
+		percent, err := strconv.Atoi(match[1] + match[2])
+		if err != nil || brief == nil || brief.DiscountPercent == nil || *brief.DiscountPercent != percent {
+			return true
+		}
+	}
+	return false
+}
+
+// Variables returns the values for one person. The fallback keeps the greeting readable.
+func Variables(firstName, lastName string) map[string]string {
+	if strings.TrimSpace(firstName) == "" {
+		firstName = fallbackFirstName
+	}
+	return map[string]string{"first_name": firstName, "last_name": lastName}
+}
+
+// HasUnresolvedVariable reports template variables we have no value for. Launch already rejects such
+// texts; this is the last guard before a message leaves.
+func HasUnresolvedVariable(parts ...string) bool {
+	return slices.ContainsFunc(parts, func(p string) bool { return hasUnknownVariable(p, true) })
+}
+testdata/
+accepted.json  24B
+error-person.json  97B
+error-request.json  88B
+query-page-1.json  217B
+query-page-2.json  208B
+send-email.json  324B
+send-sms.json  501B
+signature.json  166B
+webhook.json  502B
+cat: internal/contract/*.go: The filename, directory name, or volume label syntax is incorrect. (os error 123)
+// Command mock-provider imitates an SMS and email provider.
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"smart-campaign-composer/internal/infrastructure/bootstrap"
+	"smart-campaign-composer/internal/infrastructure/config"
+	"smart-campaign-composer/internal/infrastructure/telemetry"
+	"smart-campaign-composer/internal/mockprovider"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.LoadMockProvider(os.Environ())
+	if err != nil {
+		return err
+	}
+	ctx, stop := bootstrap.SignalContext()
+	defer stop()
+	tel, err := telemetry.Setup(ctx, "mock-provider", cfg.OTLPEndpoint, os.Stdout)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tel.Close(ctx) }()
+	stopInternal, err := bootstrap.StartInternal(ctx, cfg.InternalAddr, tel.Metrics, nil)
+	if err != nil {
+		return err
+	}
+	defer stopInternal()
+	return bootstrap.Run(ctx, mockprovider.New(cfg, tel.Log).Run)
+}
+compose.yaml:58:  mock-provider:
+compose.yaml-59-    <<: *app
+compose.yaml:60:    command: mock-provider
+compose.yaml-61-    environment:
+compose.yaml-62-      SCC_OTLP_ENDPOINT: http://otel-lgtm:4318
+compose.yaml-63-      SCC_WEBHOOK_SECRET: ${SCC_WEBHOOK_SECRET:-local-webhook-secret}
+compose.yaml-64-      SCC_PROVIDER_KEY: ${SCC_PROVIDER_KEY:-local-provider-key}
+compose.yaml-65-      SCC_REQUEST_ERROR_RATE: ${SCC_REQUEST_ERROR_RATE:-}
+compose.yaml-66-      SCC_RATE_LIMITED_RATE: ${SCC_RATE_LIMITED_RATE:-}
+compose.yaml-67-      SCC_PERSON_ERROR_RATE: ${SCC_PERSON_ERROR_RATE:-}
+compose.yaml-68-      SCC_WEBHOOK_FAULT_RATE: ${SCC_WEBHOOK_FAULT_RATE:-}
+compose.yaml-69-      SCC_WEBHOOK_DELAY: ${SCC_WEBHOOK_DELAY:-}
+compose.yaml-70-      SCC_RANDOM_SEED: ${SCC_RANDOM_SEED:-}
+compose.yaml-71-
+compose.yaml-72-  postgres:
+compose.yaml-73-    image: postgres:18.7-alpine
+compose.yaml-74-    restart: unless-stopped
+compose.yaml-75-    environment: { POSTGRES_USER: scc, POSTGRES_PASSWORD: scc, POSTGRES_DB: scc }
+compose.yaml-76-    volumes: ["postgres:/var/lib/postgresql"]
+compose.yaml-77-    healthcheck:
+compose.yaml-78-      # Over TCP: the first start answers on the socket before it is ready.
+compose.yaml-79-      test: pg_isready -h 127.0.0.1 -U scc
+compose.yaml-80-      interval: 1s
+compose.yaml-81-      retries: 60
+compose.yaml-82-
+compose.yaml-83-  valkey:
+compose.yaml-84-    image: valkey/valkey:9.2.2
+compose.yaml-85-    restart: unless-stopped
+# Kanal başına tek zincir, tur başına tek kampanya
+
+Her kanalda aynı anda tek bir River gönderim işi çalışır. Her tur tek kampanyanın en fazla 100 kişisini gönderir, kampanyalar turları sırayla alır.
+
+Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D19.
+
+## Elenen seçenekler
+
+- Farklı kampanyaların kişilerini aynı istekte göndermek (önceki tasarım): 10 kişilik 10 kampanya tek turda giderdi. Twilio'nun toplu isteği tek içerik aldığı için bırakıldı. Karşılığında küçük kampanyalar birer tur harcar.
+- Tekrarları bütün ilk gönderimler bitince yapmak: küçük kampanyada telefon henüz açılmamıştır, bir milyon kişilik kampanyada kişi 3 saat bekler, kanal hiç boşalmazsa hiç denenmez. Toplam süre de kısalmaz, yalnızca sıra değişir.
+- Tekrarları ilk gönderimlerle aynı öncelikte seçmek: sürekli hata alan 50 kişi turun yarısını alabilir.
+- Tekrarlar için ayrı kolon ve ayrı istek: deneme sayısı ve `next_attempt_at` yeterlidir.
+- Kampanya başına ayrı zincir: kanal limiti için zincirlerin yine ortak sıra alması gerekir, kazancı yoktur.
+- Hiç kapanmayan döngü: zaman aşımına takılır ve worker'ın düzgün kapanmasını zorlaştırır.
+- Sayaçları ayrı River işiyle artırmak: iş iki kez çalışırsa sayaç iki kez artar.
+- Sırayı kampanyaya göre değil geliş zamanına göre vermek: bir milyon kişilik kampanya kanalı yaklaşık 3 saat tutar.
+- Birkaç batch'in sonucunu bellekte biriktirip yazmak: 10 batch biriktirip çökülürse 100 yerine 1.000 kişi "belki gitti" durumuna düşer. Azalttığı yük zaten küçüktür. `sending` yazımı da ertelenemez, yoksa çökmeden sonra mesajın gitmiş olabileceği bilinemez.
+
+## Ölçüm
+
+Postgres 17, 1 milyon satır, tek bağlantı, 10-15 saniyelik tek çalıştırma, başka yük yok. Süreye `sending`, sonuç ve sayaç yazımı dahildir; kampanya seçimi ve izin sorgusu dahil değildir.
+
+| Yazma | Süre | Kapasite |
+|---|---|---|
+| 100 kişi birlikte | 100 mesaj için 6,9 ms | yaklaşık 14.500 mesaj/sn |
+| Tek tek | 1 mesaj için 5,4 ms | yaklaşık 186 mesaj/sn |
+
+Limit nedeniyle kanal başına saniyede yaklaşık bir batch yazılır. İki kanal birlikte saniyede yaklaşık 14 ms yazma eder.

@@ -1,0 +1,420 @@
+=== 0001-davranis-verisi-jsonb.md
+ 1 │ # Davranış verisi olay başına tek satırda, JSONB ile tutulur
+ 2 │ 
+ 3 │ Müşteri davranışlarının özellikleri önceden bilinmez ve AI beklenmedik özellikleri sorgulayan kurallar üretir. Olayın bütün özellikleri tek satırdaki JSONB alanındadır; izinli özellikler tek bir Go katalogundadır. Sorgu olayları bir kez okur ve kuralın bütün koşullarını birlikte sayar.
+ 4 │ 
+ 5 │ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D1, D2. Önceki karar key-value idi, 27 Aralık 2026'da değişti.
+ 6 │ 
+ 7 │ ## Elenen seçenekler
+ 8 │ 
+ 9 │ - **Özellik başına bir satır (key-value, önceki karar):** Tek özellikli filtrede daha hızlıdır. Ancak aynı olayın kategorisi ve fiyatı ayrı satırlarda olduğu için her koşul tabloya yeniden gider. Üç index ister ve diskte üç kattan fazla yer tutar.
+10 │ - **JSONB, ama koşul başına ayrı alt sorgu:** Küçük kuralda biraz daha hızlıdır, büyük kuralda koşul sayısıyla birlikte yavaşlar.
+11 │ - **Sayım ve son kontrol için iki farklı SQL:** Zamanla ayrışabilir; ekranda sayılan kişi son kontrolde sebepsiz `skipped` olur.
+12 │ - **`category` ve `amount` gibi sabit kolonlar:** Yeni veri tiplerini taşıyamaz.
+13 │ - **"Son 30 günde 3 kez" gibi hazır özet değerler:** Her gün eskir ve farklı bir zaman aralığını yanıtlayamaz.
+14 │ - **Ayrı bir `event_definitions` tablosu:** Aynı bilgi için ikinci bir yer oluştururdu.
+15 │ 
+16 │ ## Ölçüm
+17 │ 
+18 │ 27 Aralık 2026, Postgres 18.7, 10.000 müşteri, 300.000 olay, tek bağlantı, veri cache'te, tek çalıştırma. Üç yöntem de aynı sayıda kişiyi seçti. Kod: `research/postgres-schema` branch'i.
+19 │ 
+20 │ | Bütün kitleyi sayma, grup × koşul | Key-value | JSONB, koşul başına alt sorgu | JSONB, tek geçiş (seçilen) |
+21 │ |---|---|---|---|
+22 │ | Case'teki İstanbul örneği | 17 ms | 11 ms | 23 ms |
+23 │ | 3×3 | 757 ms | 296 ms | 72 ms |
+24 │ | 5×5 | 2,7 sn | 784 ms | 133 ms |
+25 │ | 10×10 (izin verilen en büyük) | 3 sn'de bitmedi | 2,6 sn | 162 ms |
+26 │ 
+27 │ | Son kontrol, 100 kişi | Key-value, müşteri index'i eklenmiş | JSONB, tek geçiş |
+28 │ |---|---|---|
+29 │ | İstanbul örneği | 0,2 ms | 0,4 ms |
+30 │ | 3×3 | 2,0 ms | 2,9 ms |
+31 │ | 10×10 | 10,8 ms | 4,8 ms |
+32 │ 
+33 │ Müşteriyle başlayan index olmadan key-value son kontrolü 3×3 kuralda 123 ms sürdü ve 50 ms'lik geç kalma payını aştı. Toplam disk: key-value 179 MB, JSONB 52 MB.
+34 │ 
+35 │ **Üretim kodu** (27 Aralık 2026, seed'in 56.288 olayı, ısınmış cache): 10×10 kuralın iki kanal, kapalı adres nedenleri ve farklı kişi sayısıyla birlikte sayımı 130 ms, ilk çalıştırma 219 ms. Araştırmadaki 162 ms ile uyumludur; olay sayısı farklı olduğundan birebir karşılaştırılamaz. Test: `TestAudience_BiggestRuleIsFastEnough`.
+36 │ 
+37 │ **Eski ölçüm** (Postgres 17, 3 milyon olay, yalnızca filtre): tek özellikte key-value 1,4 ms, alana özel index'li JSONB 5 ms; aynı olayda iki özellikte 18 ms'ye karşı 4 ms. Önceki karar ilk satıra dayanıyordu; çok koşullu kurallar o zaman denenmemişti.
+38 │ 
+39 │ ## Bedeli
+40 │ 
+41 │ - Değerin tipini veritabanı değil, yazarken Go kataloğu garanti eder.
+42 │ - Bütün kitle sayılırken zaman aralığındaki olaylar okunur, süre olay sayısıyla artar. 300.000 olaydan fazlası ve soğuk cache ölçülmedi. Yavaşlarsa özellik başına değil, tek bir `(behavior_type, occurred_at)` index'i denenir.
+=== 0002-kampanya-basina-tek-template.md
+ 1 │ # AI kampanya başına tek template üretir
+ 2 │ 
+ 3 │ Metni AI bir kez üretir, kişiselleştirmeyi backend yapar. Uzunluk onay anında kesin bilinsin diye SMS metninde ve email konusunda kişiye özel değişken yoktur.
+ 4 │ 
+ 5 │ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D6, D7.
+ 6 │ 
+ 7 │ ## Elenen seçenekler
+ 8 │ 
+ 9 │ - Kullanıcı başına çağrı pahalıdır ve onaylanamaz. Kullanıcı grubu başına template sonradan eklenebilir.
+10 │ - Değişkene izin verip kitledeki en uzun isimle kontrol etmek. Gereksiz karmaşıktır.
+=== 0003-prompt-injection-savunmasi.md
+1 │ # Prompt injection için ayrı bir AI kontrolü yoktur
+2 │ 
+3 │ Prompt kontrolü atlatılabilir. Bu yüzden savunma, atlatıldığında yapılabilecekleri sınırlar: AI'ın yetkisi yoktur, çıktısı doğrulanır ve gönderim insan onayı ister.
+4 │ 
+5 │ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D12.
+6 │ 
+7 │ ## Elenen seçenekler
+8 │ 
+9 │ - Ayrı bir "prompt güvenli mi" AI çağrısı. Ek maliyettir ve o da kandırılabilir.
+=== 0004-llm-katmani-bifrost.md
+ 1 │ # LLM çağrıları süreç içindeki Bifrost ile yapılır
+ 2 │ 
+ 3 │ Bütün modeller tek formatta çağrılmalı ve retry yalnızca bizim kodumuzda olmalıdır. Bifrost bunu ek servis olmadan sağlar.
+ 4 │ 
+ 5 │ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D35.
+ 6 │ 
+ 7 │ ## Elenen seçenekler
+ 8 │ 
+ 9 │ - LiteLLM: en yaygın olanıdır (65.747 yıldız) ama ayrı bir Python servisidir. Bifrost denemesi başarısız olursa yedek plandır.
+10 │ - any-llm-go: çok daha az kullanılır ve altındaki SDK'nın retry'ını kapatan bir ayar bulunamadı.
+11 │ - Resmi Anthropic SDK: yalnızca Claude'u destekler.
+12 │ 
+13 │ ## Kurulum notu
+14 │ 
+15 │ Bifrost v1.21.0 yalnızca kendi `mcp-go` fork'uyla derlenir ve `replace` satırı bağımlı projeye geçmez. Bu yüzden aynı satır bizim `go.mod` dosyamızda da vardır; Bifrost güncellenince birlikte güncellenmelidir.
+=== 0005-river-secildi-nats-cikarildi.md
+ 1 │ # Arka plan işleri River'dadır, NATS kullanılmaz
+ 2 │ 
+ 3 │ Kampanya durumu ile iş birlikte kaydedilmelidir. River bunu uygulamanın kendi Postgres'inde yapar; NATS aynı güvence için outbox isterdi.
+ 4 │ 
+ 5 │ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D15, D16.
+ 6 │ 
+ 7 │ ## Elenen seçenekler
+ 8 │ 
+ 9 │ - Kendi outbox'ımız: River'ın hazır verdiğini yeniden yazmak olurdu.
+10 │ - asynq: Redis uyumlu ayrı bir servis ister ve iş, kampanya durumuyla aynı transaction'da yazılamaz.
+11 │ - NATS'ta kanal başına kuyruk: tekrar teslim ve gecikmeli deneme hazır gelirdi. Ama mesaj sayısına göre hız limiti bulunamadı (D20), izin ve tekillik için Postgres'e yine gidilirdi ve iki kuyruğu eşit tutmak ek iş olurdu.
+12 │ - `deliveries` tablosunu kaldırıp kişi kaydını River işinde tutmak: mümkündür, çünkü biten işlerin [saklama süresi ayarlanabilir](https://riverqueue.com/docs/maintenance-services). Ama her kişi yine ayrı iş olur ve toplu gönderim ile eşit pay kaybedilir.
+13 │ - Kendi kuyruğumuzu `deliveries` üzerinde yazmak: sahiplenme, süre takibi ve çökeni kurtarma kodunu biz yazardık. Bunları River hazır verir.
+14 │ 
+15 │ ## NATS neden çıkarıldı
+16 │ 
+17 │ - Yalnızca üç haber taşıyordu: kampanya başladı, durum değişti, sayılar değişti. Kişiler zaten `deliveries` tablosundaydı.
+18 │ - Postgres'e yazıp sonra NATS'a yollamak arada çökmeye açıktır. Bunu önlemek için outbox yine gerekirdi.
+19 │ - Olayları tek bir uygulama dinliyor. Bir servis, iletici kodu ve "NATS kapalı" senaryosu karşılığında kazanç yoktu.
+20 │ 
+21 │ ## Neden her kişi ayrı bir River işi değil
+22 │ 
+23 │ 5.000 mesaj 5.000 iş yerine yaklaşık 50 iş olur. Limit 100 mesajda bir sorguyla korunur ve provider'ın toplu gönderimi kullanılır.
+24 │ 
+25 │ ## Yeniden değerlendirilir
+26 │ 
+27 │ Olayları başka bağımsız servisler de dinlemeye başlarsa veya hacim Postgres'i zorlarsa.
+=== 0006-kisi-kaydi-deliveries.md
+ 1 │ # Kişi kaydı `deliveries` tablosundadır
+ 2 │ 
+ 3 │ Çökmeden sonra kime gönderildiğini bilmek için kişi bazlı kayıt gerekir. Ekran bu tabloyu değil, aynı transaction'da güncellenen sayaçları okur.
+ 4 │ 
+ 5 │ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D17.
+ 6 │ 
+ 7 │ ## Elenen seçenekler
+ 8 │ 
+ 9 │ - Yalnızca batch aralıkları ve sayaçlar: yarım kalan batch'te çift gönderime yol açar.
+10 │ - Cache'te günlük: sayaçla aynı transaction'da yazılamaz ve silinirse bilgi kaybolur. Valkey bu yüzden asıl kayıt değildir, yalnızca kabul kaydını tutar (D22).
+11 │ - Ekran bildirimini River işiyle yollamak: işi `worker` çalıştırır, tarayıcının açık bağlantısı ise `api` sürecindedir. Sayaçları `api` okur (D26).
+=== 0007-temporal-kullanilmaz.md
+ 1 │ # Temporal kullanılmaz
+ 2 │ 
+ 3 │ Temporal çökme sonrası devamı ve adım geçmişini hazır verir. Gönderim akışı kısa olduğu ve zor kısımları yine bizde kaldığı için ek sunucusuna değmez.
+ 4 │ 
+ 5 │ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D39.
+ 6 │ 
+ 7 │ ## Neden seçilmedi
+ 8 │ 
+ 9 │ - [Hız limiti](https://docs.temporal.io/develop/worker-tuning-reference) mesajı değil, başlatılan görevi sayar.
+10 │ - Worker gönderip bildirmeden çökerse [görev tekrar çalışır](https://docs.temporal.io/activity-definition). Etiketle sorgu yine gerekir.
+11 │ - Tamamlanan adımın sonucu saklanır. İzin kontrolü ayrı adım olursa, gönderme tekrarlanırken eski "evet" geçerli kalır ve izinsiz mesaj gider. Kontrol ile gönderme aynı adımda olmalıdır; River'da da aynısı yapılır.
+12 │ - İşi kampanya durumuyla aynı transaction'da başlatma, izin kontrolü, tekillik ve sayaçlar yine bizde kalır.
+13 │ 
+14 │ ## Bedeli olurdu
+15 │ 
+16 │ Ek sunucu ve veritabanları, [workflow başına 51.200 olay sınırı](https://docs.temporal.io/self-hosted-guide/defaults), workflow kodunda sürümleme ve ikinci bir retry katmanı.
+17 │ 
+18 │ ## Yeniden değerlendirilir
+19 │ 
+20 │ Zamanlanmış gönderim, durdurup sürdürme veya çok adımlı müşteri akışları kapsama girerse. Karar dokümana dayanır, deneme yapılmadı.
+=== 0008-kanal-basina-tek-zincir.md
+ 1 │ # Kanal başına tek zincir, tur başına tek kampanya
+ 2 │ 
+ 3 │ Her kanalda aynı anda tek bir River gönderim işi çalışır. Her tur tek kampanyanın en fazla 100 kişisini gönderir, kampanyalar turları sırayla alır.
+ 4 │ 
+ 5 │ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D19.
+ 6 │ 
+ 7 │ ## Elenen seçenekler
+ 8 │ 
+ 9 │ - Farklı kampanyaların kişilerini aynı istekte göndermek (önceki tasarım): 10 kişilik 10 kampanya tek turda giderdi. Twilio'nun toplu isteği tek içerik aldığı için bırakıldı. Karşılığında küçük kampanyalar birer tur harcar.
+10 │ - Tekrarları bütün ilk gönderimler bitince yapmak: küçük kampanyada telefon henüz açılmamıştır, bir milyon kişilik kampanyada kişi 3 saat bekler, kanal hiç boşalmazsa hiç denenmez. Toplam süre de kısalmaz, yalnızca sıra değişir.
+11 │ - Tekrarları ilk gönderimlerle aynı öncelikte seçmek: sürekli hata alan 50 kişi turun yarısını alabilir.
+12 │ - Tekrarlar için ayrı kolon ve ayrı istek: deneme sayısı ve `next_attempt_at` yeterlidir.
+13 │ - Kampanya başına ayrı zincir: kanal limiti için zincirlerin yine ortak sıra alması gerekir, kazancı yoktur.
+14 │ - Hiç kapanmayan döngü: zaman aşımına takılır ve worker'ın düzgün kapanmasını zorlaştırır.
+15 │ - Sayaçları ayrı River işiyle artırmak: iş iki kez çalışırsa sayaç iki kez artar.
+16 │ - Sırayı kampanyaya göre değil geliş zamanına göre vermek: bir milyon kişilik kampanya kanalı yaklaşık 3 saat tutar.
+17 │ - Birkaç batch'in sonucunu bellekte biriktirip yazmak: 10 batch biriktirip çökülürse 100 yerine 1.000 kişi "belki gitti" durumuna düşer. Azalttığı yük zaten küçüktür. `sending` yazımı da ertelenemez, yoksa çökmeden sonra mesajın gitmiş olabileceği bilinemez.
+18 │ 
+19 │ ## Ölçüm
+20 │ 
+21 │ Postgres 17, 1 milyon satır, tek bağlantı, 10-15 saniyelik tek çalıştırma, başka yük yok. Süreye `sending`, sonuç ve sayaç yazımı dahildir; kampanya seçimi ve izin sorgusu dahil değildir.
+22 │ 
+23 │ | Yazma | Süre | Kapasite |
+24 │ |---|---|---|
+25 │ | 100 kişi birlikte | 100 mesaj için 6,9 ms | yaklaşık 14.500 mesaj/sn |
+26 │ | Tek tek | 1 mesaj için 5,4 ms | yaklaşık 186 mesaj/sn |
+27 │ 
+28 │ Uygulamanın kendisiyle ölçüm (2026-12-27): Postgres 18.7, varsayılan ayarlar, Docker Desktop. 1 milyon müşteri, tek kampanyada 1 milyon gönderim, 2 milyon davranış, üç koşullu kural. 23 tur, her turda 100 kişi.
+29 │ 
+30 │ | Adım | Ortanca | En uzun |
+31 │ |---|---|---|
+32 │ | Kampanya ve kişi seçimi | 2,6 ms | 3,6 ms |
+33 │ | Sıra alma | 2,6 ms | 3,1 ms |
+34 │ | Son kontrol (izin, adres, kural) ve `sending` yazımı | 9,9 ms | 19,8 ms |
+35 │ | Sonuç, sayaç ve sonraki iş | 10,9 ms | 12,0 ms |
+36 │ | **Bütün batch** | **26,0 ms** | **36,7 ms** |
+37 │ 
+38 │ Limit nedeniyle kanal başına saniyede yaklaşık bir batch yazılır. İki kanal birlikte saniyede yaklaşık 14 ms yazma eder.
+=== 0009-hiz-limiti-postgreste.md
+ 1 │ # Hız limiti Postgres'teki tek satırdadır
+ 2 │ 
+ 3 │ Saniyede 100 mesaj sınırı worker sayısından bağımsız olmalı ve gönderme anında uygulanmalıdır. Kanal başına tek satır ve tek sorgu bunu sağlar.
+ 4 │ 
+ 5 │ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D20.
+ 6 │ 
+ 7 │ ## Elenen seçenekler
+ 8 │ 
+ 9 │ - Limiti Valkey'de tutmak: aynı algoritma gerekir. Kanal başına saniyede yaklaşık 1 sorgu olduğu için Valkey'in hızı fayda sağlamaz. Valkey AI akışı için zaten vardır, ama limit ona bağlanırsa Valkey kesintisi gönderimi de durdurur; kalıcı kayıt açılmazsa yeniden başlayınca sıra bilgisi silinir.
+10 │ - Claim anında saymak: worker aldığı mesajları geç gönderirse iki batch aynı saniyeye denk gelir.
+11 │ - Her işin kendi zamanlayıcısını bellekte tutması: iki iş aynı kanala gönderirse saniyede 200 mesaj çıkar.
+12 │ - NATS'ın ayarları: [`RateLimit`](https://pkg.go.dev/github.com/nats-io/nats.go/jetstream) saniyedeki biti, [`MaxAckPending`](https://docs.nats.io/learn/jetstream/worker-pool) aynı anda işlenen mesajı sınırlar. İkisi de saniyedeki mesaj sayısı değildir.
+13 │ - River'ın ayarları: `MaxWorkers` aynı anda çalışan işi sınırlar. Dokümanında saniyelik limit bulunamadı.
+14 │ - Temporal'ın kuyruk limiti: işin worker'a verildiği anı sınırlar, mesajın gönderildiği anı değil (D39).
+15 │ 
+16 │ ## Ölçüm
+17 │ 
+18 │ Postgres 17, 10 eşzamanlı worker, 0-800 ms rastgele gecikme, yaklaşık 33 saniyelik tek çalıştırma.
+19 │ 
+20 │ | Tasarım | Herhangi bir 1 saniyede en fazla |
+21 │ |---|---|
+22 │ | Geç kalma kontrolü yok | 200 mesaj |
+23 │ | Geç kalan sırasını bırakır | 100 mesaj |
+=== 0010-retry-ve-belirsiz-sonuc.md
+ 1 │ # Belirsiz sonuçta son sözü provider söyler
+ 2 │ 
+ 3 │ Retry davranışı hata türüne göre değişir: sorun kişideyse kişinin hakkı azalır, kanaldaysa kimsenin hakkı yanmaz. Mesajın gidip gitmediği bilinmiyorsa sırayla Postgres'e, Valkey'deki kabul kaydına ve provider'a bakılır.
+ 4 │ 
+ 5 │ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D21, D22, D44, D45.
+ 6 │ 
+ 7 │ ## Hata sınıflarında elenen seçenekler
+ 8 │ 
+ 9 │ - 503'te kişinin deneme hakkını düşürmek (önceki tasarım): uzun kesintide numarası sağlam kişiler `failed` olurdu.
+10 │ - Kişi hatasını 30 saniye içinde 5 kez denemek (önceki tasarım): kapalı telefon bu sürede açılmaz, denemeler boşa gider.
+11 │ - Tümü 400 alan batch'i ikiye bölerek hatalıyı aramak (önceki tasarım): yaklaşık 14 istek ve kanalda yaklaşık 15 saniye demektir. Twilio hatada kişinin sırasını döndüğü için gerekmez.
+12 │ - Geciken email'i bizim tekrar etmemiz: Twilio zaten dener, aynı email iki kez gidebilir.
+13 │ - Mesaja süre sınırı koymamak (önceki tasarım): kesinti hakkı yakmadığı için sınır olmazsa mesaj günler sonra gidebilir.
+14 │ 
+15 │ ## İptal ve adres kapatmada elenen seçenekler
+16 │ 
+17 │ - Durdur, Devam et ve Bitir (önceki tasarım): karar bekleyen kanal, 24 saatlik karar süresi, süre kaydırma ve eski isteğin yeni durdurmayı kaldırması gibi durumlar getirir. Kimsesi kalmamış durdurulmuş kanal devam ettirilince hiç kapanmazdı. Tek ve kesin iptal yeterlidir.
+18 │ - Art arda 5 içerik reddinde iptal etmek: ret kişiye özel olabilir. Batch'teki herkesin aynı nedenle reddedilmesi beklenir.
+19 │ - Teslim olsa da batch'in tamamı reddedilince iptal etmek: son turda tek başına kalan kişinin reddi, geri alınamayacak biçimde bütün kanalı kapatırdı.
+20 │ - Sistemin hiç iptal etmemesi: metin herkes için reddediliyorsa kalan bütün istekler boşa gider.
+21 │ - Süren kampanyanın metnini düzeltmek: aynı kampanyada farklı mesajlar gitmiş olur. Pazarlamacı yeni kampanya açar.
+22 │ - Her kalıcı hatada adresi hemen kapatmak: 30005 kesin değildir, sağlam numara kaybedilebilir.
+23 │ - Kapalı adresi tek tek elle açmak: müşteri ekranı gerekir. Kampanya anahtarı aynı ihtiyacı karşılar.
+24 │ 
+25 │ ## Belirsiz sonuçta elenen seçenekler
+26 │ 
+27 │ - Cache'i tek koruma yapmak: cache silinirse gitmiş mesaj "gitmedi" görünür ve ikinci kez gider. Bu yüzden Valkey'deki kayıt yalnızca varsa kanıt sayılır.
+28 │ - Kabulü yalnızca Postgres'e yazmak: Provider yanıt verip Postgres yazması başarısız olursa bilgi kaybolur.
+29 │ - Kaydı kişi kimliğiyle saklamak: eski denemenin kaydı yenisinin sanılabilir. Anahtar `batch_id`'dir.
+30 │ - Valkey yazmasını beklemek: Valkey yavaşlarsa gönderim de yavaşlar.
+31 │ - Mock'ta aynı mesajı tekilleştirmek (önceki tasarım): Twilio dokümanlarında karşılığı bulunamadı; gerçekte olmayan bir güvenceye dayanmış olurduk.
+32 │ 
+33 │ ## Kabul kaydının kapatmadığı an
+34 │ 
+35 │ İstek yoldayken, yanıt gelmeden çökülürse kabul hiçbir yere yazılmamıştır. Goroutine yazmayı bitirmeden süreç ölürse de kayıt oluşmaz. İki durumda da provider'a sorulur.
+=== 0011-canli-ekran-sse.md
+1 │ # Canlı ekran SSE kullanır
+2 │ 
+3 │ Akış yalnızca sunucudan ekranadır. SSE bunu normal HTTP üzerinden yapar ve kopunca tarayıcı kendisi bağlanır.
+4 │ 
+5 │ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D26.
+6 │ 
+7 │ ## Elenen seçenekler
+8 │ 
+9 │ - WebSocket. Çift yönlü iletişime ihtiyaç yoktur; ayrı paket ister ve yeniden bağlanmayı bizim yazmamız gerekir.
+=== 0012-modular-monolith.md
+ 1 │ # Clean architecture, katmanlar önce gelir
+ 2 │ 
+ 3 │ Kod önce dört modüllü bir modular monolith olarak planlandı. Uygulama büyük olmadığı için vazgeçildi; tek projede dört katmanlı clean architecture kullanılır.
+ 4 │ 
+ 5 │ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D38.
+ 6 │ 
+ 7 │ ## Elenen seçenekler
+ 8 │ 
+ 9 │ - Modular monolith (ilk karar): her modüle ayrı şema, ayrı migration, `contracts` paketi ve sınır testi gerekir. `delivery` alıcıları doğrudan sorgulayamaz, `audience` üzerinden sayfa sayfa alır. Bu ölçekte bedeli faydasından büyüktür.
+10 │ - Mikroservisler: ağ hataları ve dağıtık işlemler getirir, bu ölçekte faydası yoktur.
+11 │ 
+12 │ - Alan önce, katman sonra (`delivery/{domain,application,…}`): modular monolith'e geri döner. Webhook işleme üç alanın aynı transaction'ı paylaşmasını gerektirir.
+13 │ - Bütün use case'ler tek pakette: yaklaşık 20 use case ve bütün interface'ler tek ad alanında birikir.
+14 │ - `domain`'i alanlara bölmek: `Channel` gibi ortak tipler için ek bir paket gerekir.
+15 │ - Tablo başına repository: webhook beş repository'yi elle sıraya koyar, kilit sırası her use case'te yeniden hatırlanır, son kontrol tek sorgu olamaz.
+16 │ - Transaction'ı `context` içinde taşımak: yanlış `ctx` verilirse yazma hata vermeden transaction dışında kalır.
+17 │ - Transaction'ı use case'e callback ile açmak (`InTx(func(tx))`): içeride yanlışlıkla dıştaki store kullanılabilir.
+18 │ - EF Core benzeri kütüphaneler (26 Aralık 2026'da bakıldı, denenmedi):
+19 │   - [ant](https://github.com/skudra-go/ant): `SaveChanges` vardır, ama 8 haftalıktır (v0.11.1). `database/sql` ister; River'ın [ana sürücüsü pgx'tir](https://riverqueue.com/docs/database-drivers). Yükümüz toplu SQL olduğu için değişiklik takibinin faydası azdır.
+20 │   - [sorm](https://github.com/dvislobokov/sorm): tek geliştiricisi vardır, kullanımı görünmüyor.
+21 │ - `depguard` linter kuralı: `make test` yalnızca Docker ister; linter çalıştırılmazsa kural sessizce devre dışı kalır.
+22 │ 
+23 │ ## Bedeli
+24 │ 
+25 │ `domain` içindeki alanların birbirine bağlanmasını derleyici engellemez; katmanların yönünü test denetler. Bir parçayı sonradan ayrı servise çıkarmak daha çok iş ister.
+=== 0013-ek-container-eklenmez.md
+ 1 │ # Migration ve gözlemlenebilirlik için servis sayısı artırılmaz
+ 2 │ 
+ 3 │ Migration, `api` ve `worker` açılırken bir kilit altında çalışır. İzler, metrikler ve loglar tek container'a gider.
+ 4 │ 
+ 5 │ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D32, D33.
+ 6 │ 
+ 7 │ ## Elenen seçenekler
+ 8 │ 
+ 9 │ - Ayrı bir migration container'ı: aynı işi `api` ve `worker` açılırken kilit altında yapabildiği için ek servis gerekmez.
+10 │ - Jaeger: metrik saklamaz ve dashboard sunmaz.
+11 │ - SigNoz: beş container başlatır.
+12 │ - OpenObserve: tek container'dır, ancak dashboard'un açılışta dosyadan yüklenebildiği doğrulanamadı.
+=== 0014-idempotency-satir-durumu.md
+ 1 │ # Idempotency key satırın ID'sidir, cache kullanılmaz
+ 2 │ 
+ 3 │ Tekrarlanan istek ikinci AI ücretine veya ikinci kampanyaya yol açmamalı, yeni bir niyet ise engellenmemelidir. Ekranın ürettiği UUIDv7 satırın ID'si olur ve kararı satırın durumu verir.
+ 4 │ 
+ 5 │ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D40.
+ 6 │ 
+ 7 │ ## Elenen seçenekler
+ 8 │ 
+ 9 │ - Key'i cache'te tutmak: kayıt yazılıp key kaybolabilir. Cache silinirse aynı istek yeniden AI'a gider ve para yakar.
+10 │ - Her katmana ayrı key tablosu: aynı bilgiyi iki yerde tutar. Satırın durumu zaten yeterlidir.
+11 │ - ID'yi backend'in üretip key'i ayrı kolonda tutması: ikinci bir unique key gerekir. Cevap kaybolursa ekran hangi kampanyayı açacağını da bilemez.
+12 │ - Key'i tıklama başına üretmek: çift tıklama iki farklı key yollar ve koruma çalışmaz.
+13 │ - Üretim sürerken yalnızca ilgili kartı kilitlemek: kitle talimatı metinleri de etkileyebilir ve başlatma yine kapalı kalmalıdır.
+14 │ - Kullanıcı başına aynı anda tek yeni kampanya: eklenmedi. Ekranı yalnızca yetkililer kullanır; istek limiti ve günlük harcama tavanı yeterlidir.
+15 │ 
+16 │ ## Ekranın ID üretmesinin riski
+17 │ 
+18 │ Kullanıcı bir ID'yi kendisi seçebilir. Bu yüzden backend UUIDv7 biçimini doğrular, çakışmada satırın sahibini kontrol eder ve ID içindeki zamana güvenmez. ID yetki vermez; başkasının kampanyası yine 404 döner.
+19 │ 
+20 │ ## Ölçüm
+21 │ 
+22 │ Postgres 17, 20 eşzamanlı bağlantı, senaryo başına 500 kampanya ve kampanya başına 20 istek. Yalnızca SQL denendi, uygulama kodu yoktu.
+23 │ 
+24 │ | 20 istek | Kazanan |
+25 │ |---|---|
+26 │ | Aynı key ile yeni kampanya | Her kampanyada tam 1 |
+27 │ | Aynı kampanyaya farklı key'ler | Her kampanyada tam 1 |
+28 │ | Yarısı üretim, yarısı başlatma | Her kampanyada tam 1 |
+=== 0015-ai-uretimi-river-valkey.md
+ 1 │ # AI üretimi River işidir, canlı metin Valkey'den akar
+ 2 │ 
+ 3 │ AI yanıtı parası ödenmiş bir sonuçtur ve bir süreç çöktü diye kaybolmamalıdır. Bu yüzden AI'ı River işi olarak `worker` çağırır, `api` yalnızca iletir. Aradaki akışı Valkey taşır, kalıcı sonuç Postgres'tedir.
+ 4 │ 
+ 5 │ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D26, D27.
+ 6 │ 
+ 7 │ ## Elenen seçenekler
+ 8 │ 
+ 9 │ - AI'ı `api` içinde çağırmak (ilk tasarım): `api` çökünce üretim kaybolur, kampanya `failed` olur ve pazarlamacı ikinci kez ücret doğurur. "River'ın tekrarı para yakar" gerekçesi yetersizdi, çünkü çağrı sayısını kendi satırımızda sınırlayabiliriz.
+10 │ - Taslağı Postgres'e yarım saniyede bir yazmak: ek servis gerektirmez. Ama metin daha büyük parçalarla gelir ve kısa ömürlü akış için ana veritabanına sürekli yazılır.
+11 │ - Postgres `LISTEN/NOTIFY`: mesaj saklamaz. Bağlantısı kopan ekran aradaki metni kaçırır.
+12 │ - Valkey pub/sub: aynı nedenle elendi. Valkey Stream geçmişi tuttuğu için ekran son aldığı parçadan devam eder.
+13 │ - Yanıtı yalnızca Valkey'de saklamak: Valkey yeniden başlarsa parası ödenmiş sonuç kaybolur.
+14 │ 
+15 │ ## Başkaları nasıl yapıyor
+16 │ 
+17 │ - [OpenAI background mode](https://developers.openai.com/api/docs/guides/background): üretim bağlantıdan bağımsız sürer, istemci son sıra numarasından devam eder.
+18 │ - [Vercel resumable-stream](https://github.com/vercel/resumable-stream): üretici akışı sonuna kadar tamamlar, yeniden bağlanana parçaları Redis üzerinden yollar.
+19 │ 
+20 │ ## Bedeli
+21 │ 
+22 │ Bir servis daha çalışır. Valkey'in kurtarabildiği an kısadır: AI yanıtı bitmiş, ama henüz Postgres'e yazılmamışsa. Yarım kalan yanıt Valkey'de dursa da geçerli JSON olmadığı için AI yeniden çağrılır.
+=== 0016-valkey-secildi.md
+ 1 │ # Yardımcı bellek olarak Valkey kullanılır
+ 2 │ 
+ 3 │ Canlı akış ve kabul kayıtları için Redis uyumlu, hızlı ve kurulumu sorunsuz bir servis gerekir. Dragonfly varsayılan Docker ayarlarıyla açılmadığı için Valkey seçildi.
+ 4 │ 
+ 5 │ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D41.
+ 6 │ 
+ 7 │ ## Elenen seçenekler
+ 8 │ 
+ 9 │ - Dragonfly: komutları birden çok thread'de çalıştırır ve büyük makinelerde daha hızlıdır. Ancak diske sürekli yazması (AOF) [`io_uring` ve özel bir Docker güvenlik profili](https://www.dragonflydb.io/docs/managing-dragonfly/aof) ister; bu özellik Aralık 2026'da gelmiştir. Lisansı [kaynağı açık ama kısıtlıdır](https://www.dragonflydb.io/docs/about/faq). Küçük makinede kendi ölçümlerinde de [Redis'e yakındır](https://github.com/dragonflydb/dragonfly).
+10 │ - Dragonfly'ı AOF olmadan kullanmak: kayıtlar en sık dakikada bir diske yazılır, yani bir dakikalık kayıt kaybolabilir.
+11 │ - Redis: aynı işi görürdü. Valkey aynı protokolü BSD lisansıyla sunar.
+12 │ - Valkey'de `appendfsync always`: her yazma diski bekler. Kalan 1 saniyelik açığı zaten provider sorgusu kapatır.
+13 │ 
+14 │ ## Deneme
+15 │ 
+16 │ Windows 11, Docker Desktop, varsayılan Docker güvenlik ayarları, 25 Aralık 2026.
+17 │ 
+18 │ | | Valkey 9.2.2 | Dragonfly 2.2.1 |
+19 │ |---|---|---|
+20 │ | AOF açık başlatma | Çalıştı | Kapandı: `--aof needs io_uring` |
+21 │ | Stream yazma, okuma, bekleyerek okuma | Çalıştı | Denenemedi |
+22 │ | `kill -9` ve yeniden açılış | Veri yerinde | Denenemedi |
+23 │ 
+24 │ Süreç öldürme denendi, gerçek elektrik kesintisi denenmedi. Hız karşılaştırılmadı, çünkü yükümüz saniyede birkaç yazmadır.
+25 │ 
+26 │ ## Yeniden değerlendirilir
+27 │ 
+28 │ Yük tek thread'i zorlarsa. İkisi de aynı protokolü konuştuğu için kod büyük ölçüde aynı kalır.
+=== 0017-twilio-ornek-alindi.md
+ 1 │ # Mock provider Twilio'yu örnek alır
+ 2 │ 
+ 3 │ Mock'un gerçek bir servis gibi davranması istenir. SMS ve email'i aynı biçimde sunduğu ve sonuçları sonradan bildirdiği için Twilio seçildi.
+ 4 │ 
+ 5 │ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D42, D43.
+ 6 │ 
+ 7 │ ## Karşılaştırma
+ 8 │ 
+ 9 │ Resmi dokümanlardan, 26 Aralık 2026.
+10 │ 
+11 │ | Servis | Tek istekte farklı içerik | Yanıt | Kesin sonuç |
+12 │ |---|---|---|---|
+13 │ | [Twilio toplu SMS](https://www.twilio.com/docs/bulk-messaging/api/message-resource) ve [email](https://www.twilio.com/docs/email/api/overview) | Yok, kişiye özel değişken var | 202 ve `operationId` | Sonradan |
+14 │ | [Infobip](https://www.infobip.com/docs/api/channels/sms/outbound-sms/send-message/send-sms-messages) (SMS) | Var | Mesaj başına durum | Webhook |
+15 │ | [Resend](https://resend.com/docs/api-reference/emails/send-batch-emails) (email) | Var, en fazla 100 | Mesaj başına kimlik | Webhook |
+16 │ | [Postmark](https://postmarkapp.com/developer/api/email-api) (email) | Var, en fazla 500 | Mesaj başına durum | Webhook |
+17 │ | [Amazon SES](https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_SendBulkEmail.html) (email) | Yok, tek şablon | Mesaj başına durum | Bildirim |
+18 │ 
+19 │ Amazon SQS bir kuyruktur, mesajı alıcıya ulaştırmaz; bu yüzden karşılaştırmaya girmedi.
+20 │ 
+21 │ ## Elenen seçenekler
+22 │ 
+23 │ - Infobip: farklı içerikleri ve kendi mesaj kimliğimizi kabul eder. Email için ayrı bir örnek gerekirdi. Kullanıcı daha bilinen bir servisi tercih etti; Infobip'in yaygınlığı doğrulanamadı.
+24 │ - Resend: yalnızca email yollar, SMS ile iki ayrı biçim gerekirdi. `Idempotency-Key` desteği iyidir ama SMS tarafında karşılığı yoktur.
+25 │ - Bütün hataları istek yanıtında dönen mock (önceki tasarım): daha az iştir, ama kayıp ve sırasız webhook gibi gerçek sorunları göstermez.
+26 │ - Webhook yerine yalnızca sorgulamak: sonuçlar geç öğrenilir ve provider'a gereksiz istek gider.
+27 │ - Webhook'u `api` içinde hemen işlemek: yoğun anda yanıt gecikir ve Twilio varsayılan ayarda 5xx yanıtını yeniden denemez.
+28 │ 
+29 │ ## Doğrulanamayanlar
+30 │ 
+31 │ - Twilio Email için sonuç webhook'u dokümanda bulunamadı. Email olayları [SendGrid](https://www.twilio.com/docs/sendgrid/for-developers/tracking-events/event) örnek alınarak yapılır.
+32 │ - Twilio toplu SMS'te geçersiz tek adresin bütün isteği reddettirip reddettirmediği açık yazmıyor. Mock iki durumu da üretir.
+=== 0018-hazir-template-kullanilmaz.md
+ 1 │ # Arayüz hazır bir template üzerine kurulmaz
+ 2 │ 
+ 3 │ Kampanya uygulamasına uygun, ücretsiz ve Vite ile çalışan bir shadcn template bulunamadı. Bulunanlar genel admin panelleridir; kodun çoğu silinir, seçmediğimiz kütüphaneler devralınırdı.
+ 4 │ 
+ 5 │ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D47.
+ 6 │ 
+ 7 │ ## Elenen seçenekler
+ 8 │ 
+ 9 │ - [shadcn-admin](https://github.com/satnaing/shadcn-admin): Vite, TanStack Router ve Query kullanır. Ancak README'si başlangıç projesi olmadığını söyler; axios, zustand, recharts ve RTL için değiştirilmiş bileşenler getirir. Kod düzeni için referanstır.
+10 │ - [Studio Admin, TanStack sürümü](https://github.com/arhamkhnz/tanstack-shadcn-admin-dashboard): TanStack Start kullanır, Query içermez. Bizim `web` servisimiz nginx'in sunduğu statik dosyadır.
+11 │ - [Chronicle](https://github.com/shadcnstore/shadcn-dashboard-landing-template): Next.js'tir, Vite'a taşınması gerekir. Görsel kalite için referanstır.
+12 │ - [7ovr starter](https://github.com/7ovr/shadcn-vite-starter): Yığını uyar, ama 5 yıldızı vardır ve neredeyse hiç kullanılmamıştır.
+13 │ - [useSend](https://github.com/usesend/useSend): Alana yakındır, ama AGPL lisanslı ve Next.js'tir.
+14 │ - [Email Marketing Kit](https://thefrontkit.com/apps/email-marketing-kit): Alana en yakın üründür, ama ücretlidir ve Next.js'tir.
+15 │ 
+16 │ Adaylar 26 Aralık 2026'da bağımlılıkları, README'leri ve ekran görüntüleriyle değerlendirildi; çalıştırılmadı.

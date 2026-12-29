@@ -1,0 +1,321 @@
+**Elenen seçenekler:** [ADR 0006](docs/adr/0006-kisi-kaydi-deliveries.md)
+
+### D18. Kişileri hazırlama işi tekrar çalışabilir
+**Karar:** Kişiler, kanallar, sayaçlar, kampanyanın `sending` durumu, `expanded_at` ve ilk gönderim işi tek transaction'da yazılır. Yarıda kalan hazırlamadan geriye hiçbir şey kalmaz. Bu sırada kitlesi 0'a düşen kanal, hedef 0 ile hemen `completed` olur.
+
+**Neden:** "Bu kampanyanın bir kaydı varsa iş yapılmıştır" kontrolü, yazma yarıda kesilirse kalan kişileri sessizce kaybeder. 10.000 müşteride iki kanalın yazılması 256 ms sürdü ([ölçüm](docs/adr/0028-kilit-sirasi.md)); sayfalara bölmek gerekmez.
+
+### D19. Kanal başına tek gönderim zinciri vardır, her turda tek kampanya gider
+**Karar:** Her kanalda aynı anda tek bir River gönderim işi çalışır. İş sırası gelen kampanyayı seçer, en fazla 100 kişisini alır, sırasını bekler, izinleri kontrol eder ve tek istekle gönderir. Kabul sonucunu, kampanya sayaçlarını ve sonraki işi aynı transaction'da yazar.
+
+**Bir turun seçimi:**
+- Kampanyalar turları sırayla alır. En uzun süredir tur almayan kampanya önce gelir.
+- 100 yerin 90'ı ilk gönderimlere, 10'u zamanı gelmiş tekrarlara ayrılır. Bir taraf dolmazsa yerini öbürü kullanır.
+- Yalnızca tekrarı kalan kampanyalar, ilk gönderim bekleyen başka kampanya varken 10 turdan en fazla birini alır.
+
+**Neden:**
+- Twilio'nun [toplu isteği](https://www.twilio.com/docs/bulk-messaging/api/message-resource) tek içerik alır (D42). Reddin hangi kampanyaya ait olduğu da belli olur.
+- Sürekli hata alan kişiler ilk gönderimleri en fazla yaklaşık %11 geciktirir. Tekrarlar da kanal hiç boşalmasa bile yapılır.
+- Bir milyon kişilik kampanya, 50 kişilik kampanyayı saatlerce bekletmez.
+- Gönderim işleri aynı satır için yarışmaz, kendi sahiplenme kodumuz gerekmez.
+
+**Sayaçlar:** Sayaç, durumu değiştiren transaction'da ve yalnızca gerçekten değişen satır kadar değişir. Kilit sırası D55'tedir.
+
+**Zincirin sonu:** İş önce kendini bitmiş yazar, sonra bekleyen var mı diye bakar. O sırada yeni kişi eklenirse ya bu iş onu görür ya da yeni iş açılır; kişi işsiz kalmaz. 5 saniyede bir çalışan periyodik iş yalnızca yedektir.
+
+**Zinciri uyandırma:** Hazırlama, yeni tekrar açan webhook ve periyodik iş aynı fonksiyonu kullanır. Sonraki tur ileri bir saate kuruluysa öne çekilir; yoksa yeni kampanya, eski bir tekrarın 15 dakikasını beklerdi.
+
+**Donup uyanan worker:** Yerine başka iş başlamışsa mesaj sonuçlarını yazar, ama zincire dokunmaz.
+
+**Bilinen sınırlar:**
+- 10'ar kişilik 10 kampanya, 1 yerine yaklaşık 10 saniye sürer.
+- Aynı kanalda paralel gönderim yoktur. Provider yaklaşık 1 saniyeden yavaşsa hız düşer; 3 saniyede yaklaşık 33 mesaj/sn (hesap).
+- Worker çökerse o kanal, iş kurtarılana kadar yaklaşık 1-1,5 dakika durur (79 saniye ölçüldü).
+
+**Elenen seçenekler:** [ADR 0008](docs/adr/0008-kanal-basina-tek-zincir.md)
+
+### D55. Gönderim sırasında önce kampanya kanalı kilitlenir
+**Karar:** Başlatılmış kampanyanın gönderimlerini değiştiren her transaction önce `campaign_channels` satırını kilitler. Satırlar kilit alındıktan sonra, ayrı bir sorguyla okunur; yeni duruma `domain` içindeki saf bir fonksiyon karar verir.
+
+- Bütün tablolar için tek kilit sırası vardır ([spec §6](docs/spec.md)).
+- Kanalı ve kampanyayı kapatan kontrolü, kanalı kilitleyen her transaction en sonda yapar.
+- Provider ve AI çağrılırken açık transaction yoktur.
+- Hazırlık ekranındaki düzenlemeler kilitle değil, `version` ile korunur (D40).
+- Gönderimi süren ama takılan kampanyayı arayan onarım işi yazılmaz; açık kanalda her zaman yapılacak iş kaldığı testlerde tek sorguyla kanıtlanır.
+
+**Neden:** Kilit olmadan son iki sonuç aynı anda gelince iki iş de öbürünü sürüyor sanır; denemede 500 kampanyanın 499'u `sending` durumunda kaldı, kilitle hiçbiri kalmadı. Kanal ayrıca iptal edildikten sonra kişi yeniden sıraya dönemez. Onarım işi, kilit hatasını gizlerdi.
+
+**Bilinen sınır:** Aynı kampanya kanalının işleri birbirini bekler. Saniyede 100 sonuç gelirken 100 kişinin yazılması p99 7,3 ms yerine 8,9 ms sürdü.
+
+**Elenen seçenekler:** [ADR 0028](docs/adr/0028-kilit-sirasi.md)
+
+### D20. Kanal başına saniyede en fazla 100 mesaj, worker sayısından bağımsızdır
+**Karar:** Bütün worker'lar her kanal için veritabanındaki tek satırdan sıra alır. Sıralar 1,05 saniye aralıklıdır ve bir sırada en fazla 100 mesaj gider. Sırasına 50 ms'den fazla geç kalan worker göndermez, yeni sıra alır. Aktif kampanyalar turları sırayla alır (D19).
+
+**Neden:** Worker sayısını artırmak limiti değiştirmemelidir. Limit, alma (claim) anında değil gönderme anında uygulanır, çünkü provider gönderme hızını ölçer. 1 milyon kişilik kampanya kanalı yaklaşık 3 saat doldurur; küçük kampanya bunu beklememelidir.
+
+Limit küçük bir interface'in arkasındadır; trafik çok artarsa yalnızca bu parça değiştirilir.
+
+**Bilinen sınır:** Ağ gecikmesindeki oynama provider'a varış aralığını değiştirebilir. Provider bu durumda 429 döner ve D21 uygulanır.
+
+**Elenen seçenekler:** [ADR 0009](docs/adr/0009-hiz-limiti-postgreste.md)
+
+### D21. Hatalar sınıflarına göre ele alınır
+Hatanın bir kısmı istek yanıtında, kişiye ait olanlar webhook ile sonradan gelir (D43).
+
+| Durum | Davranış | Neden |
+|---|---|---|
+| SMS: telefona ulaşılamadı | 1, 5 ve 15 dakika arayla 3 tekrar, sonra `failed` | Kapalı telefon birkaç saniyede açılmaz |
+| Email: gecikti | Biz tekrar etmeyiz, sonuç beklenir | Twilio [72 saate kadar kendisi dener](https://www.twilio.com/docs/email/concepts/deliverability/deferrals); biz de denersek iki email gidebilir |
+| Kalıcı adres hatası | Tekrar yok, `failed`; adres D45'e göre kapatılır | Tekrar sonucu değiştirmez |
+| STOP | `skipped`, o kanalın izni kapanır | Alıcı mesaj istemiyor |
+| Spam şikâyeti | Gönderim `delivered` kalır, o kanalın izni kapanır | Mesaj ulaşmıştır, kişi yenisini istemiyor |
+| İçerik reddi | Tekrar yok, `failed`; metin herkeste reddedilirse D44 | Aynı metin yine reddedilir |
+| 429 | Kanal `Retry-After` kadar durur, kimsenin hakkı yanmaz | Sorun kişide değil kanalda |
+| 503, bağlantı kurulamadı | Kanal 60 saniyeye kadar uzayan aralıklarla dener (üstüne %25'e kadar rastgele sapma; `Retry-After` daha uzunsa o geçerlidir), kimsenin hakkı yanmaz | Kesinti sağlam kişileri `failed` yapmamalı |
+| Belirsiz: timeout, 408, 500, 502, 504, çökme | D22 | Gidip gitmediği bilinmiyor |
+| 401, 403 | Kanal durur, dakikada bir denenir, ekranda nedeni yazar | Hata bizde; alıcılar `failed` olmamalı |
+| Tüm istek 400, bütün hatalar kişi gösteriyor | O kişiler `failed`, kalanlar yeniden sıraya girer | Bozuk kayıtlar diğerlerini engellemez |
+| Tüm istek 400, neden provider'ın hata biçiminde ama kişi belli değil | Kampanyanın o kanalı iptal edilir (D44) | İstek tek kampanyaya aittir, sorun içeriktedir |
+| Tüm istek reddedildi, neden tanınmıyor: okunamayan 400, 3xx, diğer 4xx | Kanal durur, dakikada bir denenir, kimsenin hakkı yanmaz | Nedeni bilinmeyen hatada geri alınamaz iptal yapılmaz |
+| Batch'teki herkes sonradan tanınmayan hata aldı, kanalda hiç teslim yok | O kişiler `failed`, kanal bir dakika durur | Aynı hatayla binlerce kişi harcanmaz |
+
+Başlatmadan 24 saat sonra hâlâ gönderilememiş kişi `failed` olur. `Retry-After` saniye ve HTTP tarihi formatlarında okunur. Sınıf yalnızca HTTP koduna değil, provider'ın hata koduna da bakılarak seçilir.
+
+**Elenen seçenekler:** [ADR 0010](docs/adr/0010-retry-ve-belirsiz-sonuc.md)
+
+### D22. Belirsiz sonuç önce provider'a sorulur, bulunamazsa tekrar gönderilir
+**Karar:** Yanıtsız kalan istekte sıra şöyledir: önce `deliveries` satırına bakılır, `sending` değilse iş biter. `sending` kaldıysa Valkey'deki kabul kaydına bakılır. Kayıt yoksa provider'a `batch_id` etiketiyle iki kez sorulur. Orada da yoksa izin yeniden kontrol edilir ve kişi yeni bir batch ile, en fazla 2 kez, tekrar gönderilir.
+
+**Sorgu yanıt vermezse** kişi "bulunamadı" sayılmaz. Gönderimden bir saat sonra hâlâ yanıt yoksa `unconfirmed` olur ve tekrar gönderilmez; yoksa kampanya hiç tamamlanmazdı.
+
+commit 45e30384ad22d095e0e3e7e8c56effa2d6f40e10
+Author: Yusuf Çırak <[email]>
+Date:   Sun Dec 27 18:05:33 2026 +0300
+
+    docs: measure how River recovers from killed workers and Postgres
+    
+    Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+    Claude-Session: https://claude.ai/code/session_01ERbyCW9t8bWqwy82odmZ3s
+
+ .../senaryo/research/river-cokme-deneme/Dockerfile |   3 +
+# River: worker veya Postgres ölünce ne olur?
+
+27 Aralık 2026. River v0.51.3, pgx v5.12.0, Postgres 18.7, Docker 29.8.2 (Windows, WSL2).
+
+- **Kaynak:** River'ın kaynak kodunda veya resmi dokümanda yazıyor. `client.go:3144` gibi yollar `river@v0.51.3` köküne göredir; SQL yolları `riverdriver/riverpgxv5@v0.51.3` köküne göredir.
+- **Ölçüldü:** Aşağıdaki deneyde görüldü. Süreler "en kısa / ortanca / en uzun" saniyedir.
+- **Çıkarım:** Kaynaktan hesaplandı, denenmedi.
+
+## Kısa yanıt
+
+1. İşi çalıştıran container Postgres'ten bulunur, ama yalnızca iş `running` iken. Sorgu ile öldürme arasında iş el değiştirebilir; vurulduğu öldürmeden sonra doğrulanmalıdır.
+2. Lider ölünce yeni lider yaklaşık 10-22 saniyede gelir. Takılan iş, ölen lider olsun olmasın, 64-94 saniyede yeniden başladı. İki dakika normalde aşılmaz; aşılabildiği iki durum bölüm 2'dedir.
+3. En az bir worker ayaktaysa kesintinin süresi önemsizdir. Üçü de yoksa iş, en erken 60 saniye dolunca, worker'lar döndükten sonra başlar.
+4. Postgres ölünce River durmaz, kendisi toparlanır; çalışan işin sonucu kaybolmaz. Lider ise 5 dakikalık kesintiden sonra 27 saniyeye kadar gecikti, hesaba göre yaklaşık 70 saniye gecikebilir.
+
+## Deney
+
+Kod: [`river-cokme-deneme/`](river-cokme-deneme/). Bütün sonuçlar: [`sonuc.txt`](river-cokme-deneme/sonuc.txt).
+
+- `probe.go`, uygulamanın kendi `river.NewClient`, `river.Run`, `postgres.Open` ve `worker.Periodic` kodunu kullanır. Yalnızca gönderim işinin içi sahtedir.
+- 8 ayrı veritabanının her birinde 3 worker container'ı vardı. Geçişleri trigger'lar yazdı, öldürme anı Docker'dan alındı.
+- 80 worker öldürme turu ve 64 Postgres kesintisi gözlemi yapıldı (8 kesinti × 8 veritabanı; aynı kesintinin 8 gözlemi birbirinden tam bağımsız değildir).
+- İş, başladıktan 0,1-0,3 saniye sonra öldürüldü (bir turda 2,1). Bu, beklemenin en uzun olduğu durumdur.
+
+**Ölçüm hatası:** Bu bilgisayarda Docker sanal makinesinin sayacı yaklaşık %10 yavaştır (113 saniyede 102 saniye saydı) ve duvar saati ara ara yaklaşık 3 saniye ileri atlar (Ölçüldü). Tek tek süreler ±3 saniye oynar, 30 saniyelik aralık gerçekte yaklaşık 33 saniye sürer.
+
+## 1. İşi çalıştıran container
+
+- Varsayılan client kimliği `<hostname>_2006_01_02T15_04_05_000000` biçimindedir. Uygulama `ID` vermediği için bunu kullanır (Kaynak: `client.go:551`, `client.go:3144-3172`).
+- İş alınırken bu kimlik `attempted_by` dizisinin **sonuna** eklenir (Kaynak: `internal/dbsqlc/river_job.sql:225-235`).
+- Compose'da `hostname` verilmediği için hostname, container kimliğinin ilk 12 hanesidir. Docker API bu kısa kimliği kabul eder (Ölçüldü).
+- Kimliğin son 27 karakteri zaman damgasıdır; kalan kısım container'dır.
+
+| Durum | Sonuç |
+|---|---|
+| Uzun hostname | 60 karakterden sonrası kesilir, noktalar `_` olur (Kaynak: `client.go:3154-3161`). 12 haneli kimlikte sorun olmaz (Çıkarım) |
+| Compose'da ortak `hostname:` verilirse | Üç worker ayırt edilemez (Çıkarım) |
+| Container yeniden başlarsa | Hostname aynı kalır, zaman damgası değişir. Bir container 10 başlangıçta 10 ayrı kimlik aldı (Ölçüldü). Container için hostname'e, süreç için kimliğin tamamına bakılır |
+| İş kurtarıldıktan sonra | Eski kimlik dizide kalır, yenisi arkasına eklenir (Ölçüldü). Kurtarma `attempted_by` alanına dokunmaz (Kaynak: `river_job.sql:494-521`) |
+| İş `running` değilse | Son eleman eski sahiptir, şu an çalışan değildir (Çıkarım) |
+| Sahibi ölmüş, henüz kurtarılmamış | Satır hâlâ `running` ve ölü container'ı gösterir (Ölçüldü) |
+| 100'den fazla deneme | Yalnızca son 100 kimlik tutulur (Kaynak: `producer.go:902-904`) |
+
+**Yarış (Çıkarım):** Gerçek gönderim turu yaklaşık 1 saniye sürer ve sonraki turu başka worker alabilir. "Sahibi bul, sonra öldür" adımı boşa vurabilir. Öldürdükten sonra aynı satır hâlâ `running` ve son kimliği aynıysa iş gerçekten yarıda kalmıştır.
+
+Lider, `river.river_leader.leader_id` alanında aynı kimlik biçimiyle durur (Ölçüldü).
+
+## 2. Liderin ölümü
+
+**Süreler nereden gelir (Kaynak):**
+
+| Adım | Süre | Yer |
+|---|---|---|
+| Liderlik süresi | 15 sn, 5 saniyede bir yenilenir | `internal/leadership/elector.go:28-30`, `:718-720` |
+| Adayların denemesi | 5-6 saniyede bir | `elector.go:441` |
+| Yeni liderin bakım işleri | 0-1 sn rastgele bekler, sonra **hemen** bir kez çalışır | `riversharedmaintenance/river_shared_maintenance.go:130-135`, `internal/maintenance/job_rescuer.go:157` |
+| Kurtarıcı | 30 saniyede bir; 60 saniyeden eski `running` işlere bakar | `job_rescuer.go:31`, `:207` |
+| Kurtarılan işin beklemesi | Uygulamanın `NextRetry` değeri: 2, 4, 8, 16, sonra 30 sn | `job_rescuer.go:366-372` |
+| `retryable` işi `available` yapan zamanlayıcı | 5 saniyede bir, yalnızca liderde | `internal/maintenance/job_scheduler.go:26`, `:181` |
+
+**Ölçüldü:**
+
+| Kim öldü | Tur | Yeni lider | Öldürmeden yeniden başlamaya |
+|---|---|---|---|
+| İşi çalıştıran, lider değil | 12 | değişmedi | 63,6 / 83,3 / 93,5 |
+| İşi çalıştıran, lider | 12 | 8,2 / 14,6 / 21,2 | 78,0 / 85,7 / 93,5 |
+| İki worker, biri lider | 8 | 12,5 / 15,4 / 22,2 | 83,5 / 86,8 / 92,2 |
+| Üçü birden, hemen açıldı (e2e testi gibi) | 8 | 12,3 / 15,2 / 22,1 | 81,6 / 85,0 / 91,2 |
+
+Lider aynı anda ölürse üst sınır değişmez, çünkü yeni lider 60 saniye dolmadan gelir. Üst sınır 60 + 30 + 5 = yaklaşık 95 saniyedir (Çıkarım).
+
+**İki dakika ne zaman aşılabilir?**
+
+- **İşin en az 4 hatası birikmişse:** Kurtarma sonrası bekleme 30 saniyeye çıkar. 8 turda 96,6 ile 119,7 saniye ölçüldü; üst sınır yaklaşık 60 + 30 + 30 + 5 = 125 saniyedir (Çıkarım). Zincirin her turu yeni iş olduğu için sayaç normalde sıfırdır. Her kurtarma ve her iş hatası bir hata ekler; aynı işi art arda vuran senaryo buna yaklaşır.
+- **Lider sonradan ayrıca ölürse:** İş takıldıktan 60-90 saniye sonra, tam kurtarıcı çalışmadan lider ölürse yaklaşık 22 saniye eklenir, toplam yaklaşık 117 saniye olur (Çıkarım). Üst üste birkaç lider ölümü iki dakikayı aşar.
+
+**Periyodik işler:** Lider ölünce ilk periyodik iş çoğunlukla 10-25 saniyede yeniden çalıştı. Ölen worker o anda `periodic.wake` işinin kendisini çalıştırıyorsa, iş tekil olduğu için kurtarılana kadar yenisi eklenmez: 80 turun üçünde 65, 88 ve 90 saniye sürdü (Ölçüldü; neden Çıkarım).
+
+## 3. Worker'lar bir süre yokken beklenen toparlanma
+
+Gönderim işi içindir; süreler öldürme anından itibarendir.
+
+| Ölen | 30 sn | 1 dk | 5 dk |
+|---|---|---|---|
+| Bir worker | 60-95 sn | aynı | aynı |
+| İki worker | 60-95 sn (8 tur: 83,5-92,2) | aynı | aynı |
+| Üç worker | 65,1-70,8 (16 tur) | 63,5-67,4 (8 tur) | 302,3-307,2 (8 tur) |
+
+- Bir veya iki worker ölünce iş, dönen container'ı beklemez; kalan worker üstlenir. Bir worker'ın hiç dönmediği 24 turda da süre aynıydı (Ölçüldü). 1 ve 5 dakikalık bir-iki worker kesintisi bu yüzden ayrıca denenmedi (Çıkarım).
+- Üç worker 1 dakika veya daha uzun yoksa iş, container'lar açıldıktan 2,3-8,5 saniye sonra başladı (Ölçüldü).
+- 30 saniyelik kesinti hemen açmaktan daha kısa sürdü: eski liderlik dolmuş olduğu için yeni lider hemen gelir ve kurtarıcının ikinci turu 60. saniyenin hemen sonrasına denk gelir (Çıkarım).
+- `docker kill` ile ölen container, `restart: unless-stopped` olduğu halde kendiliğinden açılmadı; açılışı `docker start` yaptı (Ölçüldü).
+- Zaman aşımı uzun işler daha geç kurtarılır, çünkü kurtarıcı işin kendi zaman aşımını da bekler (Kaynak: `job_rescuer.go:361-364`). AI üretimi yaklaşık 2-2,6 dakika, alıcı hazırlama 5-5,6 dakika (Çıkarım).
+
+## 4. Postgres ölünce
+
+**River durmaz.** Client yalnızca dışarıdan durdurulunca biter (Kaynak: `client.go:1286-1287`, `:1399`). 64 gözlemin hiçbirinde worker süreci yeniden başlamadı; `Run` içindeki "river stopped on its own" yolu çalışmadı (Ölçüldü).
+
+Süreler Postgres container'ının yeniden **başlamasından** itibarendir (Ölçüldü):
+
+| | 30 sn (16) | 1 dk (32) | 5 dk (16) |
+|---|---|---|---|
+| Bekleyen (`available`) iş alındı | 1,5 / 1,8 / 2,4 | 1,5 / 1,7 / 2,1 | 1,5 / 1,6 / 2,1 |
+| Kesintide **başarıyla** biten işin sonucu yazıldı | 1,5 / 2,2 / 5,5 | 1,6 / 4,6 / 6,2 | 1,7 / 2,7 / 4,3 |
+| Kesintide **hata alan** iş yeniden bitti | 2,0 / 3,9 / 9,5 | 1,7 / 3,1 / 5,9 | 1,6 / 3,2 / 4,6 |
+| Yeni lider | 1,2 / 2,0 / 4,3 | 5,9 / 10,1 / 13,8 (n=29) | 1,9 / 10,7 / 27,4 |
+| İlk periyodik iş | 2,2 / 3,6 / 11,9 | 8,0 / 12,2 / 15,9 (n=24) | 3,6 / 13,7 / 28,8 |
+
+1 dakikalık ilk iki kesintide izleme, işler bitince kapandı; bazı lider kayıtları eksiktir. Eksikler daha geç gelenler olabilir, bu iki hücre iyimser olabilir.
+
+- **Çalışan işin sonucu** bellekte tutulur, veritabanı dönene kadar yeniden denenir (Kaynak: `internal/jobcompleter/job_completer.go:472-480`, `:609-616`, `:735-778`). Başarıyla biten 64 işin hiçbiri ikinci kez çalışmadı (Ölçüldü). Worker da ölürse bu bilgi kaybolur ve iş kurtarılır (Çıkarım).
+- **İşin hatası:** İlk hatanın 2 saniyelik beklemesi 5 saniyeden kısa olduğu için iş doğrudan `available` olur, lider gerekmez. 8 saniye ve üstü beklemeler lideri bekler (Kaynak: `internal/jobexecutor/job_executor.go:575-585`).
+- **Lider neden gecikir:** Seçim denemeleri arası 1, 2, 4 … 64 saniyeye (±%10) uzar, sonra başa döner (Kaynak: `elector.go:424-427`, `rivershared@v0.51.3/util/serviceutil/service_util.go:49-86`). Postgres dönünce uyandıran bir şey yoktur; en kötü durumda lider yaklaşık 70-75 saniye sonra gelir (Çıkarım).
+- **Lidersiz sürede duranlar:** kurtarma, ileri saate kurulmuş işler, 8 saniye ve üstü tekrarlar, periyodik işler. Hazır işler sürer (Kaynak: bakım işleri yalnızca liderde başlar, `internal/maintenance/queue_maintainer_leader.go:105-129`).
+- **Lider satırı silinir:** `river_leader` UNLOGGED tablodur (Kaynak: `migration/main/002_initial_schema.up.sql:85`); Postgres [çökmeden sonra böyle tabloları boşaltır](https://www.postgresql.org/docs/18/sql-createtable.html). İşler (`river_job`) normal tablodadır ve kaldı (Ölçüldü).
+
+**Worker, Postgres yokken açılırsa** migration adımında hata verip çıkar; Docker [aralığı ikiye katlayarak, en fazla 1 dakikaya kadar](https://docs.docker.com/reference/cli/docker/container/run/) yeniden dener. 1 dakikalık kesintide 4 container 9'ar kez yeniden başladı ve Postgres'ten yaklaşık 25 saniye sonra ayağa kalktı (Ölçüldü, 1 kesinti). 5 dakikalık kesintide bu gecikme 1 dakikaya çıkabilir (Çıkarım). "Worker + Postgres" kombinasyonunda bu süre toparlanmaya eklenir.
+
+**Geç yazılan sonuç yarışı (Çıkarım):** River sonucu yazarken yalnızca işin `running` olduğuna bakar, hangi denemeye ait olduğuna bakmaz (Kaynak: `river_job.sql:706-708`). Kesinti 60 saniyeyi aşarsa yeni lider işi kurtarıp başka worker'a verebilir; eski worker'ın geciken sonucu yeni denemeye yazılır. 64 gözlemde olmadı. `AwaitReplacement` bunu kapatmaz, çünkü veritabanı hatasında hemen döner (`backend/internal/infrastructure/river/jobs.go`).
+
+## `DECISIONS.md` ile karşılaştırma
+
+- **D19, "yaklaşık 1-1,5 dakika durur":** Genelde doğru. En uzun ölçüm 93,5 saniye, üst sınır yaklaşık 95 saniye. Üç worker birden yoksa kesinti süresi eklenir, hataları birikmiş işte 125 saniyeye çıkar; ikisi de maddede yazmıyor.
+- **D19, "5 saniyede bir çalışan periyodik iş yedektir":** Yedek, lider yokken çalışmaz: worker ölümünde yaklaşık 10-25 (nadiren 90) saniye, Postgres kesintisinden sonra hesaba göre 75 saniyeye kadar.
+- **D15 ve D22:** Çelişki görülmedi. D22'nin mesaj davranışı bu deneyde yoktu.
+- **e2e testinin iki dakikası:** Testteki durumda (üçü birden ölür, hemen açılır) en uzun 91,2 saniye ölçüldü. 1 veya 5 dakikalık kesintilerde süre öldürmeden değil, container'ların dönüşünden sayılmalıdır.
+
+## Doğrulanmadı
+
+- Gerçek gönderim, AI ve hazırlama işleri; Valkey, provider ve gerçek uygulama imajı. Süreler yalnızca River işinin yeniden başlamasıdır, ilk mesajın gitmesi değildir.
+- Liderin sonradan ayrıca ölmesi ve art arda ölümler.
+- Postgres'ten sonra liderin yaklaşık 70 saniye gecikmesi (en uzun görülen 27,4 saniye).
+- Geç yazılan sonuç yarışı.
+- Worker ve Postgres'in birlikte öldüğü durumda takılan işin toplam süresi; yalnızca container'ların açılması ölçüldü.
+- Saati doğru çalışan bir bilgisayardaki süreler.
+- Container'ın kendi içinden öldürülmesi. Öldürmeler dışarıdan `docker kill` ile yapıldı.
+# Provider arızalarının birleştirilmesi
+
+Type: grilling
+Status: open
+Blocked by: 03
+
+## Question
+
+Mock provider'ın bugünkü `POST /admin/scenario` sözleşmesi koşulara yeter mi?
+
+- Bugün yanıtlar bir kez kullanılan listedir. Koşu ise "30 saniye boyunca 503" veya "sırayla 429 ve 500" ister. Süreli ve sıralı arıza nasıl tanımlanır?
+- Worker, `api` veya mock provider aynı anda ölürken bu tanım nasıl korunur? Mock yeniden açılınca senaryoyu unutur.
+- Webhook (geç, çift, sırasız, kayıp) ve kişi sonuçları aynı koşuda nasıl birleşir?
+- Koşu bitince veya yarıda kalınca rastgele akışa dönüş nasıl garanti edilir? Kampanyanın bekleyen kişileri kaldıysa ne olur?
+- D59 korunur: mock provider uygulama kodunu paylaşmaz ve `/admin` dışarı açılmaz.
+- Yönetici ölürse süresi dolan provider arızası kendiliğinden biter mi? Öneri: Docker kapısındaki gibi süreyi arızayı uygulayan taraf sayar.
+
+"Worker'ın ölüm anını yakalama" kararından gelenler:
+
+- Provider isteği **kabul etmeden** ve **kabul ettikten sonra** bekletebilmeli, yönetici "bırak" diyebilmelidir. Kabul etmeden beklerken bağlantı koparsa isteği kabul etmemelidir. Bugün yalnızca kabul edip hiç yanıt vermeme (`no_reply`) var.
+- Yönetici "istek geldi, bekliyor" bilgisini ve hangi `batch_id` olduğunu nasıl öğrenir?
+
+"Koşunun kaydı ve olay akışı" kararından gelenler:
+
+- Arızanın kimliği ve kesin bitiş saati vardır; aynı kimlik ikinci kez etki etmez.
+- Yönetici arızanın başlayıp bittiğini, ilk 429/503/500 yanıtını ve provider'a sorulan soruları provider'dan okuyabilmelidir.
+# Art arda gelen belirsiz yanıtta kanalın beklemesi
+
+Type: grilling
+Status: open
+
+## Question
+
+Provider üst üste 500, 502, 504 döner veya yanıt vermezse kanal ne zaman ve ne kadar bekler?
+
+- **Tespit (koddan okundu, ölçülmedi):** `domain/turn.go` içindeki `CloseTurn`, belirsiz yanıtta (`Unanswered`) kanalı duraklatmaz. Her tur yeni kişileri harcar; üçüncü denemesi de bulunamayan kişi `failed` olur. Birkaç dakikalık 500 kesintisi, sağlam kişilerin çoğunu `failed` yapabilir. 503'te bu olmaz.
+- **Önce ölçüm:** Sorun gerçek Postgres ve mock provider ile, kesinti süresine göre `failed` sayısı ölçülerek gösterilir.
+- **Kabul edilen yön:** Tek belirsiz yanıtta kanal durmaz. Art arda gelirse 503'teki gibi uzayan aralıklarla bekler.
+- Kaçıncı yanıtta başlar? Kanal beklerken belirsiz kişiler provider'a sorulmaya devam eder mi?
+- Kesintide kaç kişinin `failed` olması kabul edilir? Senaryonun sözü bu sayıya göre yazılır.
+- **Çift gönderim:** Kullanıcı sistemde çift gönderim sorunu olmasını istemiyor. Bugün kişi, yalnızca iki sorguda da bulunamayınca yeniden gönderilir; provider isteği bundan da sonra işlerse iki mesaj gider. Sorular daha uzun süreye yayılırsa bu ihtimal ne kadar azalır, bekleyen kişiye maliyeti ne olur? Diğer seçenek hiç yeniden göndermemektir; o zaman gerçekten gitmeyen mesaj kaybolur.
+- D21 ve D22 nasıl değişir?
+# Koşuyu yöneten parça ve yetkisi
+
+Type: grilling
+Status: resolved
+Blocked by: 01
+
+## Question
+
+Arızayı başlatan ve bitiren parça nerede çalışır, hangi yetkiyi alır?
+
+- **Yeri:** Ayrı bir servis mi? `web` ona `api`'dan geçmeden nasıl ulaşır? D32 ve D33'teki "ek servis yok" kararıyla ilişkisi yazılır.
+- **Yetki:** Kullanıcı modun açık gelmesini ve komutun Docker içinde çalışmasını seçti. Bu yetki en aza nasıl iner? Kabul edilen işlemler, servis adları ve süreler sabit listedir.
+- **Dışarıdan erişim:** Uygulamada giriş yok. Başka bir sitenin tarayıcı üzerinden koşu başlatması (CSRF, DNS rebinding) nasıl engellenir?
+- **Kendisi ölürse:** Süresi dolan servisi kim geri açar? Yeniden açılınca yarım koşuyu nasıl toparlar? `docker compose down` koşu sırasında gelirse ne olur?
+- **Başlama şartı:** Süren gönderim varsa koşu başlamaz. Bu nasıl anlaşılır, koşu sırasında pazarlamacının başlattığı kampanyaya ne olur?
+- **Durdurma:** Koşu elle durdurulunca bütün servisler ve mock provider normale nasıl döner?
+
+"Container'ı Docker içinden öldürüp geri açma" araştırmasından gelenler:
+
+- Süzen parça hazır `wollomatic/socket-proxy` mi, etikete bakan küçük kendi proxy'miz mi olsun? Hazır olan container adına, dolayısıyla proje adına bağlıdır; `make test-e2e` farklı proje adı kullanır.
+- Öldürülen container kendiliğinden kalkmaz, bu yüzden açılışta toparlama şarttır.
+- Soket root'a aittir; imajdaki `app` kullanıcısı bağlanamaz.
+- Soketi bağlayamayan kurulumda (rootless, ECI) uygulamanın kalanı yine açılmalıdır.
+
+## Answer
+
+Kullanıcı 28 Aralık 2026'da onayladı.
+
+1. **İki ayrı servis**, ikisi de mevcut Go projesinden ve imajından çıkar:
+   - **Koşu yöneticisi** (`runner`): ekrandan isteği alır, koşuyu yürütür, provider'a arızaları verir, kanıt toplar. Docker'a erişemez.
+   - **Docker kapısı** (`gate`): Docker soketini gören tek parçadır ve root çalışır. Yalnızca yöneticiden, aralarındaki özel ağdan istek alır. Bildiği işler sabittir: `worker`, `api`, Valkey veya Postgres'i seçilen süre kadar öldürmek, geri açmak, durumlarını söylemek. Container'ı Compose etiketinden bulur; istemciden kimlik veya serbest metin almaz.
+   - **Neden:** Soket bilgisayarda tam yetkidir. Tek servis olsaydı tarayıcıdan istek alan koddaki bir açık bütün bilgisayarı verirdi.
+   - **Elenen:** `wollomatic/socket-proxy`; proje adına bağlıdır (`make test-e2e` başka ad kullanır) ve süre sayamaz. ADR 0013 ile çelişmez: orada ek servis, aynı iş onsuz yapılabildiği için elenmişti.
+2. **Geri açma kapının işidir.** Süreyi kapı sayar, her açılışında kapalı bulduğu servisleri açar. Yönetici çökse de süre işler; kapı çökerse Docker onu yeniden başlatır. Bedeli: elle durdurulmuş worker da kapı yeniden başlayınca açılır.
+   - `docker compose down` önce kapıyı kapatmalıdır; sıra `depends_on` ile kurulur. **Denenmedi**, testle doğrulanır.
+3. **Yönetici ölürse koşu sürer.** Docker onu yeniden başlatır, yönetici koşunun kaydını okuyup kaldığı yerden devam eder. Yedek kopya ve lider seçimi yoktur. Kaçan sürenin kanıtı Postgres'ten ve provider'ın kaydından okunur; sonradan okunamayan kanıtın sözü "denenmedi" olur.
+4. **Erişim:** nginx `/api/scenario/` yolunu `api`'ya uğramadan yöneticiye verir. Yeni port açılmaz. Yönetici `Origin`'in sayfanın adresi, `Host`'un `localhost`, `127.0.0.1` veya testin kullandığı `web` olmasını şart koşar. Yalnızca `Origin` ile `Host`'u karşılaştırmak DNS rebinding'e yetmez, çünkü o saldırıda ikisi aynıdır.
+5. **Başlama şartı:** Hazırlanan, gönderimi süren veya AI'ı çalışan başka kampanya varken koşu başlamaz, ekran neyin beklendiğini yazar. Tamamlanmış ama sonuç bekleyen kampanya engel değildir.
+6. **Koşu sırasında başka kampanya engellenmez.** Ekran, bu sırada başlatılan kampanyanın da arızalardan etkileneceğini yazar. Kanıt kampanya kimliğiyle ayrıldığı için karışmaz, süre sözleri uzayabilir.
+7. **Durdurma** sırasıyla: provider rastgele akışa döner, kapalı servisler hemen açılır, koşunun kampanyası normal iptal isteğiyle iptal edilir, koşu "durduruldu" diye biter. Söz denetlenmez.
+8. **Kampanyanın sahibi** koşuyu başlatan tarayıcının kimliğidir; kampanya normal API ile açılır, yoksa takip ekranında görünmez (D23). Yönetici kimliği kaydetmez ve loglamaz; yeniden başlayınca `campaigns.owner_id` alanından okur. Uygulama tablolarına yazmaz; izin kapatma arızası tek istisnadır. Ölüm anını yakalamak için kendi kampanyasının `campaign_channels` satırını en fazla 5 saniye kilitleyebilir.
+9. **Soket yoksa** uygulama ve provider arızaları çalışır, süreç ölümleri seçilemez. Ekran nedenini ve düzelten komutu Windows ile Mac/Linux için ayrı, kopyalanabilir gösterir. Soketin yolu `SCC_DOCKER_SOCKET` ayarıdır; `/dev/null` süreç ölümlerini kapatır. Docker soketi bağlamayı tümden reddederse `docker compose up` hata verip ekranı hiç açmayabilir; o durumun komutu `README.md`'dedir.

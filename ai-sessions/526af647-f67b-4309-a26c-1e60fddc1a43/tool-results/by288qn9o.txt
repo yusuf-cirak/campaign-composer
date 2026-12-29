@@ -1,0 +1,768 @@
+ 1 │ import { Link } from '@tanstack/react-router'
+ 2 │ import type { CampaignList } from '@/api/schema'
+ 3 │ import { channelNames, formatDate, formatNumber } from '@/lib/messages'
+ 4 │ import { campaignStatusNames } from '@/lib/status-names'
+ 5 │ 
+ 6 │ const describeChannels = (channels: CampaignList[number]['channels']) =>
+ 7 │   channels
+ 8 │     .map(({ channel, target }) =>
+ 9 │       target === null ? channelNames[channel] : `${channelNames[channel]} ${formatNumber(target)}`,
+10 │     )
+11 │     .join(', ')
+12 │ 
+13 │ export function History({ campaigns }: { campaigns: CampaignList }) {
+14 │   return (
+15 │     <section aria-labelledby="history-title">
+16 │       <h2 id="history-title" className="text-lg font-semibold">
+17 │         Geçmiş kampanyalar
+18 │       </h2>
+19 │       {campaigns.length === 0 ? (
+20 │         <p className="mt-2 border-t py-3 text-muted-foreground">
+21 │           Henüz kampanyan yok. Hazırladığın kampanyalar burada durur.
+22 │         </p>
+23 │       ) : (
+24 │         <ul className="mt-2">
+25 │           {campaigns.map(({ id, prompt, status, created_at, channels }) => (
+26 │             <li
+27 │               key={id}
+28 │               className="relative grid grid-cols-[1fr_auto] items-baseline gap-x-5 gap-y-1 border-t py-3 hover:bg-card md:grid-cols-[8.5rem_minmax(0,1fr)_12.5rem_8.5rem]"
+29 │             >
+30 │               <b className="font-semibold">{campaignStatusNames[status]}</b>
+31 │               <Link
+32 │                 to="/campaigns/$id"
+33 │                 params={{ id }}
+34 │                 className="col-span-full row-start-2 line-clamp-2 wrap-anywhere after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:outline-ring md:col-span-1 md:row-start-1 md:col-start-2"
+35 │               >
+36 │                 {prompt}
+37 │               </Link>
+38 │               <span className="col-span-full row-start-3 text-sm text-muted-foreground md:col-span-1 md:col-start-3 md:row-start-1">
+39 │                 {describeChannels(channels)}
+40 │               </span>
+41 │               <time dateTime={created_at} className="text-sm text-muted-foreground md:col-start-4 md:row-start-1">
+42 │                 {formatDate(created_at)}
+43 │               </time>
+44 │             </li>
+45 │           ))}
+46 │         </ul>
+47 │       )}
+48 │     </section>
+49 │   )
+50 │ }
+ 1 │ import { useSuspenseQuery } from '@tanstack/react-query'
+ 2 │ import { createFileRoute } from '@tanstack/react-router'
+ 3 │ import * as z from 'zod'
+ 4 │ import { campaignListQuery, campaignQuery, metaQuery } from '@/api/queries'
+ 5 │ import { History } from '@/components/home/history'
+ 6 │ import { RequestForm } from '@/components/home/request-form'
+ 7 │ 
+ 8 │ export const Route = createFileRoute('/')({
+ 9 │   // The id of a campaign whose request fills the box. The request itself stays out of the URL.
+10 │   validateSearch: z.object({ from: z.string().optional().catch(undefined) }),
+11 │   loaderDeps: ({ search }) => ({ from: search.from }),
+12 │   loader: async ({ context: { queryClient }, deps: { from } }) => {
+13 │     const [source] = await Promise.all([
+14 │       from
+15 │         ? queryClient.query({ ...campaignQuery(from), staleTime: 'static' }).catch(() => null)
+16 │         : null,
+17 │       queryClient.query({ ...metaQuery, staleTime: 'static' }),
+18 │       queryClient.query({ ...campaignListQuery, staleTime: 'static' }),
+19 │     ])
+20 │     return { prompt: source?.prompt ?? '' }
+21 │   },
+22 │   component: Home,
+23 │ })
+24 │ 
+25 │ function Home() {
+26 │   const { from } = Route.useSearch()
+27 │   const { prompt } = Route.useLoaderData()
+28 │   const { data: meta } = useSuspenseQuery(metaQuery)
+29 │   const { data: campaigns } = useSuspenseQuery(campaignListQuery)
+30 │   return (
+31 │     <div className="mx-auto grid w-full max-w-310 content-start gap-7 px-4 py-4 pb-8 sm:px-5">
+32 │       <title>Kampanyalar</title>
+33 │       <RequestForm key={from} examples={meta.example_prompts} initialPrompt={prompt} />
+34 │       <History campaigns={campaigns} />
+35 │     </div>
+36 │   )
+37 │ }
+ 1 │ import { useQuery } from '@tanstack/react-query'
+ 2 │ import { createFileRoute, Link, notFound } from '@tanstack/react-router'
+ 3 │ import { ApiError } from '@/api/client'
+ 4 │ import { campaignQuery } from '@/api/queries'
+ 5 │ import type { Campaign } from '@/api/schema'
+ 6 │ import { Preparation } from '@/components/campaign/preparation'
+ 7 │ import { Stopped } from '@/components/campaign/stopped'
+ 8 │ import { ConnectionNotice } from '@/components/connection-notice'
+ 9 │ import { Tracking } from '@/components/tracking/tracking'
+10 │ import { PageMessage } from '@/components/page-message'
+11 │ import { buttonVariants } from '@/components/ui/button'
+12 │ import { trackingTitle } from '@/lib/delivery'
+13 │ import { campaignStatusNames } from '@/lib/status-names'
+14 │ import { ServerClock } from '@/live/server-clock'
+15 │ import { type CampaignDraft, useCampaignLive } from '@/live/use-campaign-live'
+16 │ 
+17 │ export const Route = createFileRoute('/campaigns/$id')({
+18 │   loader: async ({ context: { queryClient }, params }) => {
+19 │     try {
+20 │       await queryClient.query({ ...campaignQuery(params.id), staleTime: 'static' })
+21 │     } catch (error) {
+22 │       if (error instanceof ApiError && error.status === 404) throw notFound()
+23 │       throw error
+24 │     }
+25 │   },
+26 │   component: CampaignPage,
+27 │   notFoundComponent: CampaignNotFound,
+28 │ })
+29 │ 
+30 │ function CampaignNotFound() {
+31 │   return (
+32 │     <PageMessage
+33 │       title="Kampanya bulunamadı"
+34 │       description="Bu kampanya yok veya başka bir tarayıcıda oluşturulmuş."
+35 │     >
+36 │       <Link to="/" className={buttonVariants()}>
+37 │         Kampanyalara dön
+38 │       </Link>
+39 │     </PageMessage>
+40 │   )
+41 │ }
+42 │ 
+43 │ function CampaignPage() {
+44 │   const { id } = Route.useParams()
+45 │   // The failed background read is reported by the notice; the last good data stays on screen.
+46 │   const { data: campaign, dataUpdatedAt } = useQuery({ ...campaignQuery(id), throwOnError: false })
+47 │   const live = useCampaignLive(id)
+48 │ 
+49 │   if (live.status === 'gone') return <CampaignNotFound />
+50 │   if (!campaign) return null
+51 │   const launched = isLaunched(campaign)
+52 │   return (
+53 │     <ServerClock value={Date.parse(campaign.server_time) - dataUpdatedAt}>
+54 │       <title>{launched ? trackingTitle(campaign) : campaignStatusNames[campaign.status]}</title>
+55 │       <ConnectionNotice
+56 │         lost={live.status === 'lost'}
+57 │         contractBroken={live.contractBroken}
+58 │         updatedAt={dataUpdatedAt}
+59 │         sending={launched && campaign.status !== 'completed'}
+60 │       />
+61 │       <Screen campaign={campaign} draft={live.draft} />
+62 │     </ServerClock>
+63 │   )
+64 │ }
+65 │ 
+66 │ const isLaunched = ({ status }: Campaign) =>
+67 │   status === 'queued' || status === 'sending' || status === 'completed'
+68 │ 
+69 │ function Screen({ campaign, draft }: { campaign: Campaign; draft: CampaignDraft | null }) {
+70 │   switch (campaign.status) {
+71 │     case 'generating':
+72 │     case 'ready':
+73 │       return <Preparation campaign={campaign} draft={draft} />
+74 │     case 'rejected':
+75 │     case 'failed':
+76 │       return <Stopped campaign={campaign} />
+77 │     case 'queued':
+78 │     case 'sending':
+79 │     case 'completed':
+80 │       return <Tracking campaign={campaign} />
+81 │   }
+82 │ }
+  1 │ import type { Campaign } from '@/api/schema'
+  2 │ import { channelNames, formatNumber } from './messages'
+  3 │ import type { Channel } from './preparation'
+  4 │ 
+  5 │ export type Delivery = NonNullable<Channel['delivery']>
+  6 │ export type DeliveryStatus = keyof Delivery['counts']
+  7 │ type ReasonStatus = Delivery['reasons'][number]['status']
+  8 │ 
+  9 │ /** In the order of the bar and the list (D49). */
+ 10 │ export const deliveryStatuses = [
+ 11 │   'delivered',
+ 12 │   'awaiting',
+ 13 │   'pending',
+ 14 │   'retry',
+ 15 │   'skipped',
+ 16 │   'failed',
+ 17 │   'unconfirmed',
+ 18 │ ] as const satisfies readonly DeliveryStatus[]
+ 19 │ 
+ 20 │ export const deliveryStatusNames: Record<DeliveryStatus, string> = {
+ 21 │   delivered: 'Teslim edildi',
+ 22 │   awaiting: 'Sonuç bekleniyor',
+ 23 │   pending: 'Gönderilecek',
+ 24 │   retry: 'Tekrar denenecek',
+ 25 │   skipped: 'Atlandı',
+ 26 │   failed: 'Başarısız',
+ 27 │   unconfirmed: 'Doğrulanamadı',
+ 28 │ }
+ 29 │ 
+ 30 │ export const deliveryStatusHelp: Partial<Record<DeliveryStatus, string>> = {
+ 31 │   awaiting: 'Yola çıktı, ulaştığı henüz belli değil.',
+ 32 │   unconfirmed: 'Ulaşmış olabilir. Çift mesaj gitmesin diye yeniden gönderilmez.',
+ 33 │ }
+ 34 │ 
+ 35 │ const reasonNames: Record<ReasonStatus, Record<string, string>> = {
+ 36 │   skipped: {
+ 37 │     consent_revoked: 'İzni kapandı',
+ 38 │     rule_mismatch: 'Kurala artık uymuyor',
+ 39 │     address_blocked: 'Adresi kapandı',
+ 40 │     cancelled: 'Gönderim iptal edildi',
+ 41 │   },
+ 42 │   failed: {
+ 43 │     landline: 'Sabit hat',
+ 44 │     invalid_format: 'Geçersiz numara',
+ 45 │     unknown_number: 'Numara bilinmiyor',
+ 46 │     mailbox_not_found: 'Var olmayan email adresi',
+ 47 │     mailbox_full: 'Posta kutusu dolu',
+ 48 │     unreachable: 'Telefona ulaşılamadı',
+ 49 │     content_rejected: 'Spam filtresi reddetti',
+ 50 │     recipient_rejected: 'Gönderim servisi bu kişiyi reddetti',
+ 51 │     unrecognized_error: 'Gönderim servisi tanınmayan bir hata verdi',
+ 52 │     unresolved_variable: 'Kişiye özel alan doldurulamadı',
+ 53 │     unknown_outcome: 'Gönderilip gönderilmediği anlaşılamadı',
+ 54 │     expired: 'Gönderim süresi doldu',
+ 55 │   },
+ 56 │   unconfirmed: { no_result: 'Sonuç hiç gelmedi' },
+ 57 │ }
+ 58 │ 
+ 59 │ export type ReasonLine = { text: string; count: number }
+ 60 │ 
+ 61 │ /** Reasons of one status. Codes this screen does not know are added up, so no person is lost. */
+ 62 │ export function reasonLines({ reasons }: Delivery, status: DeliveryStatus): ReasonLine[] {
+ 63 │   const lines: ReasonLine[] = []
+ 64 │   let other = 0
+ 65 │   for (const { status: of, reason, count } of reasons) {
+ 66 │     if (of !== status || count === 0) continue
+ 67 │     const text = Object.hasOwn(reasonNames[of], reason) ? reasonNames[of][reason] : undefined
+ 68 │     if (text) lines.push({ text, count })
+ 69 │     else other += count
+ 70 │   }
+ 71 │   lines.sort((a, b) => b.count - a.count)
+ 72 │   if (other > 0) lines.push({ text: 'Diğer nedenler', count: other })
+ 73 │   return lines
+ 74 │ }
+ 75 │ 
+ 76 │ /** People this channel has not tried yet or will try again. The cancel dialog counts them. */
+ 77 │ export const remaining = ({ counts }: Delivery) => counts.pending + counts.retry
+ 78 │ 
+ 79 │ export const enabledChannels = ({ channels }: Campaign) => channels.filter((c) => c.enabled)
+ 80 │ export const isCancelled = ({ delivery }: Channel) =>
+ 81 │   delivery?.status === 'cancelling' || delivery?.status === 'cancelled'
+ 82 │ 
+ 83 │ export function channelStatus({ delivery }: Channel): string {
+ 84 │   if (!delivery) return 'Hazırlanıyor'
+ 85 │   switch (delivery.status) {
+ 86 │     case 'cancelling':
+ 87 │       return 'İptal ediliyor'
+ 88 │     case 'cancelled':
+ 89 │       return 'İptal edildi'
+ 90 │     case 'completed':
+ 91 │       return delivery.counts.awaiting > 0 ? 'Sonuç bekleniyor' : 'Tamamlandı'
+ 92 │     case 'sending':
+ 93 │       if (delivery.wait) return delivery.wait.reason === 'auth' ? 'Gönderilemiyor' : 'Bekliyor'
+ 94 │       return remaining(delivery) > 0 ? 'Gönderiliyor' : 'Sonuç bekleniyor'
+ 95 │   }
+ 96 │ }
+ 97 │ 
+ 98 │ export function trackingTitle(campaign: Campaign): string {
+ 99 │   if (campaign.status === 'queued') return 'Alıcılar hazırlanıyor'
+100 │   if (campaign.status === 'completed') return 'Kampanya tamamlandı'
+101 │   return 'Gönderiliyor'
+102 │ }
+103 │ 
+104 │ /** The only moments read aloud (D52). */
+105 │ export function trackingMilestone(campaign: Campaign): string {
+106 │   if (campaign.status === 'completed') return 'Kampanya tamamlandı.'
+107 │   return campaign.channels
+108 │     .filter(isCancelled)
+109 │     .map((c) => `${channelNames[c.channel]} iptal edildi.`)
+110 │     .join(' ')
+111 │ }
+112 │ 
+113 │ /** "3.000 SMS, 5.000 email, 6.200 farklı kişi" */
+114 │ export function targetText(campaign: Campaign): string {
+115 │   const channels = enabledChannels(campaign)
+116 │   const parts = channels.map(
+117 │     (c) =>
+118 │       `${formatNumber(c.delivery?.target ?? c.recipients)} ${c.channel === 'sms' ? 'SMS' : 'email'}`,
+119 │   )
+120 │   if (channels.length > 1 && campaign.audience)
+121 │     parts.push(`${formatNumber(campaign.audience.unique_recipients)} farklı kişi`)
+122 │   return parts.join(', ')
+123 │ }
+124 │ 
+125 │ /** A finished campaign whose results still arrive: "743 email için sonuç bekleniyor." */
+126 │ export function awaitedText(campaign: Campaign): string | null {
+127 │   if (campaign.status !== 'completed') return null
+128 │   const awaited = enabledChannels(campaign)
+129 │     .filter((c) => (c.delivery?.counts.awaiting ?? 0) > 0)
+130 │     .map(
+131 │       (c) =>
+132 │         `${formatNumber(c.delivery?.counts.awaiting ?? 0)} ${c.channel === 'sms' ? 'SMS' : 'email'}`,
+133 │     )
+134 │   return awaited.length > 0
+135 │     ? `${awaited.join(' ve ')} için sonuç bekleniyor. Sayılar geldikçe güncellenir, en geç 72 saatte biter.`
+136 │     : null
+137 │ }
+138 │ 
+139 │ /** "23 sa 41 dk", "2 dk 5 sn", "28 sn" */
+140 │ export function formatDuration(ms: number): string {
+141 │   const seconds = Math.max(0, Math.ceil(ms / 1000))
+142 │   const minutes = Math.floor(seconds / 60)
+143 │   const hours = Math.floor(minutes / 60)
+144 │   if (hours > 0) return `${hours} sa ${minutes % 60} dk`
+145 │   if (minutes > 0) return `${minutes} dk ${seconds % 60} sn`
+146 │   return `${seconds} sn`
+147 │ }
+  1 │ import type { Campaign } from '@/api/schema'
+  2 │ import { channelNames, formatNumber, needsAcknowledgement } from './messages'
+  3 │ 
+  4 │ export type Channel = Campaign['channels'][number]
+  5 │ export type ChannelName = Channel['channel']
+  6 │ export type Part = 'audience' | ChannelName
+  7 │ type Generation = NonNullable<Campaign['generation']>
+  8 │ 
+  9 │ const SMS_LIMIT = 160
+ 10 │ const SUBJECT_LIMIT = 80
+ 11 │ 
+ 12 │ export const isRunning = ({ generation }: Campaign) =>
+ 13 │   generation?.status === 'running' || generation?.status === 'queued'
+ 14 │ 
+ 15 │ const generationNames: Record<Generation['kind'], string> = {
+ 16 │   rule: 'İstek okunuyor',
+ 17 │   content: 'Metinler yazılıyor',
+ 18 │   audience_revision: 'Kitle değiştiriliyor',
+ 19 │   sms_revision: 'SMS yazılıyor',
+ 20 │   email_revision: 'Email yazılıyor',
+ 21 │ }
+ 22 │ 
+ 23 │ /** What the AI is doing now, or null. Everything that changes the campaign waits for it (D48). */
+ 24 │ export const busyWith = (campaign: Campaign) =>
+ 25 │   campaign.generation && isRunning(campaign) ? generationNames[campaign.generation.kind] : null
+ 26 │ 
+ 27 │ export const failedGeneration = ({ generation }: Campaign, kind: Generation['kind']) =>
+ 28 │   generation?.status === 'failed' && generation.kind === kind ? generation : null
+ 29 │ 
+ 30 │ /** Selected channels that have recipients but no text yet. */
+ 31 │ export const missingTexts = ({ channels }: Campaign) =>
+ 32 │   channels.filter((c) => c.enabled && c.recipients > 0 && !c.content)
+ 33 │ 
+ 34 │ export const findChannel = ({ channels }: Campaign, name: ChannelName) =>
+ 35 │   channels.find((c) => c.channel === name)
+ 36 │ 
+ 37 │ /** The editable fields of a message as plain text. Paragraphs are separated by an empty line. */
+ 38 │ export type MessageText = Record<string, string>
+ 39 │ 
+ 40 │ export function textOf(channel: Channel | undefined): MessageText | null {
+ 41 │   if (!channel?.content) return null
+ 42 │   if (channel.channel === 'sms') return { text: channel.content.text }
+ 43 │   const { subject, heading, paragraphs, button_text } = channel.content
+ 44 │   return { subject, heading, body: paragraphs.join('\n\n'), button_text }
+ 45 │ }
+ 46 │ 
+ 47 │ export const splitParagraphs = (body: string) =>
+ 48 │   body
+ 49 │     .split(/\n\s*\n/)
+ 50 │     .map((paragraph) => paragraph.trim())
+ 51 │     .filter(Boolean)
+ 52 │ 
+ 53 │ export function toContent({ body, ...fields }: MessageText): object {
+ 54 │   return body === undefined ? fields : { ...fields, paragraphs: splitParagraphs(body) }
+ 55 │ }
+ 56 │ 
+ 57 │ export const sameText = (a: MessageText | null, b: MessageText | null) =>
+ 58 │   JSON.stringify(a && toContent(a)) === JSON.stringify(b && toContent(b))
+ 59 │ 
+ 60 │ const length = (text: string) => [...text].length
+ 61 │ 
+ 62 │ // Letters of the GSM 03.38 alphabet. Any other letter switches the whole SMS to 70-letter parts.
+ 63 │ const GSM =
+ 64 │   /^[\n\r @£$¥èéùìòÇØøÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ!"#¤%&'()*+,\-./0-9:;<=>?¡A-ZÄÖÑÜ§¿a-zäöñüà^{}\\[~\]|€]*$/
+ 65 │ const GSM_DOUBLE = /[\^{}\\[~\]|€]/g
+ 66 │ 
+ 67 │ export function smsSize(text: string, optOut: string) {
+ 68 │   const full = text + optOut
+ 69 │   const gsm = GSM.test(full)
+ 70 │   const units = full.length + (gsm ? (full.match(GSM_DOUBLE)?.length ?? 0) : 0)
+ 71 │   const [single, joined] = gsm ? [160, 153] : [70, 67]
+ 72 │   return {
+ 73 │     characters: length(full),
+ 74 │     limit: SMS_LIMIT,
+ 75 │     parts: units <= single ? 1 : Math.ceil(units / joined),
+ 76 │   }
+ 77 │ }
+ 78 │ 
+ 79 │ export const subjectSize = (subject: string) => ({
+ 80 │   characters: length(subject),
+ 81 │   limit: SUBJECT_LIMIT,
+ 82 │ })
+ 83 │ 
+ 84 │ const shorten = (what: string, { characters, limit }: { characters: number; limit: number }) =>
+ 85 │   `${what} ${characters} karakter. ${characters - limit} karakter kısalt.`
+ 86 │ 
+ 87 │ type Issue = NonNullable<Channel['content']>['issues'][number]
+ 88 │ 
+ 89 │ function issueText(channel: Channel, { field, code }: Issue): string {
+ 90 │   const name = channelNames[channel.channel]
+ 91 │   if (code === 'too_long' && channel.channel === 'sms' && channel.content)
+ 92 │     return shorten('SMS', smsSize(channel.content.text, channel.content.opt_out_text))
+ 93 │   if (code === 'too_long' && channel.channel === 'email' && channel.content && field === 'subject')
+ 94 │     return shorten('Email konusu', subjectSize(channel.content.subject))
+ 95 │   if (code === 'empty') return `${name} metninde boş alan var.`
+ 96 │   if (code === 'unknown_variable') return `${name} metninde kullanılamayan bir değişken var.`
+ 97 │   if (code === 'link_not_allowed') return `${name} metninde izin verilmeyen bir bağlantı var.`
+ 98 │   if (code === 'discount_changed') return `${name} metnindeki indirim, istediğin indirimden farklı.`
+ 99 │   return `${name} metni kurallara uymuyor.`
+100 │ }
+101 │ 
+102 │ export const issueTexts = (channel: Channel, severity: Issue['severity']) =>
+103 │   (channel.content?.issues ?? [])
+104 │     .filter((issue) => issue.severity === severity)
+105 │     .map((issue) => issueText(channel, issue))
+106 │ 
+107 │ /** Why the marketer cannot leave the audience step yet. */
+108 │ export function audienceBlockers(campaign: Campaign): string[] {
+109 │   if (!campaign.audience) return ['İstek okunuyor.']
+110 │   if (needsAcknowledgement(campaign)) return ['Uygulanamayan koşulu onayla veya kitleyi değiştir.']
+111 │   if (campaign.generation?.kind === 'audience_revision' && isRunning(campaign))
+112 │     return ['Kitle değiştiriliyor.']
+113 │   const enabled = campaign.channels.filter((c) => c.enabled)
+114 │   if (enabled.length > 0 && enabled.every((c) => c.recipients === 0))
+115 │     return ['Bu kitlede kimse yok. Kitleyi değiştir.']
+116 │   return []
+117 │ }
+118 │ 
+119 │ /** Why the campaign cannot be launched yet, most important first. The server checks all again. */
+120 │ export function launchBlockers(campaign: Campaign, editing: readonly ChannelName[]): string[] {
+121 │   const reasons = audienceBlockers(campaign)
+122 │   const busy = busyWith(campaign)
+123 │   if (busy && reasons.length === 0) reasons.push(`${busy}, bitmesini bekle.`)
+124 │   const enabled = campaign.channels.filter((c) => c.enabled)
+125 │   if (campaign.audience && enabled.length === 0) reasons.push('En az bir kanal aç.')
+126 │   for (const channel of enabled) {
+127 │     const name = channelNames[channel.channel]
+128 │     if (channel.recipients === 0) reasons.push(`${name} alacak kimse yok. Kanalı kapat.`)
+129 │     else if (editing.includes(channel.channel))
+130 │       reasons.push(`${name} değişikliğini kaydet veya vazgeç.`)
+131 │     else if (!channel.content) {
+132 │       if (!busy && !needsAcknowledgement(campaign)) reasons.push(`${name} metni eksik.`)
+133 │     } else reasons.push(...issueTexts(channel, 'error'))
+134 │   }
+135 │   return reasons
+136 │ }
+137 │ 
+138 │ /** What the marketer should know before confirming. None of these stops the launch. */
+139 │ export function launchWarnings(campaign: Campaign): string[] {
+140 │   const { audience } = campaign
+141 │   if (!audience) return []
+142 │   const enabled = campaign.channels.filter((c) => c.enabled)
+143 │   const warnings: string[] = []
+144 │   if (audience.everyone) warnings.push('Bu kampanya, izin veren bütün müşterilere gidiyor.')
+145 │   if (audience.unsupported.length > 0)
+146 │     warnings.push(
+147 │       `Uygulanamayan koşul: ${audience.unsupported.join(', ')}. Bu koşul olmadan gönderiyorsun.`,
+148 │     )
+149 │   if (audience.include_blocked) {
+150 │     const blocked = enabled.filter((c) => blockedTotal(c) > 0).map(blockedText)
+151 │     if (blocked.length > 0) warnings.push(`${blocked.join(' ve ')} de denenecek.`)
+152 │   }
+153 │   return [...warnings, ...enabled.flatMap((c) => issueTexts(c, 'warning'))]
+154 │ }
+155 │ 
+156 │ export const blockedTotal = ({ blocked }: Channel) => blocked.reduce((sum, b) => sum + b.count, 0)
+157 │ 
+158 │ export const blockedText = (channel: Channel) =>
+159 │   `${formatNumber(blockedTotal(channel))} kapalı ${channel.channel === 'sms' ? 'telefon' : 'email adresi'}`
+160 │ 
+161 │ /** "3.000 SMS ve 5.000 email" */
+162 │ export const messageCounts = ({ channels }: Campaign) =>
+163 │   channels
+164 │     .filter((c) => c.enabled)
+165 │     .map((c) => `${formatNumber(c.recipients)} ${c.channel === 'sms' ? 'SMS' : 'email'}`)
+166 │     .join(' ve ')
+ 1 │ import type { ReactNode } from 'react'
+ 2 │ import type { DeliveryStatus } from '@/lib/delivery'
+ 3 │ import { cn } from '@/lib/utils'
+ 4 │ 
+ 5 │ /** Each status has its own shape and fill, so they stay apart without colour (D49). */
+ 6 │ const marks: Record<DeliveryStatus, { color: string; shape: ReactNode }> = {
+ 7 │   delivered: {
+ 8 │     color: 'text-delivered',
+ 9 │     shape: (
+10 │       <>
+11 │         <circle cx="10" cy="10" r="8.5" fill="currentColor" />
+12 │         <path stroke="white" d="m4.8 10.3 2.5 2.5 4.5-5m-2 4.7.5.3 4.7-5" />
+13 │       </>
+14 │     ),
+15 │   },
+16 │   awaiting: {
+17 │     color: 'text-delivered',
+18 │     shape: (
+19 │       <>
+20 │         <circle cx="10" cy="10" r="8" />
+21 │         <path d="m6.5 10.3 2.5 2.5 4.5-5" />
+22 │       </>
+23 │     ),
+24 │   },
+25 │   pending: { color: 'text-muted-foreground', shape: <circle cx="10" cy="10" r="8" /> },
+26 │   retry: {
+27 │     color: 'text-muted-foreground',
+28 │     shape: <path d="M16.5 10a6.5 6.5 0 1 1-2-4.7m2-2.8V6H13" />,
+29 │   },
+30 │   skipped: {
+31 │     color: 'text-muted-foreground',
+32 │     shape: (
+33 │       <>
+34 │         <circle cx="10" cy="10" r="8" strokeDasharray="3 3" />
+35 │         <path d="M6.5 10h7" />
+36 │       </>
+37 │     ),
+38 │   },
+39 │   failed: {
+40 │     color: 'text-failed',
+41 │     shape: (
+42 │       <>
+43 │         <path fill="currentColor" d="M6.7 2h6.6L18 6.7v6.6L13.3 18H6.7L2 13.3V6.7z" />
+44 │         <path stroke="white" d="m7.3 7.3 5.4 5.4m0-5.4-5.4 5.4" />
+45 │       </>
+46 │     ),
+47 │   },
+48 │   unconfirmed: {
+49 │     color: 'text-unconfirmed',
+50 │     shape: (
+51 │       <>
+52 │         <path d="M10 1.5 18.5 10 10 18.5 1.5 10z" />
+53 │         <path d="M8.2 8.2c.2-2.2 3.8-2 3.6.1-.1 1.2-1.7 1.3-1.7 2.7m-.1 2.6v.1" />
+54 │       </>
+55 │     ),
+56 │   },
+57 │ }
+58 │ 
+59 │ export function StatusMark({ status }: { status: DeliveryStatus }) {
+60 │   const { color, shape } = marks[status]
+61 │   return (
+62 │     <svg
+63 │       aria-hidden="true"
+64 │       data-mark={status}
+65 │       viewBox="0 0 20 20"
+66 │       fill="none"
+67 │       stroke="currentColor"
+68 │       strokeWidth="1.6"
+69 │       strokeLinecap="round"
+70 │       strokeLinejoin="round"
+71 │       className={cn('size-5 shrink-0', color)}
+72 │     >
+73 │       {shape}
+74 │     </svg>
+75 │   )
+76 │ }
+77 │ 
+78 │ /** The bar's fill for this status, repeated in the list as its legend. */
+79 │ export const StatusKey = ({ status }: { status: DeliveryStatus }) => (
+80 │   <span
+81 │     aria-hidden="true"
+82 │     data-status-fill={status}
+83 │     className="h-3.5 w-5.5 shrink-0 rounded-xs border border-foreground"
+84 │   />
+85 │ )
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geologica";
+
+/* Light theme only (D49). Without this, Tailwind's dark: classes would follow the OS setting. */
+@custom-variant dark (&:is(.dark *));
+
+/* The preparation screen fits the window here; anything smaller scrolls the page (D50). */
+@custom-variant fit (@media (min-width: 1280px) and (min-height: 642px));
+
+@theme inline {
+  --font-sans: "Geologica Variable", sans-serif;
+  --font-heading: var(--font-sans);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-disabled: var(--disabled);
+  --color-fill: var(--fill);
+  --color-delivered: var(--delivered);
+  --color-failed: var(--failed);
+  --color-unconfirmed: var(--unconfirmed);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+}
+
+:root {
+  --background: #ffffff;
+  --foreground: #16211f;
+  --card: #eef2ee;
+  --card-foreground: var(--foreground);
+  --popover: var(--background);
+  --popover-foreground: var(--foreground);
+  --primary: var(--foreground);
+  --primary-foreground: var(--background);
+  --secondary: var(--card);
+  --secondary-foreground: var(--foreground);
+  --muted: var(--card);
+  --muted-foreground: #535b59;
+  --accent: var(--card);
+  --accent-foreground: var(--foreground);
+  --destructive: #b3261e;
+  --border: #d3dad4;
+  --input: #7d8683;
+  --ring: var(--foreground);
+  --disabled: #dbe2dc;
+  /* People in the audience bar, before anything is sent. */
+  --fill: #b4c0b8;
+  --radius: 0.625rem;
+
+  /* Each status colour has one meaning (D49). */
+  --delivered: #0b5a5e;
+  --failed: var(--destructive);
+  --unconfirmed: #8a5a00;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply font-sans;
+  }
+  body {
+    @apply bg-background text-foreground tabular-nums;
+  }
+  a,
+  button,
+  label {
+    touch-action: manipulation;
+  }
+  /* Movement stops, the end state shows at once. Nothing is told by movement alone. */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* One fill per delivery status. The patterns, not the colours, tell them apart (D49). */
+@layer components {
+  [data-status-fill] {
+    background: var(--status-fill);
+    forced-color-adjust: none;
+  }
+  [data-status-fill="delivered"] {
+    --status-fill: var(--delivered);
+  }
+  [data-status-fill="awaiting"] {
+    --status-fill: repeating-linear-gradient(135deg, var(--delivered) 0 3px, var(--background) 3px 8px);
+  }
+  [data-status-fill="pending"] {
+    --status-fill: var(--disabled);
+  }
+  [data-status-fill="retry"] {
+    --status-fill: repeating-linear-gradient(0deg, var(--muted-foreground) 0 2px, var(--background) 2px 6px);
+  }
+  [data-status-fill="skipped"] {
+    --status-fill: var(--background);
+  }
+  [data-status-fill="failed"] {
+    --status-fill: repeating-linear-gradient(90deg, var(--failed) 0 4px, var(--background) 4px 6px);
+  }
+  [data-status-fill="unconfirmed"] {
+    --status-fill: radial-gradient(var(--unconfirmed) 34%, var(--background) 38%) 0 0 / 7px 7px;
+  }
+}
+
+/* Nothing that is scrolled to or focused ends up under the sticky channel row. */
+@media (width < 64rem) {
+  html:has([data-channel-nav]) {
+    scroll-padding-top: 5.5rem;
+  }
+}
+ 1 │ import type * as z from 'zod'
+ 2 │ import { ErrorBody } from './schema'
+ 3 │ 
+ 4 │ const TIMEOUT_MS = 15_000
+ 5 │ 
+ 6 │ export class ApiError extends Error {
+ 7 │   readonly status: number
+ 8 │   readonly code: string
+ 9 │ 
+10 │   constructor(status: number, code: string) {
+11 │     super(`${status} ${code}`)
+12 │     this.name = 'ApiError'
+13 │     this.status = status
+14 │     this.code = code
+15 │   }
+16 │ }
+17 │ 
+18 │ /** The response does not match the agreed schema. */
+19 │ export class ContractError extends Error {
+20 │   constructor(where: string, cause: unknown) {
+21 │     super(`Unexpected response from ${where}`, { cause })
+22 │     this.name = 'ContractError'
+23 │   }
+24 │ }
+25 │ 
+26 │ export function parse<T extends z.ZodType>(schema: T, value: unknown, where: string): z.output<T> {
+27 │   const result = schema.safeParse(value)
+28 │   if (!result.success) throw new ContractError(where, result.error)
+29 │   return result.data
+30 │ }
+31 │ 
+32 │ async function request<T extends z.ZodType>(
+33 │   schema: T,
+34 │   path: string,
+35 │   init: RequestInit,
+36 │ ): Promise<z.output<T>> {
+37 │   const response = await fetch(path, init)
+38 │   const body: unknown = await response.json().catch(() => null)
+39 │   if (!response.ok) {
+40 │     const error = ErrorBody.safeParse(body)
+41 │     throw new ApiError(response.status, error.success ? error.data.code : 'unknown')
+42 │   }
+43 │   return parse(schema, body, path)
+44 │ }
+45 │ 
+46 │ export const hasCode = (error: unknown, code: string) =>
+47 │   error instanceof ApiError && error.code === code
+48 │ 
+49 │ export function get<T extends z.ZodType>(schema: T, path: string, signal?: AbortSignal) {
+50 │   const timeout = AbortSignal.timeout(TIMEOUT_MS)
+51 │   return request(schema, path, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
+52 │ }
+53 │ 
+54 │ /** `key` makes a repeated request safe: the server runs it once (spec §5). */
+55 │ const write =
+56 │   (method: 'POST' | 'PATCH') =>
+57 │   <T extends z.ZodType>(schema: T, path: string, body: object, key?: string) =>
+58 │     request(schema, path, {
+59 │       method,
+60 │       headers: { 'Content-Type': 'application/json', ...(key && { 'Idempotency-Key': key }) },
+61 │       body: JSON.stringify(body),
+62 │       signal: AbortSignal.timeout(TIMEOUT_MS),
+63 │     })
+64 │ 
+65 │ export const post = write('POST')
+66 │ export const patch = write('PATCH')

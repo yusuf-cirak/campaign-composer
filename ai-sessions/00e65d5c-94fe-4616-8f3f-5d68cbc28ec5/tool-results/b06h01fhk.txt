@@ -1,0 +1,1028 @@
+package scenario
+
+import (
+	"regexp"
+	"slices"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// Kinds of faults. The names of those that the provider makes are its own.
+const (
+	rateLimited     = "rate_limited"
+	unavailable     = "unavailable"
+	serverError     = "server_error"
+	unreachable     = "unreachable"
+	unauthorized    = "unauthorized"
+	unclearRefusal  = "unclear_refusal"
+	noReply         = "no_reply"
+	tooLate         = "too_late"
+	refusedPeople   = "refused_people"
+	refusedCampaign = "refused_campaign"
+	refusedText     = "refused_text"
+	phoneOff        = "phone_off"
+	landline        = "landline"
+	stopReply       = "stop"
+	spam            = "spam"
+	unknownError    = "unknown_error"
+	webhookLate     = "webhook_late"
+	webhookTwice    = "webhook_duplicate"
+	webhookShuffled = "webhook_shuffled"
+	webhookLost     = "webhook_lost"
+	consentClosed   = "consent_closed" // the runner does it itself
+
+	// The gate makes these.
+	workerDeath   = "worker_death"
+	apiDeath      = "api_death"
+	valkeyDeath   = "valkey_death"
+	postgresDeath = "postgres_death"
+)
+
+const serviceValkey = "valkey"
+
+// Fault is something that goes wrong during a run.
+type Fault struct {
+	ID      string         `json:"id"`
+	Kind    string         `json:"kind"`
+	Channel domain.Channel `json:"channel,omitzero"`
+	// At counts in seconds from the launch.
+	At int `json:"at"`
+	// Seconds is how long it lasts. A fault that hits a number of people has none.
+	Seconds int `json:"seconds,omitzero"`
+	// Count is how many workers die.
+	Count int `json:"count,omitzero"`
+	// Moment is where in its work the worker dies that serves the channel. Without one the time decides.
+	Moment string `json:"moment,omitzero"`
+}
+
+func (f Fault) starts(zero time.Time) time.Time { return zero.Add(time.Duration(f.At) * time.Second) }
+func (f Fault) ends(zero time.Time) time.Time {
+	return f.starts(zero).Add(time.Duration(f.Seconds) * time.Second)
+}
+
+// overlaps tells whether both are active at some moment. Without a duration a fault stays until the end.
+func (f Fault) overlaps(other Fault) bool {
+	startsBeforeEnd := func(a, b Fault) bool { return b.Seconds == 0 || a.At < b.At+b.Seconds }
+	return startsBeforeEnd(f, other) && startsBeforeEnd(other, f)
+}
+
+// spec is what the runner knows about a kind of fault.
+type spec struct {
+	kind     string
+	channels []domain.Channel // where it may happen; empty when it names no channel
+	lasts    bool
+	// ofProvider: the provider makes it as a part of the plan.
+	ofProvider bool
+	// answers: it takes the place of the provider's answer to a request.
+	answers bool
+	// blocks: nobody is accepted meanwhile.
+	blocks bool
+	// closes: the channel ends early.
+	closes bool
+	// losesResults: only a question to the provider finds some results.
+	losesResults bool
+	// service is what the gate kills.
+	service  string
+	promises []string // judged by faultJudges
+}
+
+var (
+	onBoth  = domain.Channels[:]
+	onSMS   = []domain.Channel{domain.SMS}
+	onEmail = []domain.Channel{domain.Email}
+)
+
+var specs = []spec{
+	{kind: rateLimited, channels: onBoth, lasts: true, ofProvider: true, answers: true, blocks: true,
+		promises: []string{promiseNobodyFailed, promiseWaitsAsAsked}},
+	{kind: unavailable, channels: onBoth, lasts: true, ofProvider: true, answers: true, blocks: true,
+		promises: []string{promiseNobodyFailed, promiseResumes}},
+	{kind: serverError, channels: onBoth, lasts: true, ofProvider: true, answers: true, blocks: true,
+		promises: []string{promiseNobodyFailed, promiseResumes}},
+	{kind: unreachable, lasts: true, ofProvider: true, blocks: true, losesResults: true,
+		promises: []string{promiseNobodyFailed, promiseResumes}},
+	{kind: unauthorized, channels: onBoth, lasts: true, ofProvider: true, answers: true, blocks: true,
+		promises: []string{promiseNobodyFailed, promiseWaitsOpenly, promiseResumes}},
+	{kind: unclearRefusal, channels: onBoth, lasts: true, ofProvider: true, answers: true, blocks: true,
+		promises: []string{promiseNobodyFailed, promiseWaitsOpenly, promiseResumes}},
+	{kind: noReply, channels: onBoth, lasts: true, ofProvider: true, answers: true,
+		promises: []string{promiseFoundByAsking}},
+	{kind: tooLate, channels: onBoth, lasts: true, ofProvider: true, answers: true,
+		promises: []string{promiseAtMostThree}},
+	{kind: refusedPeople, channels: onBoth, ofProvider: true, answers: true,
+		promises: []string{promiseOnlyTheyFail}},
+	{kind: refusedCampaign, channels: onBoth, ofProvider: true, answers: true, blocks: true, closes: true,
+		promises: []string{promiseOnlyThisChannel}},
+	{kind: refusedText, channels: onBoth, ofProvider: true, closes: true,
+		promises: []string{promiseOnlyThisChannel}},
+	{kind: phoneOff, channels: onSMS, ofProvider: true,
+		promises: []string{promiseSpacedRetries}},
+	{kind: landline, channels: onSMS, ofProvider: true,
+		promises: []string{promiseNotRepeated}},
+	{kind: stopReply, channels: onSMS, ofProvider: true,
+		promises: []string{promiseConsentCloses}},
+	{kind: spam, channels: onEmail, ofProvider: true,
+		promises: []string{promiseConsentCloses}},
+	{kind: unknownError, channels: onBoth, ofProvider: true,
+		promises: []string{promiseWaitsAMinute}},
+	{kind: webhookLate, channels: onBoth, lasts: true, ofProvider: true,
+		promises: []string{promiseCountedOnce}},
+	{kind: webhookTwice, channels: onBoth, lasts: true, ofProvider: true,
+		promises: []string{promiseCountedOnce}},
+	{kind: webhookShuffled, channels: onEmail, lasts: true, ofProvider: true,
+		promises: []string{promiseCountedOnce}},
+	{kind: webhookLost, channels: onBoth, lasts: true, ofProvider: true, losesResults: true,
+		promises: []string{promiseResultsFound}},
+	{kind: consentClosed, channels: onBoth,
+		promises: []string{promiseClosingStops}},
+	{kind: workerDeath, channels: onBoth, lasts: true, service: "worker", promises: []string{promiseGoesOn}},
+	{kind: apiDeath, lasts: true, service: "api", promises: []string{promiseMissedFound, promiseNeverStops}},
+	{kind: valkeyDeath, lasts: true, service: serviceValkey, promises: []string{promiseNeverStops}},
+	{kind: postgresDeath, lasts: true, service: "postgres", promises: []string{promiseGoesOn}},
+}
+
+func specOf(kind string) (spec, bool) {
+	i := slices.IndexFunc(specs, func(s spec) bool { return s.kind == kind })
+	if i < 0 {
+		return spec{}, false
+	}
+	return specs[i], true
+}
+
+func (f Fault) spec() spec {
+	s, _ := specOf(f.Kind)
+	switch f.Moment {
+	case "":
+	case momentCancelling:
+		s.closes, s.promises = true, []string{promiseCancelStops, promiseGoesOn}
+	default:
+		s.promises = []string{promiseHalfBatch, promiseGoesOn}
+	}
+	return s
+}
+
+// shares tells whether both happen on one channel. A fault that names none is on both.
+func (f Fault) shares(other Fault) bool {
+	return f.Channel == "" || other.Channel == "" || f.Channel == other.Channel
+}
+
+// hits tells whether the fault is on this channel.
+func (f Fault) hits(channel domain.Channel) bool { return f.Channel == "" || f.Channel == channel }
+
+// Reasons why faults cannot be chosen together. The screen shows the same ones.
+const (
+	conflictSameTwice   = "same_fault_twice"
+	conflictUnreachable = "unreachable_with_answer"
+	conflictTwoClosers  = "channel_closed_twice"
+	conflictLostWebhook = "webhook_lost_with_other"
+	conflictTwoDeaths   = "workers_killed_twice"
+	conflictNoRequest   = "moment_needs_acceptance"
+	conflictNoPostgres  = "moment_needs_postgres"
+)
+
+// conflict tells why two faults cannot be in one run, or "". It must not matter which one comes first.
+func conflict(a, b Fault) string {
+	if reason := oneWayConflict(a, b); reason != "" {
+		return reason
+	}
+	return oneWayConflict(b, a)
+}
+
+func oneWayConflict(a, b Fault) string {
+	startsDuring := Fault{At: b.At, Seconds: 1}.overlaps(a)
+	switch {
+	case a.Kind == workerDeath && b.Kind == workerDeath && a.overlaps(b):
+		return conflictTwoDeaths
+	case a.Kind == postgresDeath && b.Moment != "" && startsDuring:
+		return conflictNoPostgres
+	}
+	if !a.shares(b) {
+		return ""
+	}
+	switch {
+	case a.Kind == b.Kind && a.overlaps(b):
+		return conflictSameTwice
+	case a.Kind == unreachable && b.spec().answers && a.overlaps(b):
+		return conflictUnreachable
+	case a.spec().closes && b.spec().closes:
+		return conflictTwoClosers
+	case a.Kind == webhookLost && slices.Contains([]string{webhookLate, webhookTwice, webhookShuffled}, b.Kind):
+		return conflictLostWebhook
+	case a.spec().blocks && (b.Moment == momentAccepted || b.Moment == momentAnswered) && startsDuring:
+		return conflictNoRequest
+	}
+	return ""
+}
+
+const (
+	mostFaults  = 20
+	mostWorkers = 3
+	latestAt    = 300 // seconds: the campaign is over by then
+)
+
+// durations are the seconds that a fault may last.
+var durations = []int{halfMinute, minute, fiveMinutes}
+
+var faultID = regexp.MustCompile(`^[a-z0-9_-]{1,40}$`)
+
+// check refuses faults that nobody could judge.
+func check(faults []Fault) error {
+	refused := func(code string) error { return &domain.Error{Kind: domain.Unprocessable, Code: code} }
+	if len(faults) > mostFaults {
+		return refused("too_many_faults")
+	}
+	seen := map[string]bool{}
+	for i, f := range faults {
+		s, isKnown := specOf(f.Kind)
+		hasChannel := len(s.channels) == 0 && f.Channel == "" || slices.Contains(s.channels, f.Channel)
+		hasMoment, hasCount := f.Moment == "", f.Count == 0
+		if f.Kind == workerDeath {
+			// A moment belongs to the work of one channel.
+			hasChannel = (f.Moment == "") == (f.Channel == "") && (f.Channel == "" || hasChannel)
+			hasMoment = f.Moment == "" || slices.Contains(moments, f.Moment)
+			hasCount = f.Count >= 1 && f.Count <= mostWorkers
+		}
+		hasDuration := !s.lasts && f.Seconds == 0 || s.lasts && slices.Contains(durations, f.Seconds)
+		switch {
+		case !faultID.MatchString(f.ID) || seen[f.ID]:
+			return domain.ErrInvalidRequest
+		case !isKnown:
+			return refused("unknown_fault")
+		case !hasChannel:
+			return refused("fault_not_on_channel")
+		case !hasDuration:
+			return refused("duration_not_allowed")
+		case f.At < 0 || f.At > latestAt:
+			return refused("start_not_allowed")
+		case !hasMoment:
+			return refused("moment_not_allowed")
+		case !hasCount:
+			return refused("count_not_allowed")
+		}
+		seen[f.ID] = true
+		for _, other := range faults[:i] {
+			if reason := conflict(f, other); reason != "" {
+				return refused(reason)
+			}
+		}
+	}
+	return nil
+}
+
+// lastEnd is when the last fault is over by the plan. A moment may take a while to come.
+func lastEnd(faults []Fault, zero time.Time) time.Time {
+	last := zero
+	for _, f := range faults {
+		end := f.ends(zero)
+		if f.Moment != "" {
+			end = end.Add(catchTime)
+		}
+		if end.After(last) {
+			last = end
+		}
+	}
+	return last
+}
+
+// isClosing tells whether a fault of the run ends this channel early. Nobody expects it to go on then.
+func isClosing(faults []Fault, channel domain.Channel) bool {
+	return slices.ContainsFunc(faults, func(f Fault) bool { return f.spec().closes && f.hits(channel) })
+}
+
+// providerFaults are those the provider makes. One without a duration stays until the plan ends.
+func providerFaults(faults []Fault, zero, planEnd time.Time) []providerFault {
+	list := []providerFault{}
+	for _, f := range faults {
+		if kind := holdKinds[f.Moment]; kind != "" {
+			list = append(list, providerFault{ID: f.ID, Channel: string(f.Channel), Kind: kind,
+				StartsAt: f.starts(zero), EndsAt: f.starts(zero).Add(catchTime)})
+			continue
+		}
+		if !f.spec().ofProvider {
+			continue
+		}
+		end := planEnd
+		if f.Seconds > 0 {
+			end = f.ends(zero)
+		}
+		list = append(list, providerFault{ID: f.ID, Channel: string(f.Channel), Kind: f.Kind, StartsAt: f.starts(zero), EndsAt: end})
+	}
+	return list
+}
+package scenario
+
+import (
+	"bytes"
+	"cmp"
+	"maps"
+	"slices"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// Results of a promise, the worst first.
+const (
+	broken     = "broken"
+	untested   = "untested"
+	knownLimit = "known_limit"
+	kept       = "kept"
+)
+
+var worstFirst = []string{broken, untested, knownLimit, kept}
+
+// Reasons why a promise could not be tested, next to the reasons why a run ends early.
+const (
+	untestedNoEvidence = "no_evidence"
+	untestedConsentGap = "consents_not_read"
+)
+
+// Promises that every run keeps.
+const (
+	promiseNobodyLost = "nobody_lost"
+	promiseNoSecond   = "no_second_message"
+	promiseNumbers    = "numbers_match"
+	promiseConsent    = "consent_respected"
+	promiseCompletes  = "completes_itself"
+)
+
+// verdict is the judgement on one promise, with its proof.
+type verdict struct {
+	Promise string `json:"promise"`
+	Fault   string `json:"fault,omitzero"` // empty for what every run promises
+	Result  string `json:"result"`
+	Reason  string `json:"reason,omitzero"` // why it is untested
+	proof
+}
+
+// proof counts what was compared. A person is only a delivery id.
+type proof struct {
+	Checked   int   `json:"checked"`
+	Broken    int   `json:"broken"`
+	Undecided int   `json:"undecided"` // may have happened before or after the last check
+	Known     int   `json:"known"`     // people within a known limit
+	TookMS    int64 `json:"took_ms,omitzero"`
+	LimitMS   int64 `json:"limit_ms,omitzero"`
+	PlannedMS int64 `json:"planned_ms,omitzero"` // what the application would have waited
+	// IsLeaderDead: one of the dead workers led River, which finds the lost jobs.
+	IsLeaderDead bool                `json:"is_leader_dead,omitzero"`
+	Samples      []domain.DeliveryID `json:"samples"`
+}
+
+// against notes a person who proves that the promise was broken.
+func (p *proof) against(person domain.DeliveryID) {
+	const mostSamples = 20
+	p.Broken++
+	if len(p.Samples) < mostSamples {
+		p.Samples = append(p.Samples, person)
+	}
+}
+
+// promise judges the evidence and changes nothing. It returns a reason when the evidence is not enough.
+type promise struct {
+	name  string
+	judge func(*evidence) (p proof, reason string)
+}
+
+// catalog holds every promise that the runner knows.
+var catalog = []promise{
+	{promiseNobodyLost, nobodyLost},
+	{promiseNoSecond, noSecondMessage},
+	{promiseNumbers, numbersMatch},
+	{promiseConsent, consentRespected},
+	{promiseCompletes, completesItself},
+}
+
+// judge never answers "kept" without proof: nothing checked means that nothing was tested. A violation
+// that was proven counts even when the rest of the evidence is missing.
+func judge(e *evidence) []verdict {
+	list := promised(e.faults)
+	for i := range list {
+		var found proof
+		var reason string
+		if v := &list[i]; v.Fault == "" {
+			at := slices.IndexFunc(catalog, func(p promise) bool { return p.name == v.Promise })
+			found, reason = catalog[at].judge(e)
+		} else {
+			f := e.faults[slices.IndexFunc(e.faults, func(f Fault) bool { return f.ID == v.Fault })]
+			found, reason = faultJudges[v.Promise](e, f)
+			if f.spec().ofProvider && e.facts[f.ID].Effects == 0 {
+				reason = untestedNoEffect
+			}
+		}
+		list[i].conclude(found, reason)
+	}
+	return list
+}
+
+func (v *verdict) conclude(found proof, reason string) {
+	v.proof, v.Result, v.Reason = found, kept, reason
+	if v.Reason == "" && v.Checked == 0 {
+		v.Reason = untestedNoEvidence
+	}
+	switch {
+	case v.Broken > 0:
+		v.Result, v.Reason = broken, ""
+	case v.Reason != "":
+		v.Result = untested
+	case v.Known > 0:
+		v.Result = knownLimit
+	}
+	if v.Samples == nil {
+		v.Samples = []domain.DeliveryID{}
+	}
+}
+
+// promised lists what a run with these faults has to keep, still without a result.
+func promised(faults []Fault) []verdict {
+	list := []verdict{}
+	for _, p := range catalog {
+		list = append(list, verdict{Promise: p.name, proof: proof{Samples: []domain.DeliveryID{}}})
+	}
+	for _, f := range faults {
+		for _, p := range f.spec().promises {
+			// A channel that a fault closes does not have to go on.
+			isEnded := !slices.ContainsFunc(domain.Channels[:], func(c domain.Channel) bool {
+				return (f.hits(c) || p == promiseGoesOn) && !isClosing(faults, c)
+			})
+			if isEnded && (p == promiseResumes || p == promiseGoesOn) || len(faults) > 1 && p == promiseNeverStops {
+				continue
+			}
+			list = append(list, verdict{Promise: p, Fault: f.ID, proof: proof{Samples: []domain.DeliveryID{}}})
+		}
+	}
+	return list
+}
+
+// nothingTested is the judgement on a run whose evidence is gone.
+func nothingTested(faults []Fault, reason string) []verdict {
+	list := promised(faults)
+	for i := range list {
+		list[i].conclude(proof{}, reason)
+	}
+	return list
+}
+
+// worst is the result of the whole run.
+func worst(list []verdict) string {
+	for _, result := range worstFirst {
+		if slices.ContainsFunc(list, func(v verdict) bool { return v.Result == result }) {
+			return result
+		}
+	}
+	return ""
+}
+
+// nobodyLost compares every person with the provider's records. Equal totals would hide that one person got
+// two messages and another none.
+func nobodyLost(e *evidence) (p proof, reason string) {
+	if len(e.people) == 0 || e.records == nil {
+		return p, untestedNoEvidence
+	}
+	records := map[domain.DeliveryID][]record{}
+	for _, r := range e.records {
+		records[r.Delivery] = append(records[r.Delivery], r)
+	}
+	late := e.lateDeliveries()
+	found := map[domain.Channel]int64{}
+	for _, d := range e.people {
+		p.Checked++
+		found[d.Channel]++
+		isElsewhere := late[d.ID] || d.gaveUp() && e.has(d.Channel, promiseNobodyFailed) // another promise judges it
+		if !isElsewhere && !d.agrees(records[d.ID], slices.Contains(e.refused, d.ID)) {
+			p.against(d.ID)
+		}
+		delete(records, d.ID)
+	}
+	for _, id := range slices.SortedFunc(maps.Keys(records), func(a, b domain.DeliveryID) int { return bytes.Compare(a[:], b[:]) }) {
+		p.against(id) // the provider knows somebody whom we do not
+	}
+	for _, c := range e.stats {
+		if c.Target != found[c.Channel] {
+			p.Broken++
+		}
+	}
+	return p, ""
+}
+
+// The provider's codes, written down a second time on purpose: the audit does not trust the table that the
+// application uses.
+const (
+	codeUnreachable = "30003"
+	codeStop        = "21610"
+)
+
+var reasonOf = map[domain.Channel]map[string]domain.FailReason{
+	domain.SMS: {
+		codeUnreachable: domain.Unreachable, "30005": domain.UnknownNumber, "30006": domain.Landline,
+		"30007": domain.ContentRejected, "21211": domain.InvalidFormat, "21614": domain.InvalidFormat,
+	},
+	domain.Email: {
+		"5.1.1": domain.MailboxNotFound, "5.1.3": domain.InvalidFormat, "5.2.2": domain.MailboxFull, "5.7.1": domain.ContentRejected,
+	},
+}
+
+func failReason(channel domain.Channel, code string) domain.FailReason {
+	return cmp.Or(reasonOf[channel][code], domain.UnrecognizedError)
+}
+
+// agrees tells whether our final state of a person is what the provider's records say.
+func (d person) agrees(records []record, isRefused bool) bool {
+	isDelivered, isOpen := false, false
+	for _, r := range records {
+		isDelivered = isDelivered || r.Status == domain.ResultDelivered
+		isOpen = isOpen || r.Status != domain.ResultDelivered && !r.hasFailed()
+	}
+	switch d.Status {
+	case domain.Delivered:
+		return isDelivered
+	case domain.Skipped:
+		return !isDelivered && !isOpen
+	case domain.Failed:
+		if isDelivered || isOpen {
+			return false
+		}
+		if len(records) == 0 {
+			reason := domain.FailReason(d.Reason)
+			return reason == domain.RecipientRejected && isRefused || reason == domain.UnresolvedVariable
+		}
+		last := records[len(records)-1]
+		return last.ErrorCode != codeStop && failReason(d.Channel, last.ErrorCode) == domain.FailReason(d.Reason)
+	default:
+		return false // no final state
+	}
+}
+
+func (r record) hasFailed() bool {
+	return r.Status == domain.ResultUndelivered || r.Status == domain.ResultFailed
+}
+
+type addressKey struct {
+	channel domain.Channel
+	hash    string
+}
+
+// noSecondMessage counts every acceptance after the first one, delivered or not. Only a phone that was off
+// makes a second one right.
+func noSecondMessage(e *evidence) (p proof, reason string) {
+	last, late := map[addressKey]record{}, e.lateDeliveries()
+	for _, r := range e.records {
+		if late[r.Delivery] {
+			continue // atMostThree judges them
+		}
+		key := addressKey{r.Channel, r.AddressHash}
+		before, isSecond := last[key]
+		if isSecond && (!before.hasFailed() || before.ErrorCode != codeUnreachable) {
+			p.against(r.Delivery)
+		}
+		p.Checked++
+		last[key] = r
+	}
+	return p, ""
+}
+
+// numbersMatch compares the three places that count people.
+func numbersMatch(e *evidence) (p proof, reason string) {
+	if len(e.stats) == 0 || len(e.shown) == 0 || len(e.counted) == 0 {
+		return p, untestedNoEvidence
+	}
+	stored := maps.Clone(e.tallies)
+	for key, n := range e.counted {
+		p.Checked++
+		if stored[key] != n {
+			p.Broken++
+		}
+		delete(stored, key)
+	}
+	for _, n := range stored {
+		if n != 0 {
+			p.Broken++
+		}
+	}
+	for _, c := range e.stats {
+		p.Checked++
+		isShown := slices.ContainsFunc(e.shown, func(s channelNumbers) bool {
+			return s.Channel == c.Channel && s.Target == c.Target && s.Counts == c.Counts
+		})
+		if !isShown {
+			p.Broken++
+		}
+	}
+	return p, ""
+}
+
+const (
+	// mostConsentGap: a consent that was changed is changed back after two minutes, so a longer gap may hide it.
+	mostConsentGap = 2 * time.Minute
+	// commitTime: a change carries the time at which it was made, but others see it only once it is committed.
+	commitTime = time.Second
+)
+
+// consentRespected looks for messages to people whose consent was closed before the last check. The batch
+// got its ID right before that check, and the ID holds the time.
+func consentRespected(e *evidence) (p proof, reason string) {
+	changes := map[domain.DeliveryID][]consentChange{}
+	for _, c := range e.consents {
+		changes[c.Delivery] = append(changes[c.Delivery], c)
+	}
+	for _, r := range e.records {
+		p.Checked++
+		closed, isClosed := closedAt(changes[r.Delivery], r.AcceptedAt)
+		switch {
+		case !isClosed:
+		case closed.Before(r.Batch.Time().Add(-commitTime)):
+			p.against(r.Delivery)
+		default:
+			p.Undecided++
+		}
+	}
+	if e.consentGap > mostConsentGap {
+		return p, untestedConsentGap
+	}
+	return p, ""
+}
+
+// closedAt tells since when the consent was closed at that moment. Whoever never changed it had given it.
+func closedAt(changes []consentChange, at time.Time) (since time.Time, isClosed bool) {
+	var last consentChange
+	for _, c := range changes {
+		if !c.At.After(at) && c.At.After(last.At) {
+			last = c
+		}
+	}
+	return last.At, !last.At.IsZero() && !last.Allowed
+}
+
+// completesItself: the campaign ended before the run lost its patience and cancelled it.
+func completesItself(e *evidence) (p proof, reason string) {
+	if e.status == "" {
+		return p, untestedNoEvidence
+	}
+	p.Checked = 1
+	if e.status != domain.CampaignCompleted {
+		p.Broken = 1
+	}
+	return p, ""
+}
+package scenario
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// database reads the application's tables directly: a run must see what happens while api is dead.
+type database struct{ pool *pgxpool.Pool }
+
+// databasePatience is shorter than the pause between two reads would feel: Postgres dies during runs,
+// and a connection to a killed container hangs.
+const databasePatience = 3 * time.Second
+
+func openDatabase(ctx context.Context, url string) (*database, error) {
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, errors.New("invalid database url") // pgx's message may hold the password
+	}
+	const maxConns = 5
+	cfg.MaxConns, cfg.ConnConfig.ConnectTimeout = maxConns, databasePatience
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("creating pool: %w", err)
+	}
+	return &database{pool: pool}, nil
+}
+
+// isBusy tells whether a campaign is being prepared or sent, or has a call of the AI running.
+func (d *database) isBusy(ctx context.Context) (isBusy bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, databasePatience)
+	defer cancel()
+	err = d.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM campaigns WHERE status IN ('queued', 'sending'))
+		OR EXISTS (SELECT 1 FROM ai_calls WHERE status IN ('queued', 'running'))`).Scan(&isBusy)
+	if err != nil {
+		return false, fmt.Errorf("looking for running campaigns: %w", err)
+	}
+	return isBusy, nil
+}
+
+// owner reads who started the campaign. It reports false when there is no such campaign.
+func (d *database) owner(ctx context.Context, id domain.CampaignID) (owner domain.OwnerID, isFound bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, databasePatience)
+	defer cancel()
+	var text string
+	err = d.pool.QueryRow(ctx, "SELECT owner_id::text FROM campaigns WHERE id = $1", id.String()).Scan(&text)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return owner, false, nil
+	}
+	if err == nil {
+		err = owner.UnmarshalText([]byte(text))
+	}
+	if err != nil {
+		return owner, false, fmt.Errorf("reading the owner of a campaign: %w", err)
+	}
+	return owner, true, nil
+}
+
+// snapshot is the run's campaign at one moment.
+type snapshot struct {
+	at       time.Time
+	status   domain.CampaignStatus // empty before the campaign exists
+	version  int64
+	ai       generation // the newest one
+	channels []channelNumbers
+	// open is the number of people without a final result, and unread the results not applied yet.
+	open, unread int
+}
+
+type generation struct {
+	id     string
+	status domain.GenerationStatus
+	runs   int
+}
+
+func (s snapshot) isLaunched() bool {
+	return s.status == domain.CampaignQueued || s.status == domain.CampaignSending || s.status == domain.CampaignCompleted
+}
+
+func (s snapshot) isReady() bool {
+	return s.status == domain.CampaignReady && s.ai.status == domain.GenerationSucceeded
+}
+
+// numbers are the counters of the campaign when they were last read.
+type numbers struct {
+	ReadAt   time.Time        `json:"read_at"`
+	Channels []channelNumbers `json:"channels"`
+}
+
+type channelNumbers struct {
+	Channel      domain.Channel       `json:"channel"`
+	Status       domain.ChannelStatus `json:"status"`
+	Target       int64                `json:"target"`
+	Counts       counts               `json:"counts"`
+	Wait         *wait                `json:"wait"`
+	CancelReason *domain.CancelReason `json:"cancel_reason"`
+}
+
+// counts always add up to the target.
+type counts struct {
+	Delivered   int64 `json:"delivered"`
+	Awaiting    int64 `json:"awaiting"`
+	Pending     int64 `json:"pending"`
+	Retry       int64 `json:"retry"`
+	Skipped     int64 `json:"skipped"`
+	Failed      int64 `json:"failed"`
+	Unconfirmed int64 `json:"unconfirmed"`
+}
+
+type wait struct {
+	Reason domain.PauseReason `json:"reason"`
+	Until  time.Time          `json:"until"`
+}
+
+// read looks at everything in one round trip.
+func (d *database) read(ctx context.Context, id domain.CampaignID) (s snapshot, err error) {
+	ctx, cancel := context.WithTimeout(ctx, databasePatience)
+	defer cancel()
+	batch := &pgx.Batch{}
+	batch.Queue(`SELECT now(), c.status, c.version, a.id::text, a.status, a.runs
+			FROM campaigns c, LATERAL (SELECT * FROM ai_calls WHERE campaign_id = c.id 
+				ORDER BY created_at DESC, id DESC LIMIT 1) a WHERE c.id = $1`, id.String()).
+		QueryRow(func(row pgx.Row) error {
+			err := row.Scan(&s.at, &s.status, &s.version, &s.ai.id, &s.ai.status, &s.ai.runs)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		})
+	batch.Queue(`SELECT c.channel, c.status, c.target_count, c.cancel_reason,
+			coalesce(sum(s.count) FILTER (WHERE s.status = 'delivered'), 0)::bigint,
+			coalesce(sum(s.count) FILTER (WHERE s.status IN ('sending', 'unknown', 'provider_sent')), 0)::bigint,
+			coalesce(sum(s.count) FILTER (WHERE s.status = 'pending' AND s.reason = ''), 0)::bigint,
+			coalesce(sum(s.count) FILTER (WHERE s.status = 'pending' AND s.reason = 'retry'), 0)::bigint,
+			coalesce(sum(s.count) FILTER (WHERE s.status = 'skipped'), 0)::bigint,
+			coalesce(sum(s.count) FILTER (WHERE s.status = 'failed'), 0)::bigint,
+			coalesce(sum(s.count) FILTER (WHERE s.status = 'unconfirmed'), 0)::bigint,
+			p.pause_reason, p.paused_until
+		FROM campaign_channels c LEFT JOIN campaign_stats s USING (campaign_id, channel)
+			LEFT JOIN channel_state p ON p.channel = c.channel AND p.paused_until > now()
+		WHERE c.campaign_id = $1 GROUP BY c.campaign_id, c.channel, p.channel ORDER BY c.channel DESC`, id.String()).
+		Query(func(rows pgx.Rows) error {
+			for rows.Next() {
+				var c channelNumbers
+				var reason *domain.PauseReason
+				var until *time.Time
+				if err := rows.Scan(&c.Channel, &c.Status, &c.Target, &c.CancelReason, &c.Counts.Delivered,
+					&c.Counts.Awaiting, &c.Counts.Pending, &c.Counts.Retry, &c.Counts.Skipped, &c.Counts.Failed,
+					&c.Counts.Unconfirmed, &reason, &until); err != nil {
+					return err
+				}
+				if reason != nil && until != nil && c.Status == domain.ChannelSending {
+					c.Wait = &wait{Reason: *reason, Until: *until}
+				}
+				s.channels = append(s.channels, c)
+			}
+			return rows.Err()
+		})
+	batch.Queue(`SELECT count(*) FILTER (WHERE d.status IN ('pending', 'sending', 'unknown', 'provider_sent')),
+			count(*) FILTER (WHERE EXISTS (SELECT 1 FROM webhook_events e WHERE e.delivery_id = d.id AND e.processed_at IS NULL))
+		FROM deliveries d WHERE d.campaign_id = $1`, id.String()).
+		QueryRow(func(row pgx.Row) error { return row.Scan(&s.open, &s.unread) })
+	if err := d.pool.SendBatch(ctx, batch).Close(); err != nil {
+		return snapshot{}, fmt.Errorf("reading the campaign of the run: %w", err)
+	}
+	return s, nil
+}
+// Package scenario runs the scenario mode. It opens a real campaign, breaks the real system around it and
+// proves from the records whether the promises held. It reads the browser's requests and therefore never
+// reaches Docker: only the gate does.
+package scenario
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"sync"
+	"time"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/config"
+)
+
+// keptRuns is how many runs stay on the disk.
+const keptRuns = 100
+
+var (
+	errRunActive      = &domain.Error{Kind: domain.Conflict, Code: "run_active"}
+	errCampaignActive = &domain.Error{Kind: domain.Conflict, Code: "campaign_active"}
+	errNoDocker       = &domain.Error{Kind: domain.Conflict, Code: "docker_unavailable"}
+	errNotRunning     = &domain.Error{Kind: domain.Conflict, Code: "run_not_active"}
+)
+
+// Runner owns all runs. At most one of them is active.
+type Runner struct {
+	cfg             config.Runner
+	log             *zap.Logger
+	journal         *journal
+	database        *database
+	api, mock, gate service
+	ownerTime       time.Duration
+
+	// starting is held while Postgres is asked, so that two requests cannot both find the way free.
+	starting sync.Mutex
+
+	mu    sync.Mutex
+	runs  []*run // the newest first
+	queue chan *run
+}
+
+// New reads the stored runs. Close releases the database.
+func New(ctx context.Context, cfg config.Runner, log *zap.Logger) (*Runner, error) {
+	kept, err := openJournal(cfg.RunsDir)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := kept.load()
+	if err != nil {
+		return nil, err
+	}
+	db, err := openDatabase(ctx, cfg.DatabaseURL.Reveal())
+	if err != nil {
+		return nil, err
+	}
+	r := &Runner{
+		cfg: cfg, log: log, journal: kept, database: db, ownerTime: ownerTime,
+		api: newService("api", cfg.APIURL), mock: newService("mock-provider", cfg.ProviderURL),
+		gate: newService("gate", cfg.GateURL), queue: make(chan *run, 1),
+	}
+	for _, entries := range stored {
+		next := newRun(r, start{})
+		for _, e := range entries {
+			next.apply(e)
+		}
+		r.runs = append(r.runs, next)
+	}
+	return r, nil
+}
+
+func (r *Runner) Close() { r.database.pool.Close() }
+
+// Play goes on with the run that the last process left open and then plays what the screens start.
+func (r *Runner) Play(ctx context.Context) error {
+	for _, open := range slices.Backward(r.all()) {
+		if !open.isOver() {
+			open.isResumed = true
+			open.play(ctx)
+		}
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case next := <-r.queue:
+			next.play(ctx)
+		}
+	}
+}
+
+func (r *Runner) all() []*run {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.runs)
+}
+
+func (r *Runner) find(id RunID) (*run, error) {
+	for _, known := range r.all() {
+		if known.start.Run == id {
+			return known, nil
+		}
+	}
+	return nil, domain.ErrNotFound
+}
+
+// blocker tells why no run can start now.
+func (r *Runner) blocker(ctx context.Context) error {
+	if slices.ContainsFunc(r.all(), func(known *run) bool { return !known.isOver() }) {
+		return errRunActive
+	}
+	isBusy, err := r.database.isBusy(ctx)
+	if err != nil {
+		return err
+	}
+	if isBusy {
+		return errCampaignActive
+	}
+	return nil
+}
+
+func (r *Runner) hasDocker(ctx context.Context) bool {
+	var now gateStatus
+	return r.gate.call(ctx, http.MethodGet, "/status", nil, nil, &now) == nil && now.IsDockerAvailable
+}
+
+// begin starts a run, or finds the one that an earlier request with the same ID started.
+func (r *Runner) begin(ctx context.Context, wish start, owner domain.OwnerID) (*run, error) {
+	r.starting.Lock()
+	defer r.starting.Unlock()
+	if known, err := r.find(wish.Run); err == nil {
+		if !known.isOver() && known.visitor().IsZero() {
+			known.setOwner(owner)
+		}
+		return known, nil
+	}
+	if err := r.blocker(ctx); err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(wish.Faults, func(f Fault) bool { return f.spec().service != "" }) && !r.hasDocker(ctx) {
+		return nil, errNoDocker
+	}
+	wish.Campaign = domain.CampaignID(domain.NewID[runTag]())
+	next := newRun(r, wish)
+	next.owner = owner
+	if err := next.write(entry{Start: &wish}); err != nil {
+		return nil, err
+	}
+	next.happened(ctx, Event{Source: sourceRunner, Kind: "run_started"})
+
+	r.mu.Lock()
+	r.runs = append([]*run{next}, r.runs...)
+	var old []*run
+	if len(r.runs) > keptRuns {
+		old = r.runs[keptRuns:]
+		r.runs = slices.Clone(r.runs[:keptRuns])
+	}
+	r.mu.Unlock()
+	for _, past := range old {
+		if err := r.journal.remove(past.start.Run); err != nil {
+			r.log.Warn("old run not removed", zap.Error(err))
+		}
+	}
+	r.queue <- next // never blocks: no other run is active
+	return next, nil
+}
+
+// stop ends a run early. Asking twice is fine.
+func (r *run) stop() error {
+	if r.isOver() {
+		return errNotRunning
+	}
+	if isAsked, _ := r.has(stepStop); !isAsked {
+		if err := r.write(entry{Todo: stepStop}); err != nil {
+			return err
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.interrupt != nil {
+		r.interrupt(errStopRequested)
+	}
+	return nil
+}

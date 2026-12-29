@@ -1,0 +1,151 @@
+.claude\worktrees\agent-a49eb9c192eb45c42\CLAUDE.md:42:- **Tekilliği ve durum geçişlerini Postgres garanti eder:** unique key ve koşullu `UPDATE`. "Önce kontrol et, sonra yaz" yarışa açıktır.
+.claude\worktrees\agent-a49eb9c192eb45c42\DECISIONS.md:108:Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte yapılır, sonra tek transaction'da `version` koşullu `UPDATE` ve River işi yazılır. Hiç satır değişmezse iş eklenmez.
+.claude\worktrees\agent-a49eb9c192eb45c42\docs\spec.md:182:- Çağrıdan önce en yüksek olası maliyet `ai_budget` içinde tek bir koşullu `UPDATE` ile ayrılır. Yer yoksa çağrı yapılmaz. Sonuçta gerçek maliyet yazılır.
+.claude\worktrees\agent-a49eb9c192eb45c42\docs\spec.md:193:2. **Kilit:** Tek transaction'da `UPDATE campaigns SET generation_id = key` yalnızca `status = 'ready'`, `version` uyuyor ve kilit boşsa çalışır; ardından `ai_calls` satırı ve `ai.generate` River işi yazılır. Yeni kampanya kilitli oluşur. Hiç satır değişmezse iş eklenmez, 409 döner.
+.claude\worktrees\agent-a49eb9c192eb45c42\docs\spec.md:196:5. Elle düzenleme, kanal değiştirme ve başlatma, kilit doluyken 409 alır. Koşul, `campaigns` satırını değiştiren `UPDATE` içindedir.
+.claude\worktrees\agent-a49eb9c192eb45c42\docs\spec.md:205:2. **Çağrı hakkı:** Koşullu `UPDATE` ile `runs` artırılır. 2'yi aşacaksa üretim `failed` olur. Bu sayı River'ın deneme sayısından bağımsızdır.
+.claude\worktrees\agent-a49eb9c192eb45c42\docs\spec.md:220:Önce kampanya okunur ve kontroller bellekte yapılır (optimistic concurrency). Sonra tek transaction: `UPDATE campaigns SET status = 'queued', version = version + 1 ... WHERE id, owner_id, status = 'ready', version uyuyor ve üretim kilidi boşsa`, ardından `campaign.launched` River işi. Hiç satır değişmezse iş eklenmez ve 409 döner. Başlatma öncesinde içerik geçerli, desteklenmeyen koşullar onaylı ve sayı 0'dan büyük olmalıdır.
+.claude\worktrees\agent-a49eb9c192eb45c42\docs\spec.md:239:5. **Sıra:** `channel_state.next_send_at` tek `UPDATE` ile 1,05 saniye ileri alınır. Kalan bekleme DB saatine göre döner, worker yerel monotonik saatle bekler.
+.claude\worktrees\agent-a49eb9c192eb45c42\docs\spec.md:305:- **Pazarlamacı:** `pause` yalnızca `sending`, `resume` ve `finish` yalnızca `paused` kanalda çalışır. Üçü de koşullu `UPDATE`'tir. `resume` ve `finish` isteği ekranda görünen `paused_at` değerini taşır; geç gelen eski istek yeni bir durdurmayı kaldıramaz.
+.claude\worktrees\agent-ae5517f1cadf9c97f\CLAUDE.md:42:- **Tekilliği ve durum geçişlerini Postgres garanti eder:** unique key ve koşullu `UPDATE`. "Önce kontrol et, sonra yaz" yarışa açıktır.
+.claude\worktrees\agent-ae5517f1cadf9c97f\DECISIONS.md:118:Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte yapılır, sonra tek transaction'da `version` koşullu `UPDATE` ve River işi yazılır. Hiç satır değişmezse iş eklenmez.
+.claude\worktrees\agent-ae5517f1cadf9c97f\docs\spec.md:197:- Çağrıdan önce en yüksek olası maliyet `ai_budget` içinde tek bir koşullu `UPDATE` ile ayrılır. Yer yoksa çağrı yapılmaz. Sonuçta gerçek maliyet yazılır.
+.claude\worktrees\agent-ae5517f1cadf9c97f\docs\spec.md:208:2. **Kilit:** Tek transaction'da `UPDATE campaigns SET generation_id = key` yalnızca `status = 'ready'`, `version` uyuyor ve kilit boşsa çalışır; ardından `ai_calls` satırı ve `ai.generate` River işi yazılır. Yeni kampanya kilitli oluşur. Hiç satır değişmezse iş eklenmez, 409 döner.
+.claude\worktrees\agent-ae5517f1cadf9c97f\docs\spec.md:211:5. Elle düzenleme, kanal değiştirme ve başlatma, kilit doluyken 409 alır. Koşul, `campaigns` satırını değiştiren `UPDATE` içindedir.
+.claude\worktrees\agent-ae5517f1cadf9c97f\docs\spec.md:220:2. **Çağrı hakkı:** Koşullu `UPDATE` ile `runs` artırılır. 2'yi aşacaksa üretim `failed` olur. Bu sayı River'ın deneme sayısından bağımsızdır.
+.claude\worktrees\agent-ae5517f1cadf9c97f\docs\spec.md:235:Önce kampanya okunur ve kontroller bellekte yapılır (optimistic concurrency). Sonra tek transaction: `UPDATE campaigns SET status = 'queued', version = version + 1 ... WHERE id, owner_id, status = 'ready', version uyuyor ve üretim kilidi boşsa`, ardından `campaign.launched` River işi. Hiç satır değişmezse iş eklenmez ve 409 döner. Başlatma öncesinde içerik geçerli, desteklenmeyen koşullar onaylı ve seçili her kanalın sayısı 0'dan büyük olmalıdır.
+.claude\worktrees\agent-ae5517f1cadf9c97f\docs\spec.md:254:5. **Sıra:** `channel_state.next_send_at` tek `UPDATE` ile 1,05 saniye ileri alınır. Kalan bekleme DB saatine göre döner, worker yerel monotonik saatle bekler.
+.claude\worktrees\agent-ae5517f1cadf9c97f\docs\spec.md:320:- **Pazarlamacı:** `pause` yalnızca `sending`, `resume` ve `finish` yalnızca `paused` kanalda çalışır. Üçü de koşullu `UPDATE`'tir. `resume` ve `finish` isteği ekranda görünen `paused_at` değerini taşır; geç gelen eski istek yeni bir durdurmayı kaldıramaz.
+.claude\worktrees\agent-ae5517f1cadf9c97f\docs\wayfinder\backend\research\deneme\river_test.go:258:		must(p.Exec(ctx, "UPDATE river_job SET attempt=2 WHERE id=$1", j.ID)) // as if rescued and picked up again
+.claude\worktrees\agent-ae5517f1cadf9c97f\docs\wayfinder\backend\research\deneme\river_test.go:280:			_ = os.WriteFile(os.Getenv("KILL_FLAG"), []byte("x"), 0o600)
+.claude\worktrees\agent-ae5517f1cadf9c97f\docs\wayfinder\backend\research\kutuphaneler.md:33:Neden: tekillik, işin durumuna bakan kısmi bir unique index'tir; ekleme `ON CONFLICT ... DO UPDATE` kullanır ([index](https://github.com/riverqueue/river/blob/v0.51.3/riverdriver/riverpgxv5/migration/main/006_bulk_unique.up.sql), [sorgu](https://github.com/riverqueue/river/blob/v0.51.3/riverdriver/riverpgxv5/internal/dbsqlc/river_job.sql.go), [doküman](https://riverqueue.com/docs/unique-jobs), [JobCompleteTx](https://github.com/riverqueue/river/blob/v0.51.3/job_complete_tx.go)).
+CLAUDE.md:44:- **Tekilliği ve durum geçişlerini Postgres garanti eder:** unique key ve koşullu `UPDATE`. "Önce kontrol et, sonra yaz" yarışa açıktır. Gönderim sırasında önce kampanya kanalı kilitlenir (D55).
+DECISIONS.md:121:Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte yapılır, sonra tek transaction'da `version` koşullu `UPDATE` ve River işi yazılır. Hiç satır değişmezse iş eklenmez.
+docs\adr\0035-test-yaklasimi.md:12:- **Postgres, Valkey veya River'ı taklit etmek:** Taklit, kilitleri ve koşullu `UPDATE`'i göstermez; test yanlış yere güven verir.
+docs\adr\0035-test-yaklasimi.md:32:| Kilidi test tutar, iki `UPDATE` bekler, kilit bırakılır | 20 yarışın 20'sinde tek kazanan |
+docs\design\backend-notes.md:31:- [x] **`web/` testi yolladığı istek gövdelerini `internal/contract/testdata/api/` altındaki örneklerle karşılaştırır**, Go testi aynı dosyaları okur (D60). Backend bilinmeyen alanı reddettiği için bir yazım farkı düğmeyi tamamen bozar. Web tarafı hazır (`contract.test.tsx`), Go tarafı bekliyor. Ticket [04](../issues/04-istekten-kitleye.md).
+docs\design\backend.md:61:- **Satırlar `domain`'e yüklenir:** gönderim turu (en fazla 100), webhook (en fazla 1.000), kontrol işi. Tek toplu `UPDATE` ile yazılır.
+docs\design\backend.md:70:[Omitted long matching line]
+docs\issues\09-baslatma-ve-hazirlama.md:59:  - `TestPrepare_WritesTheAudienceOnceAWorkerIsThere`: ikisi tek `UPDATE` ile yazılır
+docs\issues\23-web-yeni-sozlesme.md:47:- **Sözleşme testi (D60):** `web/src/api/contract.test.tsx`, ekranı kullanarak 12 isteği yollar ve gövdeleri `internal/contract/testdata/api/requests/` ile karşılaştırır. İptal ve retry gövdesi bilerek bozulunca ilgili iki test düştü.
+docs\spec.md:205:- Çağrıdan önce en yüksek olası maliyet `ai_budget` içinde tek bir koşullu `UPDATE` ile ayrılır. Yer yoksa çağrı yapılmaz. Sonuçta gerçek maliyet yazılır.
+docs\spec.md:217:2. **Kilit:** Tek transaction'da `UPDATE campaigns SET generation_id = key` yalnızca `status = 'ready'`, `version` uyuyor ve kilit boşsa çalışır; ardından `ai_calls` satırı ve `ai.generate` River işi yazılır. Yeni kampanya kilitli oluşur. Hiç satır değişmezse iş eklenmez, 409 döner.
+docs\spec.md:220:5. Elle düzenleme, kanal değiştirme ve başlatma, kilit doluyken 409 alır. Koşul, `campaigns` satırını değiştiren `UPDATE` içindedir.
+docs\spec.md:229:2. **Çağrı hakkı:** Koşullu `UPDATE` ile `runs` artırılır. `runs - retry_base` 2'yi aşacaksa üretim `failed` olur. `runs` hiç sıfırlanmaz. Bu sayı River'ın deneme sayısından bağımsızdır.
+docs\spec.md:244:Önce kampanya okunur ve kontroller bellekte yapılır (optimistic concurrency). Sonra tek transaction: `UPDATE campaigns SET status = 'queued', version = version + 1 ... WHERE id, owner_id, status = 'ready', version uyuyor ve üretim kilidi boşsa`, ardından alıcı hazırlama işi. Hiç satır değişmezse iş eklenmez ve 409 döner. Başlatma öncesinde içerik geçerli, desteklenmeyen koşullar onaylı ve seçili her kanalın sayısı 0'dan büyük olmalıdır.
+docs\spec.md:264:5. **Sıra:** `channel_state.next_send_at` tek `UPDATE` ile 1,05 saniye ileri alınır. Kalan bekleme DB saatine göre döner, worker yerel monotonik saatle bekler.
+docs\spec.md:282:2. **Önce kilit, sonra okuma:** Kilit `FOR NO KEY UPDATE` ile alınır, satırlar ve sayılar ardından ayrı sorguyla okunur. Tek sorguda birleşirse kilitten önceki eski veri okunabilir. İzolasyon düzeyi `READ COMMITTED`'dır.
+docs\spec.md:285:5. Webhook olayları `FOR UPDATE SKIP LOCKED` ile alınır; olayların kampanyaları kilitsiz bulunur, çünkü gönderimin kampanyası değişmez.
+docs\spec.md:468:- Koşullu `UPDATE` satır değiştirmezse kampanya bir kez okunur ve aynı `domain` kontrolü nedeni bulur; kontrol temizse `stale_version` döner. Yazma tekrarlanmaz.
+docs\wayfinder\backend\issues\03-domain-modeli.md:12:- Durum geçişlerini hem domain hem Postgres'in koşullu `UPDATE`'i bilir. Kural iki yerde ayrışmadan nasıl yazılır?
+docs\wayfinder\backend\issues\07-hata-yonetimi.md:12:- Koşullu `UPDATE` satır değiştirmeyince nedenin (`stale_version`, `generation_in_progress`, `already_launched`) nasıl bulunacağı.
+internal\infrastructure\postgres\audience_test.go:160:	testkit.Exec(t, db, "UPDATE customer_consents SET allowed = false WHERE customer_id = 2 AND channel = 'sms'")
+internal\infrastructure\postgres\migrate_test.go:46:	testkit.Exec(t, db, "UPDATE customers SET city = 'Moved' WHERE id = 1")
+internal\infrastructure\postgres\migrate_test.go:82:	testkit.Exec(t, first, "UPDATE customers SET city = 'Mine' WHERE id = 1")
+internal\infrastructure\postgres\migrate_test.go:113:		"failed without a stage":      "UPDATE campaigns SET status = 'failed' WHERE id = $1",
+internal\infrastructure\postgres\migrate_test.go:114:		"stage on a ready campaign":   "UPDATE campaigns SET failure_stage = 'rule', failure_code = 'x' WHERE id = $1",
+internal\infrastructure\postgres\migrate_test.go:115:		"unknown generation":          "UPDATE campaigns SET generation_id = uuidv7() WHERE id = $1",
+internal\infrastructure\postgres\migrate_test.go:116:		"cancel reason while sending": "UPDATE campaign_channels SET cancel_reason = 'user' WHERE campaign_id = $1",
+internal\infrastructure\postgres\migrate_test.go:117:		"cancelled without a reason":  "UPDATE campaign_channels SET status = 'cancelling' WHERE campaign_id = $1",
+internal\infrastructure\river\river_test.go:136:	testkit.Exec(t, db, "UPDATE river.river_job SET state = 'retryable', scheduled_at = now() + interval '1 minute'")
+internal\presentation\httpapi\contract_test.go:23:var update = flag.Bool("update", false, "write the response examples that the web tests read")
+internal\presentation\httpapi\contract_test.go:25:const examples = "../../contract/testdata/api"
+internal\presentation\httpapi\contract_test.go:138:				if err := os.WriteFile(file, raw, 0o600); err != nil {
+internal\test\ai_test.go:140:	testkit.Exec(t, s.db, "UPDATE ai_budget SET day = day - 1")
+internal\test\ai_test.go:184:	testkit.Exec(t, s.db, "UPDATE ai_budget SET day = day - 1")
+internal\test\blocks_test.go:119:	testkit.Exec(t, s.db, "UPDATE campaigns SET include_blocked = true WHERE id = $1", again)
+internal\test\blocks_test.go:120:	testkit.Exec(t, s.db, "UPDATE customer_consents SET allowed = false, updated_at = now() WHERE channel = 'sms' AND customer_id = (SELECT id FROM customers WHERE phone = $1)", phones[2])
+internal\test\blocks_test.go:139:	testkit.Exec(t, s.db, "UPDATE customers SET phone = '+905559998877' WHERE phone = $1", phones[1])
+internal\test\cancel_test.go:118:	testkit.Exec(t, s.db, "UPDATE campaigns SET owner_id = (SELECT owner_id FROM campaigns WHERE id = $1) WHERE id = $2", id, done)
+internal\test\cancel_test.go:119:	testkit.Exec(t, s.db, "UPDATE channel_state SET paused_until = NULL, pause_reason = NULL")
+internal\test\cancel_test.go:174:	testkit.Exec(t, s.db, `UPDATE deliveries d SET customer_id = n.customer_id
+internal\test\cancel_test.go:232:	testkit.Exec(t, s.db, "UPDATE campaign_stats SET count = $2 WHERE campaign_id = $1", id, huge)
+internal\test\cancel_test.go:233:	testkit.Exec(t, s.db, "UPDATE campaign_channels SET target_count = $2 WHERE campaign_id = $1", id, huge)
+internal\test\compose_test.go:378:	testkit.Exec(s, s.db, "UPDATE river.river_job SET attempted_at = attempted_at - interval '10 minutes' WHERE state = 'running'")
+internal\test\compose_test.go:442:	if _, err := lock.Exec(t.Context(), "SELECT 1 FROM campaigns WHERE id = $1 FOR UPDATE", id); err != nil {
+internal\test\consent_test.go:25:	testkit.Exec(t, s.db, "UPDATE customer_consents SET allowed = false, updated_at = now() WHERE customer_id = ANY($1) AND channel = 'sms'", both[:2])
+internal\test\consent_test.go:26:	testkit.Exec(t, s.db, "UPDATE deliveries SET reason = 'retry', attempts = 1, next_attempt_at = now() WHERE customer_id = $1 AND channel = 'sms'", both[1])
+internal\test\consent_test.go:27:	testkit.Exec(t, s.db, "UPDATE campaign_stats SET count = count - 1 WHERE channel = 'sms' AND status = 'pending'")
+internal\test\consent_test.go:31:	testkit.Exec(t, s.db, "UPDATE channel_state SET paused_until = NULL, pause_reason = NULL")
+internal\test\consent_test.go:90:	testkit.Exec(t, s.db, "UPDATE river.river_job SET scheduled_at = now(), state = 'available' WHERE kind = 'consent.revert'")
+internal\test\consent_test.go:110:	testkit.Exec(t, s.db, "UPDATE customer_consents SET updated_at = clock_timestamp() WHERE NOT allowed AND customer_id = ANY($1) AND updated_at > now() - interval '1 minute'", stopped) // STOP
+internal\test\crash_test.go:26:	testkit.Exec(s, s.db, "UPDATE river.river_job SET state = 'available', scheduled_at = now() WHERE state = 'running'")
+internal\test\crash_test.go:68:			release := s.hold("SELECT 1 FROM campaign_channels FOR UPDATE")
+internal\test\crash_test.go:143:	testkit.Exec(s, s.db, "UPDATE channel_state SET paused_until = NULL, pause_reason = NULL")
+internal\test\crash_test.go:177:	testkit.Exec(t, s.db, "UPDATE deliveries SET status = 'delivered', next_check_at = NULL WHERE id IN (SELECT id FROM deliveries ORDER BY id LIMIT 5)")
+internal\test\crash_test.go:178:	testkit.Exec(t, s.db, "UPDATE campaign_stats SET count = 15 WHERE status = 'provider_sent'")
+internal\test\crash_test.go:180:	testkit.Exec(t, s.db, "UPDATE river.river_job SET state = 'available', finalized_at = NULL, scheduled_at = now() WHERE id = (SELECT max(id) FROM river.river_job WHERE kind = 'delivery.send')")
+internal\test\crash_test.go:202:	testkit.Exec(t, s.db, "UPDATE deliveries SET status = 'pending', reason = 'retry', next_check_at = NULL, next_attempt_at = now()")
+internal\test\crash_test.go:203:	testkit.Exec(t, s.db, "UPDATE campaign_stats SET status = 'pending', reason = 'retry' WHERE count > 0")
+internal\test\crash_test.go:255:	testkit.Exec(s, s.db, "UPDATE deliveries SET next_check_at = now() WHERE status = 'unknown'")
+internal\test\crash_test.go:343:	testkit.Exec(t, s.db, "UPDATE deliveries SET batch_id = uuidv7(interval '-61 minutes')")
+internal\test\crash_test.go:344:	testkit.Exec(t, s.db, "UPDATE deliveries SET batch_id = (SELECT min(batch_id::text)::uuid FROM deliveries)")
+internal\test\edit_test.go:321:	testkit.Exec(t, s.db, "UPDATE river.river_job SET state = 'cancelled', finalized_at = now() WHERE kind = 'ai.generate' AND finalized_at IS NULL")
+internal\test\edit_test.go:375:		if _, err := winner.Exec(t.Context(), "UPDATE campaigns SET "+tt.change+" WHERE id = $1", got.ID); err != nil {
+internal\test\edit_test.go:424:	testkit.Exec(t, s.db, "UPDATE campaigns SET prompt = 'Herkese kahve', sms_text = NULL")
+internal\test\errors_test.go:38:	testkit.Exec(s, s.db, "UPDATE channel_state SET paused_until = now() WHERE channel = $1", channel)
+internal\test\errors_test.go:108:	testkit.Exec(t, s.db, "UPDATE channel_state SET consecutive_failures = 3 WHERE channel = 'sms'")
+internal\test\errors_test.go:112:	testkit.Exec(t, s.db, "UPDATE channel_state SET consecutive_failures = 40 WHERE channel = 'sms'")
+internal\test\errors_test.go:116:	testkit.Exec(t, s.db, "UPDATE channel_state SET consecutive_failures = 0 WHERE channel = 'sms'")
+internal\test\errors_test.go:145:		testkit.Exec(t, s.db, "UPDATE deliveries SET next_attempt_at = now() WHERE channel = 'sms'")
+internal\test\errors_test.go:202:	testkit.Exec(t, s.db, "UPDATE deliveries SET reason = 'retry', attempts = 1, next_attempt_at = now()")
+internal\test\errors_test.go:203:	testkit.Exec(t, s.db, "UPDATE campaign_stats SET reason = 'retry'")
+internal\test\errors_test.go:370:	testkit.Exec(t, s.db, "UPDATE campaign_channels SET last_served_at = now() + interval '1 hour' WHERE campaign_id = $1", other)
+internal\test\errors_test.go:440:	testkit.Exec(t, s.db, "UPDATE campaigns SET launched_at = now() - CASE WHEN id = $1 THEN interval '24 hours 1 minute' ELSE interval '23 hours' END", old)
+internal\test\launch_test.go:127:		testkit.Exec(t, s.db, "UPDATE campaigns SET "+change+" WHERE id = $1", copied)
+internal\test\launch_test.go:179:	release := s.hold("SELECT 1 FROM campaigns WHERE id = $1 FOR UPDATE", draft.ID)
+internal\test\launch_test.go:242:	testkit.Exec(t, s.db, "UPDATE river.river_job SET attempted_at = now() - interval '5 minutes 1 second' WHERE state = 'running'")
+internal\test\launch_test.go:265:			testkit.Exec(t, s.db, "UPDATE customer_consents SET allowed = false WHERE channel = ANY($1)", tt.leave)
+internal\test\launch_test.go:299:			testkit.Exec(t, s.db, "UPDATE ai_calls SET status = 'failed', error = 'refused' WHERE kind = 'content'")
+internal\test\launch_test.go:305:			testkit.Exec(t, s.db, "UPDATE river.river_job SET "+job+" WHERE kind = 'recipients.prepare'")
+internal\test\launch_test.go:331:	release := s.hold("SELECT 1 FROM campaigns WHERE id = $1 FOR UPDATE", draft.ID)
+internal\test\launch_test.go:367:		testkit.Exec(t, s.db, "UPDATE campaigns SET status = 'queued', failure_stage = NULL, failure_code = NULL")
+internal\test\launch_test.go:368:		testkit.Exec(t, s.db, "UPDATE campaigns SET "+change)
+internal\test\live_test.go:248:	testkit.Exec(t, s.db, "UPDATE campaigns SET version = version + 1")
+internal\test\live_test.go:414:	if _, err := lock.Exec(t.Context(), "SELECT 1 FROM ai_calls WHERE campaign_id = $1 FOR UPDATE", id); err != nil {
+internal\test\live_test.go:509:	testkit.Exec(t, s.db, "UPDATE customer_consents SET allowed = false WHERE channel = 'sms'")
+internal\test\provider_test.go:246:	testkit.Exec(s, s.db, "UPDATE channel_state SET pause_reason = 'unavailable', paused_until = now() + interval '1 hour' WHERE channel = ANY($1)", channels)
+internal\test\results_test.go:217:	release := s.hold("SELECT 1 FROM campaigns FOR UPDATE") // the last step before the commit
+internal\test\results_test.go:228:	testkit.Exec(t, s.db, "UPDATE river.river_job SET state = 'available', scheduled_at = now() WHERE kind = 'webhook.process' AND state = 'running'") // the rescue
+internal\test\results_test.go:241:	testkit.Exec(s, s.db, "UPDATE deliveries SET provider_sent_at = provider_sent_at - $1::interval, next_check_at = now() WHERE status = 'provider_sent'", by)
+internal\test\results_test.go:284:	testkit.Exec(t, s.db, "UPDATE deliveries SET next_check_at = now()")
+internal\test\results_test.go:315:	release := s.hold("SELECT 1 FROM campaign_channels FOR UPDATE")
+internal\test\results_test.go:379:				testkit.Exec(t, s.db, "UPDATE deliveries SET status = 'provider_sent', provider_sent_at = now(), next_check_at = now()")
+internal\test\results_test.go:382:				testkit.Exec(t, s.db, "UPDATE campaign_channels SET status = 'sending', finished_at = NULL")
+internal\test\results_test.go:383:				testkit.Exec(t, s.db, "UPDATE campaigns SET status = 'sending', finished_at = NULL")
+internal\test\results_test.go:385:					testkit.Exec(t, s.db, "UPDATE deliveries SET status = 'sending', provider_sent_at = NULL, next_check_at = NULL WHERE channel = 'email'")
+internal\test\results_test.go:386:					testkit.Exec(t, s.db, "UPDATE campaign_stats SET status = 'sending' WHERE channel = 'email'")
+internal\test\results_test.go:443:				_, err := s.db.Exec(context.Background(), "UPDATE deliveries SET next_check_at = now() WHERE id IN (SELECT id FROM deliveries WHERE status = 'provider_sent' ORDER BY id FOR UPDATE SKIP LOCKED)")
+internal\test\results_test.go:488:	testkit.Exec(t, s.db, "UPDATE campaigns SET finished_at = now() - CASE WHEN id = $1 THEN interval '7 days 1 hour' ELSE interval '6 days' END", old)
+internal\test\results_test.go:503:	testkit.Exec(t, s.db, "UPDATE campaign_channels SET target_count = 0 WHERE campaign_id = $1", old)
+internal\test\send_test.go:136:	testkit.Exec(t, s.db, `UPDATE campaigns SET rule = '{"all": [{"any": [{"kind": "profile", "field": "city", "op": "neq", "value": "Gone"}]}]}'`)
+internal\test\send_test.go:137:	testkit.Exec(t, s.db, "UPDATE customer_consents SET allowed = false, updated_at = now() WHERE channel = 'email' AND customer_id = $1", customers[0])
+internal\test\send_test.go:139:	testkit.Exec(t, s.db, "UPDATE customers SET city = 'Gone' WHERE id = $1", customers[2])
+internal\test\send_test.go:159:		testkit.Exec(t, s.db, "UPDATE customers SET first_name = $1, last_name = 'Soyad' WHERE id = (SELECT customer_id FROM deliveries ORDER BY customer_id OFFSET $2 LIMIT 1)", name, i)
+internal\test\send_test.go:184:	testkit.Exec(t, s.db, `UPDATE campaigns SET sms_text = 'Merhaba {{first_name}}', email_content = jsonb_set(email_content, '{heading}', '"{{coupon}}"')`)
+internal\test\send_test.go:202:	release := s.hold("SELECT 1 FROM campaign_channels FOR UPDATE")
+internal\test\send_test.go:231:	if _, err := cancel.Exec(t.Context(), "UPDATE campaign_channels SET status = 'cancelling', cancel_reason = 'user'"); err != nil {
+internal\test\send_test.go:278:	testkit.Exec(t, s.db, "UPDATE river.river_job SET state = 'available', scheduled_at = now() WHERE kind = 'delivery.send' AND state = 'running'")
+internal\test\send_test.go:285:	testkit.Exec(t, s.db, "UPDATE deliveries SET status = 'delivered', next_check_at = NULL WHERE id = $1", frozen.to[0])
+internal\test\send_test.go:286:	testkit.Exec(t, s.db, "UPDATE deliveries SET batch_id = uuidv7(), status = 'sending', next_check_at = NULL WHERE id = $1", frozen.to[1])
+internal\test\send_test.go:287:	testkit.Exec(t, s.db, "UPDATE campaign_stats SET count = count - 2 WHERE status = 'unknown'")
+internal\test\send_test.go:288:	testkit.Exec(t, s.db, "UPDATE campaign_stats SET count = count + 1 WHERE status = 'sending'")
+internal\test\send_test.go:324:	if _, err := tx.Exec(s.Context(), "UPDATE campaign_channels SET status = 'sending', finished_at = NULL WHERE campaign_id = $1", id); err != nil {
+internal\test\send_test.go:339:	testkit.Exec(t, s.db, "UPDATE campaign_channels SET status = 'completed', finished_at = now() WHERE campaign_id = $1", second) // not there yet
+internal\test\send_test.go:363:	testkit.Exec(t, s.db, "UPDATE campaign_channels SET status = 'completed', finished_at = now() WHERE campaign_id = $1", second) // not there yet
+internal\test\send_test.go:366:	testkit.Exec(t, s.db, `CREATE CONSTRAINT TRIGGER stop_here AFTER UPDATE ON river.river_job DEFERRABLE INITIALLY DEFERRED
+internal\test\send_test.go:416:	testkit.Exec(t, s.db, "UPDATE deliveries SET reason = 'retry', attempts = 1, next_attempt_at = now() + interval '15 minutes' WHERE campaign_id = $1", waiting)
+internal\test\send_test.go:417:	testkit.Exec(t, s.db, "UPDATE campaign_stats SET reason = 'retry' WHERE campaign_id = $1", waiting)
+internal\test\send_test.go:437:	until := testkit.Query[time.Time](t, s.db, "UPDATE channel_state SET pause_reason = 'unavailable', paused_until = now() + interval '10 seconds' WHERE channel = 'sms' RETURNING paused_until")
+internal\test\send_test.go:483:		testkit.Exec(t, s.db, "UPDATE deliveries SET status = 'sending', batch_id = $1 WHERE id IN (SELECT id FROM deliveries WHERE status = 'pending' LIMIT 50)", batch)
+internal\test\send_test.go:485:	testkit.Exec(t, s.db, "UPDATE campaign_stats SET status = 'sending'")
+internal\test\send_test.go:486:	release := s.hold("SELECT 1 FROM campaign_channels FOR UPDATE")
+internal\test\telemetry_test.go:268:	testkit.Exec(o, o.db, "UPDATE customers SET phone = $1, email = $2, first_name = $3 WHERE id = (SELECT min(id) FROM customers)",
+internal\test\telemetry_test.go:413:		testkit.Exec(t, o.db, "UPDATE channel_state SET paused_until = now() WHERE paused_until > now()")
+internal\test\tracking_test.go:100:	testkit.Exec(s, s.db, `UPDATE campaigns SET unique_recipient_count = 6200,
+internal\test\tracking_test.go:131:		testkit.Exec(t, s.db, "UPDATE campaigns SET version = version + 1")
+internal\test\tracking_test.go:181:	testkit.Exec(t, s.db, "UPDATE campaigns SET version = version + 1")
+internal\test\tracking_test.go:198:	testkit.Exec(t, s.db, "UPDATE campaigns SET unsupported = jsonb_build_array(repeat('x', 1000000))")
+internal\test\tracking_test.go:234:		version := testkit.Query[int64](t, s.db, "UPDATE campaigns SET version = version + 1 RETURNING version")
+web\src\api\contract.test.tsx:11:const requests: Files = import.meta.glob('../../../internal/contract/testdata/api/requests/*.json', {
+web\src\api\contract.test.tsx:16:  '../../../internal/contract/testdata/api/responses/*.json',

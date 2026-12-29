@@ -1,0 +1,668 @@
+      }
+    }
+  ]
+}
+```
+
+- `generation` süren üretimdir; süren yoksa sonuncusudur. `kind`: `rule`, `content`, `audience_revision`, `sms_revision`, `email_revision`. `status` değerleri `ai_calls` ile aynıdır. `run`, `runs` değeridir; ilk çalıştırmadan önce 0'dır. `restarted`, son denemenin ilk çalıştırması yarıda kaldıysa `true`'dur.
+- `failure`: `{"stage": "rule" | "expansion", "code": "…"}`. `wait`: `{"reason": "rate_limited" | "unavailable" | "auth", "until": "…"}`.
+- `delivery` başlatmadan önce, `content` metin yokken `null`'dır. `failure`, `wait` ve `cancel_reason` yalnızca geçerliyken doludur. `delivery.status`: `sending`, `cancelling`, `cancelled`, `completed`.
+- Email'in `content` alanları: `subject`, `heading`, `paragraphs`, `button_text`, `button_url`, `opt_out_text`, `issues`. `issues[].severity`: `error` başlatmayı engeller, `warning` engellemez.
+- `issues[].code`: `too_long`, `empty`, `unknown_variable`, `link_not_allowed` hatadır; `discount_changed` uyarıdır. `blocked[].reason`: `landline`, `invalid_format`, `unknown_number`, `mailbox_not_found`. Ekran bilmediği kodda genel bir açıklama gösterir.
+- `delivery.reasons[].reason`, duruma göre:
+  - `skipped`: `consent_revoked`, `rule_mismatch`, `address_blocked`, `cancelled`
+  - `failed`: `landline`, `invalid_format`, `unknown_number`, `mailbox_not_found`, `mailbox_full`, `unreachable`, `content_rejected`, `recipient_rejected`, `unrecognized_error`, `unresolved_variable`, `unknown_outcome`, `expired`
+  - `unconfirmed`: `no_result`
+- `cancel_reason`: pazarlamacı iptal ettiyse `user`, sistem iptal ettiyse `content_rejected` veya `request_rejected`.
+- Yedi sayıyı backend hazır verir, toplamları her yanıtta `target` değerine eşittir; ekran gönderim durumlarını toplamaz. Neden kodlarının Türkçesi ekrandadır, bilinmeyen kodlar "Diğer nedenler" altında toplanır.
+- Gövdeler: `cancel` `{}`; `retry` `{"run": 2}` (ekranda görülen numara, eskiyse 409 `stale_version`); kampanya oluşturma `{"prompt"}`; `revise` `{"version", "instruction"}`; `content/generate`, `acknowledge-unsupported` ve `launch` `{"version"}`; `channels` `{"version", "channels"}`; `audience` `{"version", "include_blocked"}`.
+- Elle düzenleme `version` ile yalnızca yazılabilen alanları taşır ve hepsi zorunludur. SMS: `text`. Email: `subject`, `heading`, `paragraphs`, `button_text`.
+- Kampanyayı değiştiren her istek, commit'ten sonraki tam durumu döner.
+- `unsupported`, desteklenmeyen koşulların Türkçe metinlerinin listesidir.
+- `server_time`, durumun veritabanından okunduğu andır (DB saati). Geri sayımı bilgisayarın yanlış saatinden korur; ekran, gösterdiğinden eski `server_time` taşıyan durumu atar. Tek başına değişmesi `state` olayı yollatmaz.
+
+### `GET /api/campaigns` ve `GET /api/meta`
+
+- Liste öğesi: `id`, `prompt`, `status`, `created_at`, `channels` (`channel` ve `target`; taslakta `target` `null`'dır).
+- Meta: `mode` (`test` veya `live`), `example_prompts` (`title`, `text`), `example_instructions` (`audience`, `sms`, `email`; her biri metin listesi).
+
+### Hata yanıtları
+
+Gövde: `{"code": "…"}`; 500'de ayrıca `trace_id` bulunur. Fiber'ın kendi hataları da bu biçimdedir. İç hata metni dönmez.
+
+| HTTP | Kodlar |
+|---|---|
+| 400 | `invalid_request` |
+| 403 | `forbidden` (`Origin` yanlış) |
+| 404 | `not_found` |
+| 409 | `generation_in_progress`, `stale_version`, `already_launched`, `not_editable`, `channel_state_changed`, `invalid_key` |
+| 422 | `test_mode_example_only`, `not_launchable` |
+| 413 | `too_large` |
+| 429 | `rate_limited` |
+| 500 | `internal` |
+
+- `not_editable`: `rejected` veya `failed` kampanya değiştirilmek istendi. `not_launchable`: metin hatalı, kitle 0 veya koşul onaylanmamış.
+- Birden çok neden varsa sıra `already_launched`, `not_editable`, `generation_in_progress`, `stale_version`'dır, çünkü ekran `stale_version` alınca değişikliği bir kez yeniden yollar.
+- Koşullu `UPDATE` satır değiştirmezse kampanya bir kez okunur ve aynı `domain` kontrolü nedeni bulur; kontrol temizse `stale_version` döner. Yazma tekrarlanmaz.
+- Ekran 409 alınca güncel durumu ister.
+
+### SSE olayları
+
+| Olay | `id` | İçerik |
+|---|---|---|
+| `state` | Yok | `GET /api/campaigns/:id` ile aynı tam durum. Her bağlantının ilk olayıdır, sonra her değişiklikte gelir |
+| `draft` | `{üretim}.{çalıştırma}.{Valkey kayıt ID'si}` | `run`, `field`, `delta` ve `replay`. `replay`, bağlantı açılırken gönderilen eski parçalarda `true`'dur; ekran bunları harf harf oynatmadan gösterir. `field`: `sms.text`, `email.subject`, `email.heading`, `email.paragraphs.N`, `email.button_text` |
+| `draft_reset` | Yok | Ekrandaki taslağı siler; `run` ve `restarted` taşır. `restarted` `true` ise ekran yazımın baştan başladığını yazar |
+| `ping` | Yok | 15 saniyede bir. Yorum satırı değil olaydır, çünkü JavaScript yorum satırını göremez |
+
+- `state` olayından sonra süren üretim varsa taslak gelir. `Last-Event-ID` süren üretimin süren çalıştırmasına aitse yalnızca sonraki parçalar gider. Başlık yoksa, eski çalıştırmaya aitse veya kayıt bulunamıyorsa önce `draft_reset`, sonra taslağın tamamı gider.
+- `state`, `ping` ve `draft_reset` olaylarının kimliği yoktur; devam noktasını bozmazlar.
+- `state` üretimin bittiğini söyledikten sonra o üretimin taslağı yollanmaz.
+- Yeni bağlantının ilk `state` olayı, bir saniyeden yeni ortak okuma varsa odur, yoksa taze okumadır.
+- Kampanya 10 saniye boyunca Postgres'ten okunamazsa `api` onun akışlarını kapatır; tek bir hatalı okuma akışı kapatmaz.
+- Her yazmanın süresi 10 saniyedir; okumayan istemcinin akışı kapanır. Kimlik başına en fazla 20 akış açılır, fazlası 429 alır.
+- Sunucu kopan tarayıcıyı ancak yazınca fark eder. Bu yüzden 2 saniyede bir yorum satırı da yollar; yoksa kapanan sekme 20 akışlık hakkı bir sonraki `ping`'e kadar tutardı. Ekran bu satırları görmez. İstek timeout'u bu yola uygulanmaz.
+- Ekranın yeniden bağlanma, sekme ve cache kuralları D52'dedir.
+
+### D44. Kampanyanın bir kanalı iptal edilebilir
+**Pazarlamacı:** Süren gönderimde **İptal et** düğmesiyle. İptal geri alınamaz; duraklatma ve devam ettirme yoktur.
+
+**Sistem**, iki durumda kendisi iptal eder:
+- Kanalda henüz hiç teslim yokken bir batch'in tamamı içerik nedeniyle (örneğin spam filtresi) reddedilirse.
+- Provider isteğin tamamını kendi hata biçimiyle reddeder ve hatalardan en az biri kişi göstermezse.
+
+Nedeni tanınmayan toplu hatada iptal etmez; kanal durur ve dakikada bir denenir (D21).
+
+**Sonra:** Bekleyenler `skipped` olur, yoldaki mesajların sonucu işlenir. Diğer kanal ve diğer kampanyalar sürer. Ekran iptal nedenini gösterir.
+
+**Tamamlanma:** Gönderilecek ve tekrar denenebilecek kimse kalmayınca kanal `completed` olur. SMS sonuçları beklenir, çünkü tekrar gerektirebilir. Email sonuçları beklenmez, çünkü email'i biz tekrar etmeyiz. İptal edilen kanalda tekrar açılmadığı için hiçbir kanalın sonucu beklenmez. İki kanal da kapanınca kampanya `completed` olur. Sonradan gelen sonuçlar sayıları günceller.
+
+**Neden:** Reddedilen metni binlerce kişiye daha denemek boşunadır. Tek ve kesin bir karar, yarım kalmış gönderim, karar süresi ve unutulan kampanya sorunlarını hiç doğurmaz. İptal geri alınamadığı için, metni daha önce birine ulaşmış kampanyayı sistem iptal etmez; son turda tek kalan kişinin reddi bütün kanalı kapatmamalıdır.
+
+**Bilinen sınır:** Ret sonradan geldiği için iptalden önce birkaç tur daha gidebilir. Provider'a verilmiş mesaj geri alınamaz. Teslimler başladıktan sonra gelen retlerde kararı pazarlamacı verir.
+
+**Elenen seçenekler:** [ADR 0010](docs/adr/0010-retry-ve-belirsiz-sonuc.md)
+
+package domain
+
+import (
+	"fmt"
+	"time"
+)
+
+type ChannelStatus string
+
+const (
+	ChannelSending    ChannelStatus = "sending"
+	ChannelCancelling ChannelStatus = "cancelling" // people still wait to be skipped
+	ChannelCancelled  ChannelStatus = "cancelled"
+	ChannelCompleted  ChannelStatus = "completed"
+)
+
+type CancelReason string
+
+const (
+	CancelledByUser   CancelReason = "user"
+	CancelledContent  CancelReason = "content_rejected"
+	CancelledRejected CancelReason = "request_rejected"
+)
+
+// PauseReason is why nothing is sent on a channel for now.
+type PauseReason string
+
+const (
+	PausedRateLimited PauseReason = "rate_limited"
+	PausedUnavailable PauseReason = "unavailable"
+	PausedAuth        PauseReason = "auth"
+)
+
+// Pause stops a channel for all campaigns.
+type Pause struct {
+	Reason PauseReason `json:"reason"`
+	Until  time.Time   `json:"until"`
+}
+
+// CampaignChannelState is the stored form of a CampaignChannel.
+type CampaignChannelState struct {
+	CampaignID   CampaignID
+	Channel      Channel
+	Status       ChannelStatus
+	Target       int64
+	CancelReason *CancelReason
+	FinishedAt   *time.Time
+}
+
+// CampaignChannel is the sending of one launched campaign on one channel.
+type CampaignChannel struct{ state CampaignChannelState }
+
+// NewCampaignChannel starts sending to the target. Without anybody it is complete at once.
+func NewCampaignChannel(id CampaignID, channel Channel, target int64, now time.Time) CampaignChannel {
+	c := CampaignChannel{state: CampaignChannelState{CampaignID: id, Channel: channel, Status: ChannelSending, Target: target}}
+	if target == 0 {
+		c.state.Status, c.state.FinishedAt = ChannelCompleted, &now
+	}
+	return c
+}
+
+func RestoreCampaignChannel(s CampaignChannelState) (CampaignChannel, error) {
+	c := CampaignChannel{state: s}
+	isCancelled := s.Status == ChannelCancelling || s.Status == ChannelCancelled
+	if isCancelled != (s.CancelReason != nil) || c.IsOpen() != (s.FinishedAt == nil) {
+		return CampaignChannel{}, fmt.Errorf("campaign %s: %s status %s contradicts its fields", s.CampaignID, s.Channel, s.Status)
+	}
+	return c, nil
+}
+
+func (c CampaignChannel) State() CampaignChannelState { return c.state }
+
+// IsOpen tells whether there is still work to do.
+func (c CampaignChannel) IsOpen() bool {
+	return c.state.Status == ChannelSending || c.state.Status == ChannelCancelling
+}
+
+// IsSending tells whether new messages may leave.
+func (c CampaignChannel) IsSending() bool { return c.state.Status == ChannelSending }
+
+// Cancel stops the channel. People already on the way still get their result.
+func (c *CampaignChannel) Cancel(reason CancelReason) {
+	if c.IsSending() {
+		c.state.Status, c.state.CancelReason = ChannelCancelling, &reason
+	}
+}
+
+// Close ends the channel once nothing is left to do and reports whether it did. A sent SMS may still
+// come back for a retry; an email may not, and neither may anything on a cancelled channel.
+func (c *CampaignChannel) Close(counts []StatusCount, now time.Time) bool {
+	if !c.IsOpen() {
+		return false
+	}
+	for _, count := range counts {
+		if count.Count == 0 {
+			continue
+		}
+		switch count.Status {
+		case Pending, Sending, Unknown:
+			return false
+		case ProviderSent:
+			if c.state.Channel == SMS && c.IsSending() {
+				return false
+			}
+		case Delivered, Failed, Skipped, Unconfirmed:
+		}
+	}
+	c.state.FinishedAt = &now
+	if c.IsSending() {
+		c.state.Status = ChannelCompleted
+	} else {
+		c.state.Status = ChannelCancelled
+	}
+	return true
+}
+cat: internal/domain/errors.go: No such file or directory
+package postgres
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// Everything that changes deliveries after the preparation goes through this file (D55): lock the
+// channel, read the rows in a separate statement, decide, settle. Settling closes what is finished.
+
+func lockChannel(
+	ctx context.Context, tx pgx.Tx, id domain.CampaignID, channel domain.Channel,
+) (domain.CampaignChannel, error) {
+	s := domain.CampaignChannelState{CampaignID: id, Channel: channel}
+	err := tx.QueryRow(ctx, `SELECT status, target_count, cancel_reason, finished_at FROM campaign_channels
+		WHERE campaign_id = $1 AND channel = $2 FOR NO KEY UPDATE`, id, channel).
+		Scan(&s.Status, &s.Target, &s.CancelReason, &s.FinishedAt)
+	if err != nil {
+		return domain.CampaignChannel{}, fmt.Errorf("locking channel: %w", err)
+	}
+	return domain.RestoreCampaignChannel(s)
+}
+
+// lockChannels locks the channels of these deliveries, or of a batch, in the order of their key.
+func lockChannels(
+	ctx context.Context, tx pgx.Tx, ids []domain.DeliveryID, batch domain.BatchID,
+) ([]domain.CampaignChannel, error) {
+	rows, err := tx.Query(ctx, `SELECT campaign_id, channel, status, target_count, cancel_reason, finished_at FROM campaign_channels
+		WHERE (campaign_id, channel) IN (SELECT campaign_id, channel FROM deliveries WHERE id = ANY($1) OR batch_id = $2)
+		ORDER BY campaign_id, channel FOR NO KEY UPDATE`, ids, batch)
+	if err != nil {
+		return nil, fmt.Errorf("locking channels: %w", err)
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.CampaignChannel, error) {
+		s, err := pgx.RowToStructByPos[domain.CampaignChannelState](row)
+		if err != nil {
+			return domain.CampaignChannel{}, err
+		}
+		return domain.RestoreCampaignChannel(s)
+	})
+}
+
+func lockDeliveries(ctx context.Context, tx pgx.Tx, condition string, args ...any) ([]domain.Delivery, error) {
+	rows, err := tx.Query(ctx, `SELECT id, customer_id, status, reason, attempts, ambiguous_attempts, not_found_answers,
+		next_attempt_at, batch_id, provider_sent_at, next_check_at FROM deliveries WHERE `+condition+` ORDER BY id FOR NO KEY UPDATE`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("locking deliveries: %w", err)
+	}
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[domain.Delivery])
+	if err != nil {
+		return nil, fmt.Errorf("locking deliveries: %w", err)
+	}
+	return list, nil
+}
+
+// settle writes the new state of locked rows, moves the counters by exactly what changed and closes the
+// channel and the campaign when nothing is left to do.
+func settle(ctx context.Context, tx pgx.Tx, ch domain.CampaignChannel, before, after []domain.Delivery) error {
+	if err := writeDeliveries(ctx, tx, after); err != nil {
+		return err
+	}
+	if err := moveCounters(ctx, tx, ch.State(), before, after); err != nil {
+		return err
+	}
+	return closeIfDone(ctx, tx, ch)
+}
+
+func writeDeliveries(ctx context.Context, tx pgx.Tx, rows []domain.Delivery) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	tag, err := tx.Exec(ctx, `UPDATE deliveries d SET status = n.status, reason = n.reason, attempts = n.attempts,
+		ambiguous_attempts = n.ambiguous, next_attempt_at = n.next_attempt, batch_id = n.batch,
+		provider_sent_at = n.sent, next_check_at = n.next_check, not_found_answers = n.not_found
+		FROM unnest($1::uuid[], $2::text[], $3::text[], $4::int[], $5::int[], $6::timestamptz[], $7::uuid[],
+			$8::timestamptz[], $9::timestamptz[], $10::int[])
+			AS n(id, status, reason, attempts, ambiguous, next_attempt, batch, sent, next_check, not_found)
+		WHERE d.id = n.id`,
+		column(rows, func(d domain.Delivery) domain.DeliveryID { return d.ID }),
+		column(rows, func(d domain.Delivery) string { return string(d.Status) }),
+		column(rows, func(d domain.Delivery) string { return d.Reason }),
+		column(rows, func(d domain.Delivery) int { return d.Attempts }),
+		column(rows, func(d domain.Delivery) int { return d.AmbiguousAttempts }),
+		column(rows, func(d domain.Delivery) *time.Time { return d.NextAttemptAt }),
+		column(rows, func(d domain.Delivery) *domain.BatchID { return d.BatchID }),
+		column(rows, func(d domain.Delivery) *time.Time { return d.ProviderSentAt }),
+		column(rows, func(d domain.Delivery) *time.Time { return d.NextCheckAt }),
+		column(rows, func(d domain.Delivery) int { return d.NotFoundAnswers }))
+	if err != nil {
+		return fmt.Errorf("writing deliveries: %w", err)
+	}
+	if tag.RowsAffected() != int64(len(rows)) {
+		return fmt.Errorf("wrote %d of %d deliveries", tag.RowsAffected(), len(rows))
+	}
+	return nil
+}
+
+func column[T any](rows []domain.Delivery, value func(domain.Delivery) T) []T {
+	values := make([]T, len(rows))
+	for i, row := range rows {
+		values[i] = value(row)
+	}
+	return values
+}
+
+type counter struct {
+	status domain.DeliveryStatus
+	reason string
+}
+
+func moveCounters(
+	ctx context.Context, tx pgx.Tx, ch domain.CampaignChannelState, before, after []domain.Delivery,
+) error {
+	change := map[counter]int64{}
+	for _, d := range before {
+		change[counter{d.Status, d.Reason}]--
+	}
+	for _, d := range after {
+		change[counter{d.Status, d.Reason}]++
+	}
+	keys := slices.SortedFunc(maps.Keys(change), func(a, b counter) int {
+		return cmp.Or(cmp.Compare(a.status, b.status), cmp.Compare(a.reason, b.reason))
+	})
+	for _, key := range keys {
+		sql := `INSERT INTO campaign_stats AS s (campaign_id, channel, status, reason, count) VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT (campaign_id, channel, status, reason) DO UPDATE SET count = s.count + excluded.count`
+		switch n := change[key]; {
+		case n == 0:
+			continue
+		case n < 0: // an insert would trip over the check that no counter is negative
+			sql = `UPDATE campaign_stats SET count = count + $5
+				WHERE campaign_id = $1 AND channel = $2 AND status = $3 AND reason = $4`
+		}
+		if _, err := tx.Exec(ctx, sql, ch.CampaignID, ch.Channel, key.status, key.reason, change[key]); err != nil {
+			return fmt.Errorf("moving counters: %w", err)
+		}
+	}
+	return nil
+}
+
+// closeIfDone comes last in every transaction that holds the channel's lock. Without the lock the last
+// two results would each see the other one as still open.
+func closeIfDone(ctx context.Context, tx pgx.Tx, ch domain.CampaignChannel) error {
+	counts, err := readCounters(ctx, tx, ch.State())
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	if !ch.Close(counts, now) {
+		return nil
+	}
+	if err := writeChannel(ctx, tx, ch); err != nil {
+		return err
+	}
+	s := ch.State()
+	c, err := scanCampaign(tx.QueryRow(ctx,
+		"SELECT "+campaignColumns+" FROM campaigns WHERE id = $1 FOR NO KEY UPDATE", s.CampaignID))
+	if err != nil {
+		return err
+	}
+	var isOpen bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM campaign_channels
+		WHERE campaign_id = $1 AND status IN ('sending', 'cancelling'))`, s.CampaignID).Scan(&isOpen); err != nil {
+		return fmt.Errorf("looking for open channels: %w", err)
+	}
+	if isOpen {
+		return nil
+	}
+	c.Complete(now)
+	if isSaved, err := saveCampaign(ctx, tx, c); err != nil || !isSaved {
+		return cmp.Or(err, errNoChange)
+	}
+	return nil
+}
+
+func readCounters(ctx context.Context, tx pgx.Tx, s domain.CampaignChannelState) ([]domain.StatusCount, error) {
+	rows, err := tx.Query(ctx, "SELECT status, reason, count FROM campaign_stats WHERE campaign_id = $1 AND channel = $2",
+		s.CampaignID, s.Channel)
+	if err != nil {
+		return nil, fmt.Errorf("reading counters: %w", err)
+	}
+	counts, err := pgx.CollectRows(rows, pgx.RowToStructByPos[domain.StatusCount])
+	if err != nil {
+		return nil, fmt.Errorf("reading counters: %w", err)
+	}
+	return counts, nil
+}
+
+func writeChannel(ctx context.Context, tx pgx.Tx, ch domain.CampaignChannel) error {
+	s := ch.State()
+	if _, err := tx.Exec(ctx, `UPDATE campaign_channels SET status = $3, cancel_reason = $4, finished_at = $5
+		WHERE campaign_id = $1 AND channel = $2`, s.CampaignID, s.Channel, s.Status, s.CancelReason, s.FinishedAt); err != nil {
+		return fmt.Errorf("writing channel: %w", err)
+	}
+	return nil
+}
+internal/infrastructure/postgres/results.go:245:	var cancels []river.CancelArgs
+internal/infrastructure/postgres/results.go:262:			cancels = append(cancels, river.CancelArgs{CampaignID: s.CampaignID, Channel: s.Channel})
+internal/infrastructure/postgres/send.go:208:			args := river.CancelArgs{CampaignID: turn.Campaign.ID, Channel: turn.Channel}
+internal/infrastructure/river/jobs.go:89:// CancelArgs skips everyone still waiting in a cancelled channel.
+internal/infrastructure/river/jobs.go:90:type CancelArgs struct {
+internal/infrastructure/river/jobs.go:95:func (CancelArgs) Kind() string                 { return "channel.cancel" }
+internal/infrastructure/river/jobs.go:96:func (CancelArgs) InsertOpts() river.InsertOpts { return one(QueueDefault, manyAttempts) }
+internal/presentation/worker/workers.go:46:	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, job *river.Job[jobs.CancelArgs]) error {
+cat: internal/application/campaign/launch.go: The system cannot find the file specified. (os error 2)
+// Package campaign shows campaigns and changes them without the AI.
+package campaign
+
+import (
+	"context"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// Snapshot is everything the screen shows about one campaign, read at one moment.
+type Snapshot struct {
+	Campaign   domain.Campaign
+	Generation *domain.Generation // the running one, or else the last one
+	Channels   []ChannelProgress  // empty until the recipients are written
+	ReadAt     time.Time          // the database's clock
+}
+
+// ChannelProgress is the sending of one channel.
+type ChannelProgress struct {
+	Channel domain.CampaignChannel
+	Counts  []domain.StatusCount // without zeros
+	Pause   *domain.Pause
+}
+
+// Summary is one line of the history.
+type Summary struct {
+	ID        domain.CampaignID
+	Prompt    string
+	Status    domain.CampaignStatus
+	CreatedAt time.Time
+	Channels  []ChannelTarget
+}
+
+// ChannelTarget has no target until the recipients are written.
+type ChannelTarget struct {
+	Channel domain.Channel
+	Target  *int64
+}
+
+type Store interface {
+	Snapshot(ctx context.Context, id domain.CampaignID) (Snapshot, error)
+	Summaries(ctx context.Context, owner domain.OwnerID, limit int) ([]Summary, error)
+
+	Campaign(ctx context.Context, id domain.CampaignID) (domain.Campaign, error)
+	// SaveCampaign reports false when the row is no longer in the state it was read in.
+	SaveCampaign(ctx context.Context, c domain.Campaign) (bool, error)
+	// LaunchCampaign also queues the preparation of the recipients.
+	LaunchCampaign(ctx context.Context, c domain.Campaign) (bool, error)
+	CountAudience(
+		ctx context.Context, rule domain.Rule, selected []domain.Channel, includeBlocked bool,
+	) (domain.RecipientCounts, error)
+}
+
+// Service reads and edits campaigns.
+type Service struct {
+	store  Store
+	policy domain.ContentPolicy
+}
+
+func New(store Store, policy domain.ContentPolicy) *Service {
+	return &Service{store: store, policy: policy}
+}
+
+// Get always reads the database, so a marketer sees their own change.
+func (s *Service) Get(ctx context.Context, owner domain.OwnerID, id domain.CampaignID) (_ Snapshot, err error) {
+	ctx, span := obs.Start(ctx, "campaign.get", obs.Campaign(id))
+	defer func() { obs.End(span, err) }()
+
+	snapshot, err := s.store.Snapshot(ctx, id)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if snapshot.Campaign.OwnerID() != owner {
+		return Snapshot{}, domain.ErrNotFound
+	}
+	return snapshot, nil
+}
+
+// List returns the latest campaigns of one visitor.
+func (s *Service) List(ctx context.Context, owner domain.OwnerID) (_ []Summary, err error) {
+	ctx, span := obs.Start(ctx, "campaign.list")
+	defer func() { obs.End(span, err) }()
+	const limit = 50
+	return s.store.Summaries(ctx, owner, limit)
+}
+internal/presentation/httpapi/campaigns.go:65:func (s *server) answer(c fiber.Ctx, visitor domain.OwnerID, id domain.CampaignID) error {
+internal/presentation/httpapi/campaigns.go-66-	snapshot, err := s.Campaigns.Get(c.Context(), visitor, id)
+internal/presentation/httpapi/campaigns.go-67-	if err != nil {
+internal/presentation/httpapi/campaigns.go-68-		return err
+internal/presentation/httpapi/campaigns.go-69-	}
+internal/presentation/httpapi/campaigns.go-70-	return c.JSON(s.view(snapshot))
+internal/presentation/httpapi/campaigns.go-71-}
+internal/presentation/httpapi/campaigns.go-72-
+internal/presentation/httpapi/campaigns.go-73-func (s *server) create(c fiber.Ctx) error {
+internal/presentation/httpapi/campaigns.go-74-	id, err := domain.ParseCampaignID(c.Get(keyHeader))
+internal/presentation/httpapi/campaigns.go-75-	if err != nil {
+internal/presentation/httpapi/campaigns.go-76-		return domain.ErrInvalidRequest
+internal/presentation/httpapi/campaigns.go-77-	}
+internal/presentation/httpapi/campaigns.go-78-	body, err := decode[createRequest](c)
+internal/presentation/httpapi/campaigns.go-79-	if err != nil {
+internal/presentation/httpapi/campaigns.go-80-		return err
+internal/presentation/httpapi/campaigns.go-81-	}
+internal/presentation/httpapi/campaigns.go-82-	visitor := ensureOwner(c)
+internal/presentation/httpapi/campaigns.go-83-	if err := s.Composer.Create(c.Context(), visitor, id, body.Prompt); err != nil {
+internal/presentation/httpapi/edit.go:120:func (s *server) launch(c fiber.Ctx) error {
+internal/presentation/httpapi/edit.go-121-	body, err := decode[versionRequest](c)
+internal/presentation/httpapi/edit.go-122-	if err != nil {
+internal/presentation/httpapi/edit.go-123-		return err
+internal/presentation/httpapi/edit.go-124-	}
+internal/presentation/httpapi/edit.go-125-	return s.edit(c, body.Version, s.Campaigns.Launch)
+internal/presentation/httpapi/edit.go-126-}
+internal/presentation/httpapi/server.go:104:func (s *server) answerErrors(c fiber.Ctx) error {
+internal/presentation/httpapi/server.go-105-	begin := time.Now()
+internal/presentation/httpapi/server.go-106-	if err := c.Next(); err != nil {
+internal/presentation/httpapi/server.go-107-		if err := s.handleError(c, err); err != nil {
+internal/presentation/httpapi/server.go-108-			return err
+internal/presentation/httpapi/server.go-109-		}
+internal/presentation/httpapi/server.go-110-	}
+internal/presentation/httpapi/server.go-111-	fields := []zap.Field{
+internal/presentation/httpapi/server.go-112-		obs.Ctx(c.Context()), zap.String("method", c.Method()), zap.String("route", c.Route().Path),
+internal/presentation/httpapi/server.go-113-		zap.Int("status", c.Response().StatusCode()), zap.Duration("took", time.Since(begin)),
+internal/presentation/httpapi/server.go-114-	}
+internal/presentation/httpapi/server.go-115-	if code, ok := c.Locals(codeKey).(string); ok {
+internal/presentation/httpapi/server.go-116-		fields = append(fields, zap.String("code", code))
+internal/presentation/httpapi/server.go-117-	}
+internal/presentation/httpapi/server.go-118-	s.Log.Info("http request", fields...)
+internal/presentation/httpapi/server.go-119-	return nil
+internal/presentation/httpapi/server.go-120-}
+internal/presentation/httpapi/server.go-121-
+internal/presentation/httpapi/server.go-122-var statusOf = map[domain.Kind]int{
+	"smart-campaign-composer/internal/domain"
+)
+
+var update = flag.Bool("update", false, "write the response examples that the web tests read")
+
+const examples = "../../contract/testdata/api"
+
+// The web tests send exactly these bodies (D60). Reading and writing one back finds a field that only
+// one side knows.
+func TestContract_RequestExamples(t *testing.T) {
+	known := map[string]func([]byte) (any, error){
+		"create":                  reads[createRequest],
+		"acknowledge-unsupported": reads[versionRequest],
+		"content-generate":        reads[versionRequest],
+		"audience-revise":         reads[instructionRequest],
+		"content-revise":          reads[instructionRequest],
+		"retry":                   reads[retryRequest],
+		"audience":                reads[audienceRequest],
+		"channels":                reads[channelsRequest],
+		"content-email":           reads[emailRequest],
+		"content-sms":             reads[smsRequest],
+		"launch":                  reads[versionRequest],
+	}
+	files, err := filepath.Glob(examples + "/requests/*.json")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no examples: %v", err)
+	}
+	for _, file := range files {
+		name := strings.TrimSuffix(filepath.Base(file), ".json")
+		t.Run(name, func(t *testing.T) {
+			read, ok := known[name]
+			if !ok {
+				t.Skip("the route comes with a later ticket")
+			}
+			raw, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := read(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := canonical(t, body), canonical(t, jsontext.Value(raw)); got != want {
+				t.Errorf("go reads %s, the example is %s", got, want)
+			}
+		})
+	}
+}
+
+func reads[T any](raw []byte) (any, error) {
+	var body T
+	return body, func() error {
+		err := json.Unmarshal(raw, &body, json.RejectUnknownMembers(true))
+		return err
+	}()
+}
+
+func canonical(t *testing.T, v any) string {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := jsontext.Value(raw)
+	if err := value.Canonicalize(); err != nil {
+		t.Fatal(err)
+	}
+	return string(value)
+}
+
+func TestContract_ResponseExamples(t *testing.T) {
+	s := &server{Options{
+		Log: zap.NewNop(), ButtonURL: "https://magaza.example/sepet",
+		Policy: domain.ContentPolicy{AllowedDomains: []string{"magaza.example"}},
+	}}
+	meta := func(isLive bool) any {
+		response, err := New(Options{Log: zap.NewNop(), IsLiveMode: isLive}).Test(httptest.NewRequest(http.MethodGet, "/api/meta", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body jsontext.Value
+		if err := json.UnmarshalRead(response.Body, &body); err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	responses := map[string]any{
+		"meta-test":      meta(false),
+		"meta-live":      meta(true),
+		"error-conflict": errorBody{Code: domain.ErrStaleVersion.Code},
+		"error-internal": errorBody{Code: "internal", TraceID: "4bf92f3577b34da6a3ce929d0e0e4736"},
+67:		ErrorHandler: s.handleError,
+68-	})
+69-	app.Use(otelfiber.New(otelfiber.WithClientIP(false)), s.answerErrors, recover.New(recover.Config{
+70-		PanicHandler: func(_ fiber.Ctx, r any) error { return fmt.Errorf("panic: %T", r) },
+71-	}))
+72-
+73-	api := app.Group("/api", limitBody, checkOrigin)
+74-	api.Get("/meta", s.meta)
+75-	s.routeCampaigns(api)
+76-	s.routeEdits(api)
+77-	app.Post("/webhooks/:channel", s.webhook)
+78-	return app
+79-}
+80-
+81-// Listen serves until ctx ends and then waits for open requests.
+82-func Listen(app *fiber.App, addr string) func(context.Context) error {
+83-	return func(ctx context.Context) error {
+84-		listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+85-		if err != nil {
+86-			return fmt.Errorf("listening on %s: %w", addr, err)
+87-		}
+88-		failed := make(chan error, 1)
+89-		go func() { failed <- app.Listener(listener, fiber.ListenConfig{DisableStartupMessage: true}) }()
+90-		select {
+91-		case err := <-failed:
+92-			return fmt.Errorf("serving http: %w", err)
+93-		case <-ctx.Done():
+94-			const patience = 10 * time.Second
+95-			if err := app.ShutdownWithTimeout(patience); err != nil {
+96-				return fmt.Errorf("stopping http: %w", err)
+97-			}

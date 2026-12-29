@@ -1,0 +1,1364 @@
+package delivery
+
+import (
+	"context"
+	"time"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// Receipts remembers acceptances outside the database. Sending works without it.
+type Receipts interface {
+	Note(ctx context.Context, batch domain.BatchID, operationID string) error
+	// Find proves an acceptance. A missing record means nothing.
+	Find(ctx context.Context, batch domain.BatchID) (operationID string, isFound bool, err error)
+}
+
+// note keeps the acceptance in case the database write after it fails. Sending does not wait for it.
+func (s *Sender) note(ctx context.Context, batch domain.BatchID, operationID string) {
+	const longest = 100 * time.Millisecond
+	s.notes.Go(func() {
+		defer func() {
+			if cause := recover(); cause != nil {
+				s.log.Error("writing a receipt panicked", obs.Ctx(ctx), zap.Any("cause", cause), zap.Stack("stack"))
+				obs.Count(ctx, obs.LostReceipts, 1)
+			}
+		}()
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), longest)
+		defer cancel()
+		if err := s.receipts.Note(ctx, batch, operationID); err != nil {
+			s.log.Warn("receipt not written", obs.Ctx(ctx), zap.Error(err))
+			obs.Count(ctx, obs.LostReceipts, 1)
+		}
+	})
+}
+
+// Wait returns once the last receipts are written. Call it when no job runs any more.
+func (s *Sender) Wait() { s.notes.Wait() }
+
+// recover finds out what became of messages without a known answer. Only one job sends on a channel, so
+// people still on the way at its start belong to a run that ended halfway.
+func (s *Sender) recover(ctx context.Context, channel domain.Channel) error {
+	batches, err := s.store.InterruptedBatches(ctx, channel)
+	if err != nil {
+		return err
+	}
+	for _, batch := range batches {
+		if err := s.settleInterrupted(ctx, batch); err != nil {
+			return err
+		}
+	}
+	return s.results.AskUnclear(ctx, channel)
+}
+
+func (s *Sender) settleInterrupted(ctx context.Context, batch domain.BatchID) error {
+	const longest = time.Second
+	finding, cancel := context.WithTimeout(ctx, longest)
+	defer cancel()
+	operationID, isFound, err := s.receipts.Find(finding, batch)
+	if err != nil {
+		s.log.Warn("receipt not readable", obs.Ctx(ctx), zap.Error(err))
+	}
+	outcome := domain.Outcome{Kind: domain.Unanswered}
+	if isFound {
+		outcome = domain.Outcome{Kind: domain.Accepted, OperationID: operationID}
+	}
+	var saved *settled
+	if err := s.store.Transact(ctx, func(tx Tx) (err error) {
+		saved, err = closeInterrupted(ctx, tx, batch, outcome, time.Now())
+		return err
+	}); err != nil {
+		return err
+	}
+	if saved != nil {
+		saved.report(ctx, s.log)
+	}
+	s.log.Warn("batch of an interrupted run", obs.Ctx(ctx), zap.Stringer("batch_id", batch), zap.Bool("has_receipt", isFound))
+	obs.Count(ctx, obs.InterruptedBatches, 1, "receipt", map[bool]string{true: "found", false: "missing"}[isFound])
+	return nil
+}
+
+// closeInterrupted ends the sending state of a batch. A batch belongs to one campaign channel. It returns
+// nil when its people are gone.
+func closeInterrupted(
+	ctx context.Context, tx Tx, batch domain.BatchID, o domain.Outcome, now time.Time,
+) (*settled, error) {
+	channels, err := tx.LockChannels(ctx, batch, nil)
+	if err != nil || len(channels) == 0 {
+		return nil, err
+	}
+	people, err := tx.LockBatch(ctx, batch, domain.Sending)
+	if err != nil {
+		return nil, err
+	}
+	saved, err := settle(ctx, tx, channels[0], people, domain.CloseTurn(channels[0], people, o, now).Rows, now)
+	return &saved, err
+}
+// Package delivery sends launched campaigns and follows every message to its result.
+package delivery
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// Job is the running job of a chain. Saving a turn completes it and adds the next one.
+type Job struct {
+	ID      int64
+	Attempt int
+}
+
+// Turn is whom a channel serves next: up to 100 people of one campaign.
+type Turn struct {
+	Campaign domain.CampaignState
+	Channel  domain.Channel
+	People   []domain.DeliveryID
+}
+
+type SendStore interface {
+	Transactor
+
+	// NextTurn returns nil when the channel is paused or nobody is due.
+	NextTurn(ctx context.Context, channel domain.Channel) (*Turn, error)
+	// TakeSlot reserves the channel's next free second for one request and returns the time until then.
+	TakeSlot(ctx context.Context, channel domain.Channel) (time.Duration, error)
+	// InterruptedBatches lists batches with people still on the way.
+	InterruptedBatches(ctx context.Context, channel domain.Channel) ([]domain.BatchID, error)
+	// WakeChannel starts the chain if somebody waits and no job is on its way. It reports whether it did.
+	WakeChannel(ctx context.Context, channel domain.Channel) (bool, error)
+}
+
+type Provider interface {
+	// Send never repeats a request on its own.
+	Send(ctx context.Context, m Message) domain.Outcome
+}
+
+// Sender runs the turns of the send chains.
+type Sender struct {
+	store     SendStore
+	provider  Provider
+	receipts  Receipts
+	results   *Results
+	buttonURL string
+	log       *zap.Logger
+	notes     sync.WaitGroup // receipts being written
+}
+
+func NewSender(
+	store SendStore, provider Provider, receipts Receipts, results *Results, buttonURL string, log *zap.Logger,
+) *Sender {
+	return &Sender{store: store, provider: provider, receipts: receipts, results: results, buttonURL: buttonURL, log: log}
+}
+
+// slotTolerance is how late a request may leave. Later it could share a second with the next one.
+const slotTolerance = 50 * time.Millisecond
+
+// SendTurn sends one request of the channel at most.
+func (s *Sender) SendTurn(ctx context.Context, job Job, channel domain.Channel) (err error) {
+	if err := s.recover(ctx, channel); err != nil {
+		return err
+	}
+	turn, err := s.store.NextTurn(ctx, channel)
+	if err != nil {
+		return err
+	}
+	if turn == nil {
+		return s.endTurn(ctx, job, channel)
+	}
+	batch := domain.NewBatchID()
+	ctx, span := obs.StartRoot(ctx, "delivery.batch", batch,
+		obs.Batch(batch), obs.Campaign(turn.Campaign.ID), obs.Channel(channel))
+	defer func() { obs.End(span, err) }()
+
+	latest, err := s.waitForSlot(ctx, channel)
+	if err != nil {
+		return err
+	}
+	message, checked, err := s.claimBatch(ctx, *turn, batch)
+	if err != nil {
+		return err
+	}
+	if len(message.To) == 0 {
+		s.log.Info("batch had nobody left", obs.Ctx(ctx), zap.Int("skipped", checked))
+		span.SetAttributes(attribute.String("outcome", "nobody_left"), attribute.Int("selected", checked), attribute.Int("skipped", checked))
+		return s.endTurn(ctx, job, channel)
+	}
+	outcome, took := domain.Outcome{Kind: domain.NotSent}, time.Duration(0)
+	if time.Now().Before(latest) {
+		outcome, took = s.send(ctx, message)
+	}
+	rows, err := s.SaveTurn(ctx, job, *turn, batch, outcome)
+	s.report(ctx, turn.Channel, outcome, took, checked, rows)
+	return err
+}
+
+func (s *Sender) send(ctx context.Context, m Message) (domain.Outcome, time.Duration) {
+	ctx, span := obs.Start(ctx, "provider.send")
+	defer span.End()
+	began := time.Now()
+	outcome := s.provider.Send(ctx, m)
+	took := time.Since(began)
+	if outcome.Kind == domain.Accepted {
+		s.note(ctx, m.Batch, outcome.OperationID)
+	} else {
+		obs.Fail(span, string(outcome.Kind))
+	}
+	obs.ProviderDuration.Record(ctx, took.Seconds(),
+		obs.Labels("operation", "send", "channel", string(m.Channel), "outcome", string(outcome.Kind)))
+	return outcome, took
+}
+
+// waitForSlot returns the time after which the slot is lost. The database measured the wait somewhere
+// between asking and hearing the answer, so the start counts from the later end and the loss from the
+// earlier one.
+func (s *Sender) waitForSlot(ctx context.Context, channel domain.Channel) (latest time.Time, err error) {
+	asked := time.Now()
+	wait, err := s.store.TakeSlot(ctx, channel)
+	if err != nil {
+		return time.Time{}, err
+	}
+	select {
+	case <-ctx.Done():
+		return time.Time{}, ctx.Err()
+	case <-time.After(wait):
+		return asked.Add(wait + slotTolerance), nil
+	}
+}
+package domain
+
+import (
+	"math/rand/v2"
+	"slices"
+	"time"
+)
+
+const (
+	// TurnSize is the most people in one request and, with one request per second, the channel's limit.
+	TurnSize = 100
+	// retryShare is the part of a turn kept for people who were tried before.
+	retryShare = 10
+)
+
+// ShareTurn divides a turn between first messages and retries. Places one side leaves go to the other.
+func ShareTurn(first, retries []DeliveryID) []DeliveryID {
+	retryPlaces := max(retryShare, TurnSize-len(first))
+	retries = retries[:min(len(retries), retryPlaces)]
+	first = first[:min(len(first), TurnSize-len(retries))]
+	return slices.Concat(first, retries)
+}
+
+// Recipient is a claimed person with everything the last check needs, as the database sees it now.
+type Recipient struct {
+	Delivery    Delivery
+	IsAllowed   bool
+	IsBlocked   bool
+	MatchesRule bool
+	Address     string
+	FirstName   string
+	LastName    string
+}
+
+// CheckRecipients is the last decision before a message leaves.
+func CheckRecipients(people []Recipient, batch BatchID, includeBlocked, isTextReady bool) []Delivery {
+	rows := make([]Delivery, len(people))
+	for i, p := range people {
+		switch {
+		case !p.IsAllowed:
+			rows[i] = p.Delivery.Skipped(ConsentRevoked)
+		case p.IsBlocked && !includeBlocked:
+			rows[i] = p.Delivery.Skipped(AddressBlocked)
+		case !p.MatchesRule:
+			rows[i] = p.Delivery.Skipped(RuleMismatch)
+		case !isTextReady:
+			rows[i] = p.Delivery.Failed(UnresolvedVariable)
+		default:
+			rows[i] = p.Delivery.claimed(batch)
+		}
+	}
+	return rows
+}
+
+type OutcomeKind string
+
+const (
+	NotSent          OutcomeKind = "not_sent" // we gave the request up ourselves
+	Accepted         OutcomeKind = "accepted"
+	RateLimited      OutcomeKind = "rate_limited"
+	Unavailable      OutcomeKind = "unavailable"
+	AuthFailed       OutcomeKind = "auth_failed"
+	Misconfigured    OutcomeKind = "misconfigured" // the whole request was refused, and we do not know why
+	RecipientInvalid OutcomeKind = "recipient_invalid"
+	RequestRejected  OutcomeKind = "request_rejected"
+	Unanswered       OutcomeKind = "unknown"
+)
+
+// Outcome is what the provider said about one request.
+type Outcome struct {
+	Kind        OutcomeKind
+	OperationID string        // only when accepted, and even then not always known
+	RetryAfter  time.Duration // zero when the provider named no time
+	Refused     []DeliveryID  // only for RecipientInvalid
+}
+
+// Interruption stops a channel for all campaigns.
+type Interruption struct {
+	Reason PauseReason
+	// AtLeast is the time the provider asked for, or our fixed one.
+	AtLeast time.Duration
+	// GrowsBackoff waits longer after every failure in a row.
+	GrowsBackoff bool
+}
+
+const (
+	defaultRetryAfter = 5 * time.Second
+	longestBackoff    = time.Minute
+	unclearPause      = time.Minute
+)
+
+// Wait returns how long the channel stops after so many failures in a row, this one included.
+func (i Interruption) Wait(failures int) time.Duration {
+	if !i.GrowsBackoff {
+		return i.AtLeast
+	}
+	const highestPower = 6
+	backoff := min(time.Second<<min(failures, highestPower), longestBackoff)
+	jitter := time.Duration(rand.Int64N(int64(backoff)/4 + 1)) //nolint:gosec // spreads load, guards nothing
+	return max(i.AtLeast, backoff+jitter)
+}
+
+// TurnResult is everything one answer changes.
+type TurnResult struct {
+	Rows         []Delivery
+	Interruption *Interruption
+	Cancel       *CancelReason
+	// IsHealthy ends a series of failures.
+	IsHealthy bool
+}
+
+// CloseTurn decides what the provider's answer means for the people of the batch.
+func CloseTurn(ch CampaignChannel, rows []Delivery, o Outcome, now time.Time) TurnResult {
+	each := func(change func(Delivery) Delivery) []Delivery {
+		changed := make([]Delivery, len(rows))
+		for i, d := range rows {
+			changed[i] = change(d)
+		}
+		return changed
+	}
+	giveBack := func(d Delivery) Delivery { return d.returned(ch, now) }
+	switch o.Kind {
+	case Accepted:
+		return TurnResult{IsHealthy: true, Rows: each(func(d Delivery) Delivery { return d.accepted(ch.state.Channel, now) })}
+	case NotSent:
+		return TurnResult{Rows: each(giveBack)}
+	case RateLimited:
+		wait := o.RetryAfter
+		if wait == 0 {
+			wait = defaultRetryAfter
+		}
+		return TurnResult{Rows: each(giveBack), Interruption: &Interruption{Reason: PausedRateLimited, AtLeast: wait}}
+	case Unavailable:
+		return TurnResult{Rows: each(giveBack), Interruption: &Interruption{
+			Reason: PausedUnavailable, AtLeast: o.RetryAfter, GrowsBackoff: true,
+		}}
+	case AuthFailed:
+		return TurnResult{Rows: each(giveBack), Interruption: &Interruption{Reason: PausedAuth, AtLeast: unclearPause}}
+	case Misconfigured:
+		return TurnResult{Rows: each(giveBack), Interruption: &Interruption{Reason: PausedUnavailable, AtLeast: unclearPause}}
+	case RecipientInvalid:
+		return TurnResult{IsHealthy: true, Rows: each(func(d Delivery) Delivery {
+			if slices.Contains(o.Refused, d.ID) {
+				return d.Failed(RecipientRejected)
+			}
+			return giveBack(d)
+		})}
+	case RequestRejected:
+		return TurnResult{
+			IsHealthy: true, Cancel: new(CancelledRejected),
+			Rows: each(func(d Delivery) Delivery { return d.Skipped(ChannelStopped) }),
+		}
+	default:
+		return TurnResult{Rows: each(func(d Delivery) Delivery { return d.unanswered(now) })}
+	}
+}
+package domain
+
+import "time"
+
+// SendChainState is the stored form of a SendChain.
+type SendChainState struct {
+	Channel     Channel
+	PauseReason *PauseReason
+	PausedUntil *time.Time
+	Failures    int // in a row
+}
+
+// SendChain is the sending on one channel, shared by all campaigns.
+type SendChain struct{ state SendChainState }
+
+func RestoreSendChain(s SendChainState) SendChain { return SendChain{state: s} }
+
+func (c SendChain) State() SendChainState { return c.state }
+
+// Interrupt counts a failure and pauses the chain. A new pause never shortens an old one: isPaused is
+// false when the old one stays.
+func (c *SendChain) Interrupt(why Interruption, now time.Time) (wait time.Duration, isPaused bool) {
+	c.state.Failures++
+	wait = why.Wait(c.state.Failures)
+	until := now.Add(wait)
+	if c.state.PausedUntil != nil && !c.state.PausedUntil.Before(until) {
+		return wait, false
+	}
+	c.state.PauseReason, c.state.PausedUntil = &why.Reason, &until
+	return wait, true
+}
+
+// ChainWork is what waits on a channel.
+type ChainWork struct {
+	Now       time.Time
+	HasFirst  bool       // somebody waits for the first attempt
+	NextRetry *time.Time // the earliest second attempt
+	NextCheck *time.Time // the earliest question about an unclear message
+	// HasStranded tells that people are on the way although no job runs: their run was interrupted.
+	HasStranded bool
+}
+
+// Next finds when the chain has something to do. People wait for the end of a pause; questions about
+// unclear messages and interrupted runs do not.
+func (c SendChain) Next(w ChainWork) (at time.Time, isAny bool) {
+	consider := func(moment time.Time) {
+		if !isAny || moment.Before(at) {
+			at, isAny = moment, true
+		}
+	}
+	afterPause := func(moment time.Time) time.Time {
+		if c.state.PausedUntil != nil && c.state.PausedUntil.After(moment) {
+			return *c.state.PausedUntil
+		}
+		return moment
+	}
+	if w.HasFirst {
+		consider(afterPause(w.Now))
+	}
+	if w.NextRetry != nil {
+		consider(afterPause(*w.NextRetry))
+	}
+	if w.NextCheck != nil {
+		consider(*w.NextCheck)
+	}
+	if w.HasStranded {
+		consider(w.Now)
+	}
+	return at, isAny
+}
+// Package config reads settings from environment variables over defaults written in code.
+package config
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/go-viper/mapstructure/v2"
+	"github.com/knadh/koanf/providers/env/v2"
+	"github.com/knadh/koanf/v2"
+)
+
+const (
+	prefix   = "SCC_"
+	aiKeyEnv = "AI_API_KEY"
+)
+
+// Secret prints as [redacted] everywhere. Reveal is the only way to read it.
+type Secret struct{ value string }
+
+const redacted = "[redacted]"
+
+func NewSecret(value string) Secret            { return Secret{value: value} }
+func (s Secret) Reveal() string                { return s.value }
+func (s Secret) IsSet() bool                   { return s.value != "" }
+func (Secret) String() string                  { return redacted }
+func (Secret) GoString() string                { return redacted }
+func (Secret) Format(f fmt.State, _ rune)      { _, _ = f.Write([]byte(redacted)) }
+func (Secret) MarshalText() ([]byte, error)    { return []byte(redacted), nil }
+func (s *Secret) UnmarshalText(b []byte) error { s.value = string(b); return nil }
+
+// Base holds what api and worker share.
+type Base struct {
+	DatabaseURL  Secret `koanf:"database_url"`
+	ValkeyAddr   string `koanf:"valkey_addr"`
+	OTLPEndpoint string `koanf:"otlp_endpoint"`
+	InternalAddr string `koanf:"internal_addr"`
+	// Content rules must be the same in both processes, since both check texts.
+	ButtonURL      string   `koanf:"button_url"`
+	AllowedDomains []string `koanf:"allowed_domains"`
+}
+
+func baseDefaults() Base {
+	return Base{
+		ValkeyAddr:     "valkey:6379",
+		InternalAddr:   ":9090",
+		ButtonURL:      "https://magaza.example/sepet",
+		AllowedDomains: []string{"magaza.example"},
+	}
+}
+
+func (b Base) validate() []error {
+	var problems []error
+	if !b.DatabaseURL.IsSet() {
+		problems = append(problems, errors.New("SCC_DATABASE_URL is required"))
+	}
+	if b.ValkeyAddr == "" {
+		problems = append(problems, errors.New("SCC_VALKEY_ADDR is required"))
+	}
+	if len(b.AllowedDomains) == 0 {
+		problems = append(problems, errors.New("SCC_ALLOWED_DOMAINS needs at least one domain"))
+	}
+	return problems
+}
+
+// API holds the settings of cmd/api.
+type API struct {
+	Base          `koanf:",squash"`
+	HTTPAddr      string `koanf:"http_addr"`
+	LiveMode      bool   `koanf:"live_mode"`
+	WebhookSecret Secret `koanf:"webhook_secret"`
+	// AI requests allowed per minute.
+	OwnerRateLimit int `koanf:"owner_rate_limit"`
+	IPRateLimit    int `koanf:"ip_rate_limit"`
+}
+
+func LoadAPI(environ []string) (API, error) {
+	c := API{Base: baseDefaults(), HTTPAddr: ":8080", OwnerRateLimit: 10, IPRateLimit: 30}
+	problems := load(environ, &c)
+	problems = append(problems, c.validate()...)
+	if !c.WebhookSecret.IsSet() {
+		problems = append(problems, errors.New("SCC_WEBHOOK_SECRET is required"))
+	}
+	problems = append(problems, positive("SCC_OWNER_RATE_LIMIT", c.OwnerRateLimit), positive("SCC_IP_RATE_LIMIT", c.IPRateLimit))
+	return c, errors.Join(problems...)
+}
+
+// Worker holds the settings of cmd/worker.
+type Worker struct {
+	Base           `koanf:",squash"`
+	AIKey          Secret          `koanf:"AI_API_KEY"`
+	AIModel        string          `koanf:"ai_model"`
+	AIDailyBudget  float64         `koanf:"ai_daily_budget_usd"`
+	ProviderURL    string          `koanf:"provider_url"`
+	ProviderKey    Secret          `koanf:"provider_key"`
+	RetryWaits     []time.Duration `koanf:"retry_waits"`
+	ConsentToggler bool            `koanf:"consent_toggler"`
+}
+
+func LoadWorker(environ []string) (Worker, error) {
+	c := Worker{
+		Base:           baseDefaults(),
+		AIModel:        "claude-opus-5-6",
+		AIDailyBudget:  5,
+		ProviderURL:    "http://mock-provider:8090",
+		RetryWaits:     []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute},
+		ConsentToggler: true,
+	}
+	problems := load(environ, &c)
+	problems = append(problems, c.validate()...)
+	if !c.ProviderKey.IsSet() {
+		problems = append(problems, errors.New("SCC_PROVIDER_KEY is required"))
+	}
+	if c.AIDailyBudget <= 0 {
+		problems = append(problems, errors.New("SCC_AI_DAILY_BUDGET_USD must be positive"))
+	}
+	if len(c.RetryWaits) == 0 || slices.ContainsFunc(c.RetryWaits, func(d time.Duration) bool { return d <= 0 }) {
+		problems = append(problems, errors.New("SCC_RETRY_WAITS needs positive durations"))
+	}
+	return c, errors.Join(problems...)
+}
+
+// MockProvider holds the settings of cmd/mock-provider. Rates are between 0 and 1.
+type MockProvider struct {
+	HTTPAddr      string        `koanf:"http_addr"`
+	InternalAddr  string        `koanf:"internal_addr"`
+	OTLPEndpoint  string        `koanf:"otlp_endpoint"`
+	WebhookURL    string        `koanf:"webhook_url"`
+	WebhookSecret Secret        `koanf:"webhook_secret"`
+	ProviderKey   Secret        `koanf:"provider_key"`
+	RequestErrors float64       `koanf:"request_error_rate"`
+	RateLimited   float64       `koanf:"rate_limited_rate"`
+	PersonErrors  float64       `koanf:"person_error_rate"`
+	WebhookFaults float64       `koanf:"webhook_fault_rate"`
+	WebhookDelay  time.Duration `koanf:"webhook_delay"`
+	// The same seed repeats the same faults.
+	RandomSeed uint64 `koanf:"random_seed"`
+}
+
+func LoadMockProvider(environ []string) (MockProvider, error) {
+	c := MockProvider{
+		HTTPAddr:      ":8090",
+		InternalAddr:  ":9090",
+		WebhookURL:    "http://api:8080/webhooks",
+		RequestErrors: 0.02,
+		RateLimited:   0.02,
+		PersonErrors:  0.08,
+		WebhookFaults: 0.05,
+		WebhookDelay:  2 * time.Second,
+	}
+	problems := load(environ, &c)
+	if !c.WebhookSecret.IsSet() {
+		problems = append(problems, errors.New("SCC_WEBHOOK_SECRET is required"))
+	}
+	if !c.ProviderKey.IsSet() {
+		problems = append(problems, errors.New("SCC_PROVIDER_KEY is required"))
+	}
+	for name, rate := range map[string]float64{
+		"SCC_REQUEST_ERROR_RATE": c.RequestErrors, "SCC_RATE_LIMITED_RATE": c.RateLimited,
+		"SCC_PERSON_ERROR_RATE": c.PersonErrors, "SCC_WEBHOOK_FAULT_RATE": c.WebhookFaults,
+	} {
+		if rate < 0 || rate > 1 {
+			problems = append(problems, fmt.Errorf("%s must be between 0 and 1", name))
+		}
+	}
+	return c, errors.Join(problems...)
+}
+
+func positive(name string, n int) error {
+	if n <= 0 {
+		return fmt.Errorf("%s must be positive", name)
+	}
+	return nil
+}
+
+// load writes the environment over the defaults already in target and returns every problem.
+func load(environ []string, target any) []error {
+	k := koanf.New(".")
+	provider := env.Provider(".", env.Opt{
+		EnvironFunc: func() []string { return environ },
+		TransformFunc: func(name, value string) (string, any) {
+			switch {
+			case value == "":
+				return "", nil // an empty value means "not set"
+			case name == aiKeyEnv:
+				return aiKeyEnv, value
+			case strings.HasPrefix(name, prefix):
+				return strings.ToLower(strings.TrimPrefix(name, prefix)), value
+			default:
+				return "", nil
+			}
+		},
+	})
+	if err := k.Load(provider, nil); err != nil {
+		return []error{fmt.Errorf("reading environment: %w", err)}
+	}
+
+	err := k.UnmarshalWithConf("", target, koanf.UnmarshalConf{DecoderConfig: &mapstructure.DecoderConfig{
+		Result:           target,
+		TagName:          "koanf",
+		WeaklyTypedInput: true,
+		MatchName:        func(key, field string) bool { return key == field },
+		DecodeHook: mapstructure.ComposeDecodeHookFunc(
+			trimmedList,
+			mapstructure.StringToTimeDurationHookFunc(),
+			mapstructure.TextUnmarshallerHookFunc(),
+		),
+	}})
+	var problems []error
+	if err != nil {
+		problems = append(problems, fmt.Errorf("wrong setting value: %w", err))
+	}
+	known := settingNames(reflect.TypeOf(target).Elem())
+	for _, key := range k.Keys() {
+		// Only the worker reads the AI key, but it may be exported in the shell of the others.
+		if key != aiKeyEnv && !slices.Contains(known, key) {
+			problems = append(problems, fmt.Errorf("unknown setting %s%s", prefix, strings.ToUpper(key)))
+		}
+	}
+	return problems
+}
+
+func settingNames(t reflect.Type) []string {
+	var names []string
+	for field := range t.Fields() {
+		if field.Anonymous {
+			names = append(names, settingNames(field.Type)...)
+			continue
+		}
+		names = append(names, field.Tag.Get("koanf"))
+	}
+	return names
+}
+
+func trimmedList(from, to reflect.Type, data any) (any, error) {
+	text, ok := data.(string)
+	if !ok || from.Kind() != reflect.String || to.Kind() != reflect.Slice {
+		return data, nil
+	}
+	parts := strings.Split(text, ",")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return parts, nil
+}
+package config
+
+import (
+	"encoding/json/v2"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
+)
+
+var workerEnv = []string{"SCC_DATABASE_URL=postgres://x", "SCC_PROVIDER_KEY=k"}
+
+func TestLoad_ReportsEveryProblemAtOnce(t *testing.T) {
+	t.Parallel()
+	_, err := LoadWorker([]string{
+		"SCC_DATABASE_URL=postgres://x", "SCC_AI_DAILY_BUDGET_USD=abc", "SCC_RETRY_WAITS=1m,soon", "SCC_AI_MODELS=x",
+	})
+	if err == nil {
+		t.Fatal("wrong settings were accepted")
+	}
+	for _, want := range []string{"ai_daily_budget_usd", "retry_waits", "SCC_AI_MODELS", "SCC_PROVIDER_KEY"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not mention %s: %v", want, err)
+		}
+	}
+}
+
+func TestLoad_EmptyValueKeepsDefault(t *testing.T) {
+	t.Parallel()
+	c, err := LoadWorker(append(workerEnv, "SCC_AI_DAILY_BUDGET_USD=", "SCC_RETRY_WAITS=1s, 2s", "SCC_CONSENT_TOGGLER=false"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.AIDailyBudget != 5 {
+		t.Errorf("budget = %v, want the default 5", c.AIDailyBudget)
+	}
+	if len(c.RetryWaits) != 2 || c.RetryWaits[1] != 2*time.Second {
+		t.Errorf("retry waits = %v", c.RetryWaits)
+	}
+	if c.ConsentToggler {
+		t.Error("the consent toggler stayed on")
+	}
+}
+
+func TestLoadAPI_RejectsWorkerSettings(t *testing.T) {
+	t.Parallel()
+	_, err := LoadAPI([]string{"SCC_DATABASE_URL=x", "SCC_WEBHOOK_SECRET=s", "SCC_AI_MODEL=m"})
+	if err == nil || !strings.Contains(err.Error(), "SCC_AI_MODEL") {
+		t.Errorf("err = %v, want unknown SCC_AI_MODEL", err)
+	}
+}
+
+func TestSecret_NeverPrints(t *testing.T) {
+	t.Parallel()
+	const hidden = "s3cr3t-value"
+	c := Worker{AIKey: NewSecret(hidden)}
+	core, logs := observer.New(zapcore.DebugLevel)
+	zap.New(core).Info("x", zap.Any("config", c), zap.Stringer("key", c.AIKey), zap.Any("key2", c.AIKey))
+	encoder := zapcore.NewJSONEncoder(zapcore.EncoderConfig{})
+	line, err := encoder.EncodeEntry(zapcore.Entry{}, logs.All()[0].Context)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asJSON, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, out := range map[string]string{
+		"zap": line.String(), "json": string(asJSON), "%v": fmt.Sprintf("%v", c), "%+v": fmt.Sprintf("%+v", c),
+		"%#v": fmt.Sprintf("%#v", c), "%s": fmt.Sprintf("%s", c.AIKey), "%x": fmt.Sprintf("%x", c.AIKey),
+	} {
+		if strings.Contains(out, hidden) || strings.Contains(out, fmt.Sprintf("%x", hidden)) {
+			t.Errorf("%s shows the secret: %s", name, out)
+		}
+	}
+	if c.AIKey.Reveal() != hidden {
+		t.Error("Reveal lost the value")
+	}
+}
+package river
+
+import (
+	"context"
+	"encoding/json/v2"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivertype"
+	"github.com/riverqueue/rivercontrib/otelriver"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
+	"go.uber.org/zap/exp/zapslog"
+	"go.uber.org/zap/zapcore"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// Client runs jobs.
+type Client = river.Client[pgx.Tx]
+
+// ClientOptions are the values tests change. The zero value of a duration keeps the real one.
+type ClientOptions struct {
+	Workers      *river.Workers
+	Periodic     []*river.PeriodicJob
+	RescueAfter  time.Duration
+	PollInterval time.Duration
+}
+
+func NewClient(pool *pgxpool.Pool, log *zap.Logger, o ClientOptions) (*Client, error) {
+	if o.RescueAfter == 0 {
+		o.RescueAfter = SendRescueAfter
+	}
+	const defaultWorkers, aiWorkers = 8, 8
+	queues := map[string]river.QueueConfig{
+		QueueDefault: {MaxWorkers: defaultWorkers},
+		QueueAI:      {MaxWorkers: aiWorkers},
+	}
+	for _, channel := range domain.Channels {
+		queues[SendQueue(channel)] = river.QueueConfig{MaxWorkers: 1}
+	}
+	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
+		Schema:               Schema,
+		Workers:              o.Workers,
+		Queues:               queues,
+		PeriodicJobs:         o.Periodic,
+		JobTimeout:           defaultTimeout,
+		RescueStuckJobsAfter: o.RescueAfter,
+		FetchPollInterval:    o.PollInterval,
+		RetryPolicy:          retryPolicy{},
+		// Order matters: the parent must be set before otelriver opens its span, and the error is
+		// logged inside that span.
+		Middleware: append([]rivertype.Middleware{&parentFromJob{}}, append(tracing(), &errorLog{log: log})...),
+		Logger:     Logger(log),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("creating river client: %w", err)
+	}
+	return client, nil
+}
+
+// Run works jobs until ctx ends, then lets the running ones finish.
+func Run(ctx context.Context, client *Client, drain time.Duration) error {
+	if err := client.Start(context.WithoutCancel(ctx)); err != nil {
+		return fmt.Errorf("starting river: %w", err)
+	}
+	select {
+	case <-ctx.Done():
+	case <-client.Stopped():
+		return fmt.Errorf("river stopped on its own")
+	}
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), drain)
+	defer cancel()
+	if err := client.Stop(stopCtx); err == nil {
+		return nil
+	}
+	const forced = 5 * time.Second
+	killCtx, cancelKill := context.WithTimeout(context.WithoutCancel(ctx), forced)
+	defer cancelKill()
+	if err := client.StopAndCancel(killCtx); err != nil {
+		return fmt.Errorf("stopping river: %w", err)
+	}
+	return nil
+}
+
+// retryPolicy waits 2, 4, 8… and at most 30 seconds.
+type retryPolicy struct{}
+
+func (retryPolicy) NextRetry(job *rivertype.JobRow) time.Time {
+	const longest = 30 * time.Second
+	wait := longest
+	if failures := len(job.Errors) + 1; failures < 5 {
+		wait = min(longest, time.Second<<failures)
+	}
+	return time.Now().Add(wait)
+}
+
+func tracing() []rivertype.Middleware {
+	return []rivertype.Middleware{otelriver.NewMiddleware(&otelriver.MiddlewareConfig{
+		EnableTracePropagation: true, EnableWorkSpanJobKindSuffix: true,
+	})}
+}
+
+// parentFromJob puts a job into the trace of the request that inserted it. Send jobs follow each
+// other for hours, so each of them keeps its own trace.
+type parentFromJob struct{ river.MiddlewareDefaults }
+
+func (*parentFromJob) Work(ctx context.Context, job *rivertype.JobRow, next func(context.Context) error) error {
+	ctx = obs.With(ctx, obs.Job(job.ID))
+	if job.Kind == (SendArgs{}).Kind() || job.Kind == (ProcessWebhooksArgs{}).Kind() {
+		return next(ctx)
+	}
+	var metadata struct {
+		Traceparent string `json:"traceparent"`
+	}
+	if err := json.Unmarshal(job.Metadata, &metadata); err != nil {
+		return next(ctx)
+	}
+	parent := propagation.TraceContext{}.Extract(ctx, propagation.MapCarrier{"traceparent": metadata.Traceparent})
+	if trace.SpanContextFromContext(parent).IsSampled() {
+		ctx = parent
+	}
+	return next(ctx)
+}
+
+// errorLog logs a failed job once, inside its trace. River's own line has no trace.
+type errorLog struct {
+	river.MiddlewareDefaults
+	log *zap.Logger
+}
+
+func (m *errorLog) Work(ctx context.Context, job *rivertype.JobRow, next func(context.Context) error) error {
+	// River writes this text into the job of a process that died.
+	if n := len(job.Errors); n > 0 && job.Errors[n-1].Error == "Stuck job rescued by JobRescuer" {
+		obs.Count(ctx, obs.RescuedJobs, 1, "kind", job.Kind)
+	}
+	err := next(ctx)
+	if err == nil {
+		return nil
+	}
+	level := zapcore.WarnLevel
+	if job.Attempt >= job.MaxAttempts {
+		level = zapcore.ErrorLevel
+	}
+	m.log.Log(level, "job failed", obs.Ctx(ctx),
+		zap.String("kind", job.Kind), zap.Int("attempt", job.Attempt), zap.Error(err))
+	return err
+}
+
+// Logger gives River a warn-level logger that keeps the context.
+func Logger(log *zap.Logger) *slog.Logger {
+	return slog.New(ctxHandler{zapslog.NewHandler(log.WithOptions(zap.IncreaseLevel(zap.WarnLevel)).Core())})
+}
+
+type ctxHandler struct{ slog.Handler }
+
+func (h ctxHandler) Handle(ctx context.Context, r slog.Record) error {
+	r = r.Clone()
+	r.AddAttrs(slog.Any("ctx", ctx))
+	return h.Handler.Handle(ctx, r)
+}
+func (h ctxHandler) WithAttrs(a []slog.Attr) slog.Handler { return ctxHandler{h.Handler.WithAttrs(a)} }
+func (h ctxHandler) WithGroup(g string) slog.Handler      { return ctxHandler{h.Handler.WithGroup(g)} }
+// Package river defines the background jobs and how they are inserted.
+package river
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivertype"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// Schema holds River's own tables.
+const Schema = "river"
+
+// Every channel has its own queue, and slow AI calls do not hold up the rest.
+const (
+	QueueDefault = river.QueueDefault
+	QueueAI      = "ai"
+)
+
+func SendQueue(channel domain.Channel) string { return "send_" + string(channel) }
+
+// Fixed on purpose: a rescue time below a job timeout would treat running jobs as crashed.
+const (
+	SendTimeout        = 30 * time.Second
+	SendRescueAfter    = time.Minute
+	GenerateTimeout    = 2 * time.Minute
+	PrepareTimeout     = 5 * time.Minute
+	PrepareMaxAttempts = 5
+	defaultTimeout     = time.Minute
+	manyAttempts       = 1000 // chain jobs never give up on their own
+)
+
+// unfinished is River's default without completed: a new job may follow a finished one.
+var unfinished = []rivertype.JobState{
+	rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRetryable,
+	rivertype.JobStateRunning, rivertype.JobStateScheduled,
+}
+
+func one(queue string, maxAttempts int) river.InsertOpts {
+	return river.InsertOpts{
+		Queue: queue, MaxAttempts: maxAttempts,
+		UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: unfinished},
+	}
+}
+
+// GenerateArgs runs one AI generation.
+type GenerateArgs struct {
+	GenerationID domain.GenerationID `json:"generation_id"`
+}
+
+func (GenerateArgs) Kind() string { return "ai.generate" }
+
+// InsertOpts asks for no uniqueness: a retry may arrive while the failed job is still closing, and a
+// skipped insert would lose it. The row's state lets only one job work.
+func (GenerateArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: QueueAI, MaxAttempts: 5}
+}
+
+// PrepareArgs writes the recipients of a launched campaign.
+type PrepareArgs struct {
+	CampaignID domain.CampaignID `json:"campaign_id"`
+}
+
+func (PrepareArgs) Kind() string                 { return "recipients.prepare" }
+func (PrepareArgs) InsertOpts() river.InsertOpts { return one(QueueDefault, PrepareMaxAttempts) }
+
+// SendArgs sends one batch of a channel. At most one unfinished job exists per channel.
+type SendArgs struct {
+	Channel domain.Channel `json:"channel"`
+}
+
+func (SendArgs) Kind() string                   { return "delivery.send" }
+func (a SendArgs) InsertOpts() river.InsertOpts { return one(SendQueue(a.Channel), manyAttempts) }
+
+// ProcessWebhooksArgs turns stored webhook events into results.
+type ProcessWebhooksArgs struct{}
+
+func (ProcessWebhooksArgs) Kind() string                 { return "webhook.process" }
+func (ProcessWebhooksArgs) InsertOpts() river.InsertOpts { return one(QueueDefault, manyAttempts) }
+
+// CancelArgs skips everyone still waiting in a cancelled channel.
+type CancelArgs struct {
+	CampaignID domain.CampaignID `json:"campaign_id"`
+	Channel    domain.Channel    `json:"channel"`
+}
+
+func (CancelArgs) Kind() string                 { return "channel.cancel" }
+func (CancelArgs) InsertOpts() river.InsertOpts { return one(QueueDefault, manyAttempts) }
+
+// RevertConsentsArgs undoes one round of the consent toggler.
+type RevertConsentsArgs struct {
+	Changes []domain.ConsentChange `json:"changes"`
+}
+
+func (RevertConsentsArgs) Kind() string { return "consent.revert" }
+func (RevertConsentsArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{MaxAttempts: manyAttempts}
+}
+
+// Periodic jobs. Their kinds start with telemetry.PeriodicPrefix, so an idle run leaves no trace.
+type (
+	WakeArgs     struct{}
+	CheckArgs    struct{}
+	WatchArgs    struct{}
+	ToggleArgs   struct{}
+	CleanupArgs  struct{}
+	periodicOpts struct{}
+)
+
+func (periodicOpts) InsertOpts() river.InsertOpts { return one(QueueDefault, 1) }
+
+func (WakeArgs) Kind() string    { return "periodic.wake" }
+func (CheckArgs) Kind() string   { return "periodic.check" }
+func (WatchArgs) Kind() string   { return "periodic.watch" }
+func (ToggleArgs) Kind() string  { return "periodic.consent_toggle" }
+func (CleanupArgs) Kind() string { return "periodic.cleanup" }
+
+func (WakeArgs) InsertOpts() river.InsertOpts    { return periodicOpts{}.InsertOpts() }
+func (CheckArgs) InsertOpts() river.InsertOpts   { return periodicOpts{}.InsertOpts() }
+func (WatchArgs) InsertOpts() river.InsertOpts   { return periodicOpts{}.InsertOpts() }
+func (ToggleArgs) InsertOpts() river.InsertOpts  { return periodicOpts{}.InsertOpts() }
+func (CleanupArgs) InsertOpts() river.InsertOpts { return periodicOpts{}.InsertOpts() }
+
+// Jobs inserts jobs inside the caller's transaction. It never runs any.
+type Jobs struct{ client *river.Client[pgx.Tx] }
+
+func NewJobs(pool *pgxpool.Pool) (*Jobs, error) {
+	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{Schema: Schema, Middleware: tracing()})
+	if err != nil {
+		return nil, fmt.Errorf("creating insert-only river client: %w", err)
+	}
+	return &Jobs{client: client}, nil
+}
+
+// Insert adds a job. An unfinished twin already does the work, so being skipped is fine.
+func (j *Jobs) Insert(ctx context.Context, tx pgx.Tx, args river.JobArgs) error {
+	_, err := j.insert(ctx, tx, args, time.Time{})
+	return err
+}
+
+// InsertMany adds a job for each of the channels in one statement. Like Insert, it passes over twins.
+func (j *Jobs) InsertMany(ctx context.Context, tx pgx.Tx, args []CancelArgs) error {
+	params := make([]river.InsertManyParams, len(args))
+	for i, a := range args {
+		params[i].Args = a
+	}
+	if _, err := j.client.InsertManyTx(ctx, tx, params); err != nil {
+		return fmt.Errorf("inserting %d jobs %s: %w", len(args), CancelArgs{}.Kind(), err)
+	}
+	return nil
+}
+
+// InsertAt adds a job that starts later.
+func (j *Jobs) InsertAt(ctx context.Context, tx pgx.Tx, args river.JobArgs, at time.Time) error {
+	_, err := j.insert(ctx, tx, args, at)
+	return err
+}
+
+// Follow adds the next job of a chain. The current one was completed in this transaction, so a
+// skipped insert means the chain would break: the caller must roll back.
+func (j *Jobs) Follow(ctx context.Context, tx pgx.Tx, args river.JobArgs, at time.Time) error {
+	result, err := j.insert(ctx, tx, args, at)
+	if err != nil {
+		return err
+	}
+	if result.UniqueSkippedAsDuplicate {
+		return errors.New("next job of the chain was skipped as a duplicate")
+	}
+	return nil
+}
+
+// Wake makes sure a job runs now: it inserts one, or pulls a scheduled one forward. A retryable job
+// is left alone, because it waits after an error. It reports whether anything changed.
+func (j *Jobs) Wake(ctx context.Context, tx pgx.Tx, args river.JobArgs) (bool, error) {
+	result, err := j.insert(ctx, tx, args, time.Time{})
+	if err != nil || !result.UniqueSkippedAsDuplicate {
+		return err == nil, err
+	}
+	if result.Job.State != rivertype.JobStateScheduled {
+		return false, nil
+	}
+	if _, err := j.client.JobRetryTx(ctx, tx, result.Job.ID); err != nil {
+		return false, fmt.Errorf("pulling job %s forward: %w", args.Kind(), err)
+	}
+	return true, nil
+}
+
+func (j *Jobs) insert(
+	ctx context.Context, tx pgx.Tx, args river.JobArgs, at time.Time,
+) (*rivertype.JobInsertResult, error) {
+	var opts *river.InsertOpts
+	if !at.IsZero() {
+		opts = &river.InsertOpts{ScheduledAt: at}
+	}
+	result, err := j.client.InsertTx(ctx, tx, args, opts)
+	if err != nil {
+		return nil, fmt.Errorf("inserting job %s: %w", args.Kind(), err)
+	}
+	return result, nil
+}
+
+// Current is the running job, passed to the transaction that completes it.
+type Current struct {
+	ID      int64
+	Attempt int
+}
+
+// Complete finishes the job inside tx. It reports false when this run froze and another worker has
+// taken the job over: then the chain belongs to that worker.
+func (c Current) Complete(ctx context.Context, tx pgx.Tx) (isOurs bool, err error) {
+	var attempt int
+	err = tx.QueryRow(ctx,
+		"SELECT attempt FROM river.river_job WHERE id = $1 AND state = 'running' FOR UPDATE", c.ID).Scan(&attempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("checking job attempt: %w", err)
+	}
+	if attempt != c.Attempt {
+		return false, nil
+	}
+	job := &river.Job[SendArgs]{JobRow: &rivertype.JobRow{ID: c.ID, State: rivertype.JobStateRunning}}
+	if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job); err != nil {
+		return false, fmt.Errorf("completing job: %w", err)
+	}
+	return true, nil
+}
+
+// AwaitReplacement keeps a run that froze and lost its job from returning while its replacement works.
+// River would book the return on the shared job row and end the replacement's job.
+func AwaitReplacement(ctx context.Context, job *rivertype.JobRow) {
+	const longest = 2 * SendRescueAfter
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), longest)
+	defer cancel()
+	client := river.ClientFromContext[pgx.Tx](ctx)
+	for {
+		now, err := client.JobGet(ctx, job.ID)
+		if err != nil || now.State != rivertype.JobStateRunning || now.Attempt == job.Attempt {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
+}
+package river_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	riverlib "github.com/riverqueue/river"
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/infrastructure/river"
+	"smart-campaign-composer/internal/test/testkit"
+)
+
+func TestJobs_FollowTheTransaction(t *testing.T) {
+	t.Parallel()
+	db := testkit.NewDB(t, testkit.Empty)
+	jobs, err := river.NewJobs(db.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, dropped := domain.NewGenerationID(), domain.NewGenerationID()
+	done := make(chan domain.GenerationID, 2)
+	workers := riverlib.NewWorkers()
+	riverlib.AddWorker(workers, riverlib.WorkFunc(func(_ context.Context, job *riverlib.Job[river.GenerateArgs]) error {
+		done <- job.Args.GenerationID
+		return nil
+	}))
+	client, err := river.NewClient(db.Pool, zap.NewNop(), river.ClientOptions{Workers: workers, PollInterval: 100 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan error, 1)
+	go func() { stopped <- river.Run(ctx, client, 10*time.Second) }()
+
+	rollback := errors.New("rollback")
+	insert := func(id domain.GenerationID, result error) {
+		err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+			return errors.Join(jobs.Insert(ctx, tx, river.GenerateArgs{GenerationID: id}), result)
+		})
+		if !errors.Is(err, result) {
+			t.Error(err)
+		}
+	}
+	insert(dropped, rollback)
+	insert(kept, nil)
+	if got := <-done; got != kept {
+		t.Errorf("ran %v, want only the committed job", got)
+	}
+	cancel()
+	if err := <-stopped; err != nil {
+		t.Error(err)
+	}
+	if n := testkit.Query[int](t, db, "SELECT count(*) FROM river.river_job WHERE kind = 'ai.generate'"); n != 1 {
+		t.Errorf("%d jobs, want 1", n)
+	}
+}
+
+func TestRun_FinishesTheRunningJobBeforeStopping(t *testing.T) {
+	t.Parallel()
+	db := testkit.NewDB(t, testkit.Empty)
+	jobs, err := river.NewJobs(db.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	workers := riverlib.NewWorkers()
+	riverlib.AddWorker(workers, riverlib.WorkFunc(func(ctx context.Context, _ *riverlib.Job[river.SendArgs]) error {
+		close(started)
+		<-release
+		return ctx.Err()
+	}))
+	client, err := river.NewClient(db.Pool, zap.NewNop(), river.ClientOptions{Workers: workers, PollInterval: 100 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pgx.BeginFunc(t.Context(), db.Pool, func(tx pgx.Tx) error {
+		return jobs.Insert(t.Context(), tx, river.SendArgs{Channel: domain.SMS})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan error, 1)
+	go func() { stopped <- river.Run(ctx, client, 10*time.Second) }()
+	<-started
+	cancel()
+	select {
+	case err := <-stopped:
+		t.Fatal("stopped while a job was running", err)
+	case <-time.After(200 * time.Millisecond): // proves a negative: nothing to poll for
+	}
+	close(release)
+	if err := <-stopped; err != nil {
+		t.Error(err)
+	}
+	if state := testkit.Query[string](t, db, "SELECT state::text FROM river.river_job"); state != "completed" {
+		t.Errorf("the job is %s, want completed", state)
+	}
+}
+
+func TestJobs_WakePullsOnlyScheduledJobs(t *testing.T) {
+	t.Parallel()
+	db := testkit.NewDB(t, testkit.Empty)
+	jobs, err := river.NewJobs(db.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := func(run func(tx pgx.Tx) error) {
+		t.Helper()
+		if err := pgx.BeginFunc(t.Context(), db.Pool, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := river.SendArgs{Channel: domain.SMS}
+	in(func(tx pgx.Tx) error { return jobs.InsertAt(t.Context(), tx, args, time.Now().Add(time.Hour)) })
+	in(func(tx pgx.Tx) error {
+		if err := jobs.Follow(t.Context(), tx, args, time.Now()); err == nil {
+			t.Error("a skipped chain job was not reported")
+		}
+		return nil
+	})
+	in(func(tx pgx.Tx) error {
+		isChanged, err := jobs.Wake(t.Context(), tx, args)
+		if !isChanged {
+			t.Error("a scheduled job was not pulled forward")
+		}
+		return err
+	})
+	if state := testkit.Query[string](t, db, "SELECT state::text FROM river.river_job"); state != "available" {
+		t.Errorf("state %s after wake, want available", state)
+	}
+	testkit.Exec(t, db, "UPDATE river.river_job SET state = 'retryable', scheduled_at = now() + interval '1 minute'")
+	in(func(tx pgx.Tx) error {
+		isChanged, err := jobs.Wake(t.Context(), tx, args)
+		if isChanged {
+			t.Error("a job waiting after an error was pulled forward")
+		}
+		return err
+	})
+}

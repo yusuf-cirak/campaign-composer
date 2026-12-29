@@ -1,0 +1,1111 @@
+# Domain'in kavramları ve tablo karşılıkları
+
+Type: grilling
+Status: resolved
+
+## Question
+
+`domain` hangi nesnelerden oluşur ve her tablo nerede karşılık bulur?
+
+- Kapalı adres, izin ve kanalın gönderim durumu hangi kuralı korur; hangisi nesne, hangisi düz değerdir? D54 "durumu olan dört nesne vardır" der, bu madde değişir.
+- Hangi nesneler birlikte değişmek zorundadır, yani aggregate sınırları nerededir?
+- `Delivery` kampanyasını ve kanalını taşımalı mı?
+- Müşteri, davranış, AI bütçesi ve webhook olayı `domain`'e girer mi?
+- Provider'ın hata kodları provider adaptörüne taşınır mı?
+- Sonuç, 12 tablonun her birini bir domain nesnesine, okuma modeline veya altyapı kaydına bağlayan listedir.
+
+## Answer
+
+Kullanıcı 27 Aralık 2026'da onayladı.
+
+**Kural:** Uygulamanın satır eklediği veya değiştirdiği her tablonun `domain`'de bir modeli vardır; tek bir yer kullansa bile. Seed de uygulamadır, bu yüzden 12 tablonun hepsi kapsama girer. River'ın ve goose'un kendi tabloları bizim değildir, kapsam dışıdır.
+
+| Tablo | Model | Türü | Koruduğu kural |
+|---|---|---|---|
+| `campaigns` | `Campaign` | Nesne | Düzenleme, başlatma koşulları, üretim kilidi, `version` |
+| `ai_calls` | `Generation` | Nesne | En fazla 2 çalıştırma, tek düzeltme, tekrar dene |
+| `campaign_channels` | `CampaignChannel` | Nesne | İptal ve kapanış |
+| `campaign_stats` | `CampaignChannel` içindeki sayaçlar (`StatusCount`) | Nesnenin parçası | Sayaçlar gönderimlerle birlikte değişir, kanal onlara bakarak kapanır |
+| `deliveries` | `Delivery` | Düz değer | Bir mesajın durumu ve tekrar hakkı |
+| `channel_state` | `SendChain` | Yeni nesne | Yeni bekleme eskisini kısaltmaz, sağlıklı yanıt hata serisini bitirir |
+| `address_blocks` | `AddressBlock` | Yeni nesne | Not edildi, kapandı, açıldı; bilinmeyen numara ikinci kampanyada kapanır |
+| `customer_consents` | `Consent` | Yeni düz değer | Kayıt yoksa izin yoktur; izin değiştirici araya giren STOP'u geri alamaz |
+| `ai_budget` | `AIBudget` | Yeni nesne | Ayrılan ve harcanan toplam günlük limiti aşmaz |
+| `webhook_events` | `WebhookEvent` | Yeni düz değer | Olay bir kez işlenir; iş anlamı içindeki `Result`'tadır |
+| `customers` | `Customer` | Yeni düz değer | Yalnızca seed yazar |
+| `customer_behaviors` | `Behavior` | Yeni düz değer | Türü ve özellikleri katalogla doğrulanır; yalnızca seed yazar |
+
+- **Sınırlar:** Nesneler birbirine yalnızca ID ile bağlanır. `Delivery`, `CampaignChannel` içinde liste değildir, ama yalnızca o kanal kilitliyken değişir. Bir transaction birden çok nesneyi değiştirebilir; webhook sonucu bunu gerektirir.
+- **Modeli olmak, her satırı Go'ya yüklemek değildir:** Kitle sayımı ve alıcı hazırlama toplu SQL olarak kalır. Toplu SQL durum adlarını ve değerleri `domain`'den alır.
+- **`Delivery`** kampanyasını ve kanalını taşır. `domain`, başka kanala ait gönderimi reddeder.
+- **Sayaçlar** kanal kilitlendikten sonra kanalla birlikte okunur. Değişimi bugün `postgres`'teki `moveCounters` hesaplıyor; bu hesap `CampaignChannel`'a geçer.
+- **Provider kodları** (`30005`, `21610` gibi) provider adaptöründe çevrilir. Çeviri olay işlenirken, `delivery` paketinin tanımladığı küçük bir interface ile yapılır. Tablolar ham kodu saklamayı sürdürür, böylece tanınmayan kod kaybolmaz.
+- **Ad değişikliği:** Bugünkü `domain.Behavior` katalogdaki türü anlatır; `BehaviorType` olur. `Behavior` adı müşterinin tarihli eylemine kalır (`GLOSSARY.md`).
+- **`Recipient`** tablo karşılığı değildir; son kontrol için müşteri, izin ve adresten o anda derlenen değerdir.
+
+**Değişen eski karar:** D54'teki "durumu olan dört nesne vardır" ve "müşteri nesne değildir" cümleleri. Belgeler son ticket'ta güncellenir.
+# SQL'de kalan ve domain'e taşınan kurallar
+
+Type: grilling
+Status: resolved
+Blocked by: 02
+
+## Question
+
+SQL'e gömülü her iş kuralı için: karar Go'ya mı taşınır, yoksa SQL'de kalıp değeri mi `domain`'den alır?
+
+- Kampanya sırası ve tekrarların payı, kanalın gönderim aralığı, duraklatmanın uzaması, ikinci kampanyada kapanan adres, kampanyanın bitişi, AI bütçesinin günlük limiti.
+- AI bütçesi bugün tek SQL cümlesiyle ayrılır, bu yüzden iki çağrı limiti birlikte aşamaz. Karar `AIBudget`'a geçerse bu nasıl korunur?
+- "Kim mesaj alır" kuralı bugün hem `isReached` SQL'inde hem `domain.CheckRecipients` içindedir. Binlerce satırı Go'ya taşımadan ikisinin ayrışması nasıl önlenir?
+- Taşınan kural kilit altında kaç ek sorgu getirir?
+
+## Answer
+
+Kullanıcı 27 Aralık 2026'da kodu görerek onayladı. Yollar `backend/internal/` altındadır, satırlar `2ae1e4e` commit'ine göredir.
+
+**Sınır:** Taşıma hiçbir akışa ek sorgu getirmez. Kullanıcı bunu istedi; sorgu sayısını artıran kural SQL'de kalır.
+
+**`domain`'e taşınanlar** (sorgu sayısı aynı kalır):
+
+| Kural | Bugün | Yeni yeri |
+|---|---|---|
+| Duraklatma eskisini kısaltmaz, hata serisi artar | `infrastructure/postgres/send.go:220`, `:233` | `SendChain`: satır kilitlenip okunur, değiştiyse yazılır |
+| Zincirin sonraki iş anı | `infrastructure/postgres/send.go:292` | `SendChain`: aynı sorgu anları ayrı kolonlarda döndürür |
+| Batch'in tümü aynı nedenle başarısız mı | `infrastructure/postgres/results.go:299` | `JudgeBatch`: SQL yalnızca durum ve nedene göre sayar |
+| Kampanyanın bitişi | `infrastructure/postgres/settle.go:176` | `Campaign`: kanallarına `IsOpen` ile bakar, SQL'deki kopya silinir |
+
+**SQL'de kalanlar** (sayılar ve durum adları `domain`'den gelir):
+
+| Kural | Yeri | Neden |
+|---|---|---|
+| 10 turda bir tekrar önceliği | `infrastructure/postgres/send.go:34` | Seçim sorgusunun parçası; Go'da ek sorgu ister |
+| 1,05 saniyelik aralık | `infrastructure/postgres/send.go:100` | Tek cümle; veritabanının saatine bağlı |
+| Adresin kapanması ve açılması | `infrastructure/postgres/results.go:193` | Go'da tek hatalı kişi için sorgu 1'den 2'ye çıkar |
+| AI bütçesinin limiti | `infrastructure/postgres/generations.go:115` | Limiti tek cümle korur |
+| Süresi dolanlar, sahipsiz işler, iznin geri alınması | `results.go:334`, `prepare.go:131`, `consent.go:43` | Toplu seçim veya koşullu yazma |
+
+- **Bedeli:** `AddressBlock` ve `AIBudget` durum ve değer taşır, son kararı SQL verir.
+- **Kim mesaj alır:** `isReached` (SQL) ve `CheckRecipients` (Go) kalır. Gerçek Postgres'te izin, kapalı adres, "kapalıları da dene" ve kural uyumunun bütün birleşimlerini kuran bir test, sayımın, hazırlamanın ve son kontrolün aynı kişileri seçtiğini kanıtlar.
+- **Saat:** Zaman karşılaştırmaları veritabanının saatini kullanır. `SELECT clock_timestamp() … FOR UPDATE` saati kilidi beklemeden önce hesaplayabilir; duraklatma yazılırken buna dikkat edilir.
+- **Düzeltme (aynı gün):** Hata serisinin sıfırlanması SQL'de kalır (`send.go:222`). İlk sayım yanlıştı: seriden sonraki ilk sağlıklı turda okuyup yazmak 1 yerine 2 sorgu ederdi.
+- **Denenmedi:** Sorgu sayıları koddan okundu. Deneme ticket'ında ölçülür.
+# Use case'lerin biçimi ve adları
+
+Type: grilling
+Status: resolved
+
+## Question
+
+`application` içinde bir use case neye benzer ve klasöre bakan biri sistemin ne yaptığını nasıl görür?
+
+- wild-workouts'taki gibi her use case ayrı bir tip mi olur, yoksa konu başına bir servis mi?
+- Yazan ve okuyan use case'ler `command` ve `query` diye ayrılır mı? `Snapshot` ve `Summary` nereye girer?
+- Kullanıcının başlattığı iş ile worker'ın başlattığı iş ayrılır mı?
+- İz, log ve metrik kodu use case'in içinden ayrılır mı, örneğin decorator ile?
+- Store interface'leri use case başına mı tanımlanır?
+
+## Answer
+
+Kullanıcı 27 Aralık 2026'da onayladı. Yollar `backend/internal/` altındadır.
+
+- **Biçim:** Use case bir metottur ve kendi dosyasındadır. wild-workouts'taki gibi ayrı tip açılmaz. Bu, ana örnekten bilinçli bir sapmadır: klasöre bakınca ne yapıldığını dosya adı gösterir, `edit` ve `start` gibi ortak yollar için fazladan nesne gerekmez. Bedeli, aynı tipin metotlarının birkaç dosyaya dağılmasıdır.
+- **Ad:** Metot "fiil + nesne"dir, dosya aynı adı taşır. `SendTurn`, `Launch`, `EditSMS` gibi açık adlar kalır.
+
+| Bugün | Yeni ad | Dosya |
+|---|---|---|
+| `Preparer.Run` | `PrepareRecipients` | `prepare_recipients.go` |
+| `Canceller.Cancel` | `CancelChannel` | `cancel_channel.go` |
+| `Canceller.Run` | `SkipWaiting` | `skip_waiting.go` |
+| `Results.Process` | `ProcessWebhookEvents` | `process_webhook_events.go` |
+| `Results.Check` | `Reconcile` | `reconcile.go` |
+| `Inbox.Receive` | `StoreWebhookEvents` | `store_webhook_events.go` |
+| `Cleanup.Run` | `DeleteOldRecords` | `delete_old_records.go` |
+| `Generator.Run` | `Generate` | `generate.go` |
+| `Service.Create` | `CreateCampaign` | `create_campaign.go` |
+
+- **Okuma ve yazma:** `command/` ve `query/` klasörleri açılmaz. `campaign.Service` yalnızca değiştirir; yeni `campaign.Reader`, `Get` ve `List` metotlarını, `Snapshot` ve `Summary` tiplerini taşır.
+- **Başlatan:** Kullanıcının ve worker'ın başlattığı işler ayrılmaz. Kimin başlattığı `presentation/httpapi` ve `presentation/worker` içinde görünür.
+- **İz, log ve metrik:** Decorator kullanılmaz. Span açan iki satır use case'te kalır, uzun raporlama kodu aynı pakette `report.go` dosyasına gider. wild-workouts'un decorator'ı komutun tamamını loglar; bizde bu, isteği (`prompt`) loga yazardı.
+- **Store interface'leri:** Her tip yalnızca kullandığı metotları ister. `campaign.Store` okuma ve yazma, `composer.Store` istek tarafı ve AI işi diye ayrılır. Ortak `Tx` interface'i bunun dışındadır; örnek akışta karara bağlanır.
+# Klasör ve paket düzeni
+
+Type: grilling
+Status: resolved
+Blocked by: 02, 05
+
+## Question
+
+Paketler nasıl bölünür ve adlandırılır?
+
+- `domain` tek paket mi kalır, konulara mı bölünür? ADR 0012 bölmeyi, `Channel` gibi ortak tipler ek paket istediği için elemişti.
+- `application` üç konu paketi olarak kalır mı? `audience` ayrı bir konu olur mu?
+- `infrastructure/postgres` tek `DB` tipi olarak mı kalır, dosya adları tabloya mı yoksa use case'e mi göre verilir?
+- Paketlerin import kuralları nasıl değişir?
+
+## Answer
+
+Kullanıcı 27 Aralık 2026'da onayladı. Yollar `backend/internal/` altındadır.
+
+**`domain` tek pakettir, her kavram kendi dosyasındadır:**
+
+| Konu | Dosyalar |
+|---|---|
+| Ortak | `ids.go`, `channel.go`, `errors.go` |
+| Kitle | `rule.go`, `catalog.go`, `customer.go`, `consent.go`, `address_block.go` |
+| Kampanya | `campaign.go`, `content.go`, `generation.go`, `ai_budget.go` |
+| Gönderim | `campaign_channel.go`, `delivery.go`, `turn.go`, `result.go`, `send_chain.go`, `webhook_event.go` |
+
+- **Elenen seçenek, `domain`'i üçe bölmek:** Mümkündür; kümeler arasında döngü yok, ortak tipler kök `domain` paketinde kalabilir. ADR 0012'nin "ek paket gerekir" gerekçesi bu yüzden zayıftır. Asıl neden ad çakışmasıdır: `domain/campaign` ile `application/campaign`, `domain/delivery` ile `application/delivery` aynı paket adını taşırdı. Bedeli, konular arasındaki yanlış bağı derleyicinin yakalamamasıdır.
+- **Ölçüm** (`2ae1e4e`): `domain` 11 dosya, 2.090 satır. `domain.X` kullanımı 84 dosyada 1.793 yerde geçer.
+
+**`application`:** `composer`, `campaign` ve `delivery` kalır. `audience` paketi açılmaz, çünkü kitlenin kendi use case'i yoktur.
+
+**`infrastructure/postgres` tek pakettir, dosyalar tabloya göre adlandırılır:**
+
+| Bugün | Yeni dosyalar |
+|---|---|
+| `send.go`, `settle.go`, `results.go`, `prepare.go` | `campaign_channels.go`, `deliveries.go`, `channel_state.go`, `address_blocks.go`, `customer_consents.go`, `webhook_events.go` |
+| `generations.go` | `ai_calls.go`, `ai_budget.go` |
+| `audience.go` | `rule_sql.go` |
+| `views.go` | `campaign_views.go` |
+| `db.go` | `db.go`, `transaction.go` |
+
+- Birden çok tabloyu okuyan sorgu, asıl seçtiği veya yazdığı tablonun dosyasındadır.
+- Pakette iki tip vardır: `DB` bağlantı havuzunu tutar (okumalar, tek metotla kaydedilenler), `transaction` yalnızca açık transaction'ı tutar (`Transact` içindeki adımlar).
+- **Koşul:** Bu tablo transaction provider'a bağlıdır. Örnek akışta provider seçilmezse akışlar `postgres`'te kalır ve dosya adları yeniden sorulur.
+
+**Import kuralları** (`test/architecture_test.go`) değişmez. Provider kodlarını çeviren interface'i `delivery` tanımlar, `cmd` bağlar.
+
+**Ad:** `Monitor.Run`, `MonitorBacklog` olur (`monitor_backlog.go`).
+package delivery
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// Job is the running job of a chain. Saving a turn completes it and adds the next one.
+type Job struct {
+	ID      int64
+	Attempt int
+}
+
+// Turn is whom a channel serves next: up to 100 people of one campaign.
+type Turn struct {
+	Campaign domain.CampaignState
+	Channel  domain.Channel
+	People   []domain.DeliveryID
+}
+
+type SendStore interface {
+	// NextTurn returns nil when the channel is paused or nobody is due.
+	NextTurn(ctx context.Context, channel domain.Channel) (*Turn, error)
+	// TakeSlot reserves the channel's next free second for one request and returns the time until then.
+	TakeSlot(ctx context.Context, channel domain.Channel) (time.Duration, error)
+	// InterruptedBatches lists batches with people still on the way, SettleInterrupted ends that state.
+	InterruptedBatches(ctx context.Context, channel domain.Channel) ([]domain.BatchID, error)
+	SettleInterrupted(ctx context.Context, batch domain.BatchID,
+		decide func(domain.CampaignChannel, []domain.Delivery) []domain.Delivery) error
+	// ClaimBatch reads the people as they are now, lets check decide and saves the decision. On a
+	// channel that no longer sends it does nothing.
+	ClaimBatch(ctx context.Context, turn Turn, check func([]domain.Recipient) []domain.Delivery) error
+	// SaveTurn applies decide to the people still on the way with this batch. In the same transaction
+	// it completes the job and adds the next one.
+	SaveTurn(ctx context.Context, job Job, turn Turn, batch domain.BatchID,
+		decide func(domain.CampaignChannel, []domain.Delivery) domain.TurnResult) error
+	// EndTurn completes a job that sent nothing and adds the next one if anybody waits.
+	EndTurn(ctx context.Context, job Job, channel domain.Channel) error
+	// WakeChannel starts the chain if somebody waits and no job is on its way. It reports whether it did.
+	WakeChannel(ctx context.Context, channel domain.Channel) (bool, error)
+}
+
+type Provider interface {
+	// Send never repeats a request on its own.
+	Send(ctx context.Context, m Message) domain.Outcome
+}
+
+// Sender runs the turns of the send chains.
+type Sender struct {
+	store     SendStore
+	provider  Provider
+	receipts  Receipts
+	results   *Results
+	buttonURL string
+	log       *zap.Logger
+	notes     sync.WaitGroup // receipts being written
+}
+
+func NewSender(
+	store SendStore, provider Provider, receipts Receipts, results *Results, buttonURL string, log *zap.Logger,
+) *Sender {
+	return &Sender{store: store, provider: provider, receipts: receipts, results: results, buttonURL: buttonURL, log: log}
+}
+
+// slotTolerance is how late a request may leave. Later it could share a second with the next one.
+const slotTolerance = 50 * time.Millisecond
+
+// SendTurn sends one request of the channel at most.
+func (s *Sender) SendTurn(ctx context.Context, job Job, channel domain.Channel) (err error) {
+	if err := s.recover(ctx, channel); err != nil {
+		return err
+	}
+	turn, err := s.store.NextTurn(ctx, channel)
+	if err != nil {
+		return err
+	}
+	if turn == nil {
+		return s.store.EndTurn(ctx, job, channel)
+	}
+	batch := domain.NewBatchID()
+	ctx, span := obs.StartRoot(ctx, "delivery.batch", batch,
+		obs.Batch(batch), obs.Campaign(turn.Campaign.ID), obs.Channel(channel))
+	defer func() { obs.End(span, err) }()
+
+	latest, err := s.waitForSlot(ctx, channel)
+	if err != nil {
+		return err
+	}
+	message, checked, err := s.claim(ctx, *turn, batch)
+	if err != nil {
+		return err
+	}
+	if len(message.To) == 0 {
+		s.log.Info("batch had nobody left", obs.Ctx(ctx), zap.Int("skipped", checked))
+		span.SetAttributes(attribute.String("outcome", "nobody_left"), attribute.Int("selected", checked), attribute.Int("skipped", checked))
+		return s.store.EndTurn(ctx, job, channel)
+	}
+	outcome, took := domain.Outcome{Kind: domain.NotSent}, time.Duration(0)
+	if time.Now().Before(latest) {
+		outcome, took = s.send(ctx, message)
+	}
+	rows, err := s.save(ctx, job, *turn, batch, outcome)
+	s.report(ctx, turn.Channel, outcome, took, checked, rows)
+	return err
+}
+
+func (s *Sender) send(ctx context.Context, m Message) (domain.Outcome, time.Duration) {
+	ctx, span := obs.Start(ctx, "provider.send")
+	defer span.End()
+	began := time.Now()
+	outcome := s.provider.Send(ctx, m)
+	took := time.Since(began)
+	if outcome.Kind == domain.Accepted {
+		s.note(ctx, m.Batch, outcome.OperationID)
+	} else {
+		obs.Fail(span, string(outcome.Kind))
+	}
+	obs.ProviderDuration.Record(ctx, took.Seconds(),
+		obs.Labels("operation", "send", "channel", string(m.Channel), "outcome", string(outcome.Kind)))
+	return outcome, took
+}
+
+// report describes a batch in its span, in one log line and in the counters. rows is empty when the
+// result could not be saved.
+func (s *Sender) report(
+	ctx context.Context, channel domain.Channel, o domain.Outcome, took time.Duration, checked int, rows []domain.Delivery,
+) {
+	counts := map[domain.DeliveryStatus]int{}
+	for _, d := range rows {
+		counts[d.Status]++
+		obs.Count(ctx, obs.Turns, 1, "channel", string(channel), "status", string(d.Status), "reason", d.Reason)
+	}
+	obs.Count(ctx, obs.Retries, counts[domain.Pending], "channel", string(channel), "cause", string(o.Kind))
+	fields := []zap.Field{obs.Ctx(ctx), zap.String("outcome", string(o.Kind)),
+		zap.String("operation_id", o.OperationID), zap.Duration("took", took)}
+	span := trace.SpanFromContext(ctx)
+	span.SetAttributes(attribute.String("outcome", string(o.Kind)), attribute.Int64("provider_ms", took.Milliseconds()))
+	for _, c := range []struct {
+		name string
+		n    int
+	}{
+		{"selected", checked}, {"skipped", checked - len(rows) + counts[domain.Skipped]},
+		{"accepted", counts[domain.ProviderSent]}, {"refused", counts[domain.Failed]},
+		{"returned", counts[domain.Pending]}, {"unclear", counts[domain.Unknown]},
+	} {
+		fields = append(fields, zap.Int(c.name, c.n))
+		span.SetAttributes(attribute.Int(c.name, c.n))
+	}
+	s.log.Info("batch finished", fields...)
+}
+
+// waitForSlot returns the time after which the slot is lost. The database measured the wait somewhere
+// between asking and hearing the answer, so the start counts from the later end and the loss from the
+// earlier one.
+func (s *Sender) waitForSlot(ctx context.Context, channel domain.Channel) (latest time.Time, err error) {
+	asked := time.Now()
+	wait, err := s.store.TakeSlot(ctx, channel)
+	if err != nil {
+		return time.Time{}, err
+	}
+	select {
+	case <-ctx.Done():
+		return time.Time{}, ctx.Err()
+	case <-time.After(wait):
+		return asked.Add(wait + slotTolerance), nil
+	}
+}
+
+// claim makes the last check and reserves the people who pass it.
+func (s *Sender) claim(ctx context.Context, turn Turn, batch domain.BatchID) (m Message, checked int, err error) {
+	m, isReady, err := newMessage(turn.Campaign, turn.Channel, s.buttonURL)
+	if err != nil {
+		return m, 0, err
+	}
+	m.Batch = batch
+	var rows []domain.Delivery
+	err = s.store.ClaimBatch(ctx, turn, func(people []domain.Recipient) []domain.Delivery {
+		rows = domain.CheckRecipients(people, batch, turn.Campaign.IncludeBlocked, isReady)
+		checked = len(rows)
+		for i, row := range rows {
+			if row.Status == domain.Sending {
+				m.add(people[i])
+			}
+		}
+		return rows
+	})
+	if err != nil {
+		return m, 0, err
+	}
+	for _, d := range rows {
+		if d.Status == domain.Skipped {
+			obs.Count(ctx, obs.Turns, 1, "channel", string(turn.Channel), "status", string(d.Status), "reason", d.Reason)
+		}
+	}
+	return m, checked, nil
+}
+
+// save tries hard: after an answer the database is the only thing between a person and "maybe sent".
+func (s *Sender) save(ctx context.Context, job Job, turn Turn, batch domain.BatchID, o domain.Outcome) (rows []domain.Delivery, err error) {
+	const tries, firstWait, longest = 5, 200 * time.Millisecond, 15 * time.Second
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), longest)
+	defer cancel()
+	now := time.Now()
+	for try, wait := 1, firstWait; ; try, wait = try+1, wait*2 {
+		err := s.store.SaveTurn(ctx, job, turn, batch,
+			func(ch domain.CampaignChannel, before []domain.Delivery) domain.TurnResult {
+				result := domain.CloseTurn(ch, before, o, now)
+				rows = result.Rows
+				return result
+			})
+		if err == nil {
+			return rows, nil
+		}
+		if try == tries {
+			return nil, err
+		}
+		s.log.Warn("saving a batch failed", obs.Ctx(ctx), zap.Int("try", try), zap.Error(err))
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(wait):
+		}
+	}
+}
+
+// WakeChannels is the safety net for a chain that broke.
+func (s *Sender) WakeChannels(ctx context.Context) error {
+	for _, channel := range domain.Channels {
+		isWoken, err := s.store.WakeChannel(ctx, channel)
+		if err != nil {
+			return err
+		}
+		if isWoken {
+			s.log.Info("send chain started by the timer", obs.Ctx(ctx), zap.String("channel", string(channel)))
+			obs.Count(ctx, obs.RestartedChains, 1, "channel", string(channel))
+		}
+	}
+	return nil
+}
+package delivery
+
+import (
+	"context"
+	"time"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// Backlog is the work that is not finished yet.
+type Backlog struct {
+	// Open counts the people without a final result.
+	Open map[domain.Channel]map[domain.DeliveryStatus]int64
+	// OldestJob is how long the oldest job waits that could run.
+	OldestJob time.Duration
+}
+
+type BacklogStore interface {
+	Backlog(ctx context.Context) (Backlog, error)
+}
+
+// Monitor publishes the backlog. Only one process may run it, or the numbers would add up.
+type Monitor struct {
+	store BacklogStore
+	log   *zap.Logger
+}
+
+func NewMonitor(store BacklogStore, log *zap.Logger) *Monitor {
+	return &Monitor{store: store, log: log}
+}
+
+// Run measures until ctx ends. A failed measurement keeps the last numbers.
+func (m *Monitor) Run(ctx context.Context) error {
+	const interval = 15 * time.Second
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		if err := m.Measure(ctx); err != nil && ctx.Err() == nil {
+			m.log.Warn("backlog not measured", zap.Error(err))
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
+}
+
+func (m *Monitor) Measure(ctx context.Context) error {
+	const longest = 5 * time.Second
+	ctx, cancel := context.WithTimeout(ctx, longest)
+	defer cancel()
+	b, err := m.store.Backlog(ctx)
+	if err != nil {
+		return err
+	}
+	for _, channel := range domain.Channels {
+		for _, status := range domain.OpenStatuses {
+			obs.OpenDeliveries.Record(ctx, b.Open[channel][status], obs.Labels("channel", string(channel), "status", string(status)))
+		}
+	}
+	obs.OldestJob.Record(ctx, b.OldestJob.Seconds())
+	return nil
+}
+// Package delivery sends launched campaigns and follows every message to its result.
+package delivery
+
+import (
+	"context"
+	"time"
+
+	"smart-campaign-composer/internal/obs"
+)
+
+// keepFor is how long finished work stays readable row by row. The counters stay forever.
+const keepFor = 7 * 24 * time.Hour
+
+type CleanupStore interface {
+	// DeleteOld removes at most limit deliveries of campaigns that finished before the time, and
+	// at most limit webhook events processed before it. It reports whether anything was left.
+	DeleteOld(ctx context.Context, before time.Time, limit int) (hasMore bool, err error)
+}
+
+// Cleanup deletes old rows in small steps, so no lock is held for long.
+type Cleanup struct{ store CleanupStore }
+
+func NewCleanup(store CleanupStore) *Cleanup { return &Cleanup{store: store} }
+
+func (c *Cleanup) Run(ctx context.Context) (err error) {
+	ctx, span := obs.Start(ctx, "delivery.cleanup")
+	defer func() { obs.End(span, err) }()
+	const step = 5000
+	before := time.Now().Add(-keepFor)
+	for {
+		hasMore, err := c.store.DeleteOld(ctx, before, step)
+		if err != nil || !hasMore {
+			return err
+		}
+	}
+}
+package delivery
+
+import (
+	"context"
+	"time"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// Event is one webhook event. The address in it is dropped on arrival.
+type Event struct {
+	ID         string
+	OccurredAt time.Time
+	Result     domain.Result
+}
+
+type InboxStore interface {
+	// StoreEvents keeps every event once and makes sure a job works on them. It returns how many are new.
+	StoreEvents(ctx context.Context, events []Event) (int, error)
+}
+
+// Inbox stores what the provider reports. A job applies it later, so the provider gets its answer fast.
+type Inbox struct {
+	store InboxStore
+	log   *zap.Logger
+}
+
+func NewInbox(store InboxStore, log *zap.Logger) *Inbox { return &Inbox{store: store, log: log} }
+
+// Receive stores the events of one request. broken is how many others were not usable.
+func (i *Inbox) Receive(ctx context.Context, events []Event, broken int) (err error) {
+	ctx, span := obs.Start(ctx, "webhook.receive")
+	defer func() { obs.End(span, err) }()
+	if broken > 0 {
+		i.log.Warn("webhook events were not usable", obs.Ctx(ctx), zap.Int("events", broken))
+		obs.Count(ctx, obs.WebhookEvents, broken, "kind", "broken")
+	}
+	if len(events) == 0 {
+		return nil
+	}
+	fresh, err := i.store.StoreEvents(ctx, events)
+	if err != nil {
+		return err
+	}
+	for _, e := range events {
+		obs.WebhookDelay.Record(ctx, max(0, time.Since(e.OccurredAt).Seconds()))
+	}
+	obs.Count(ctx, obs.WebhookEvents, fresh, "kind", "new")
+	obs.Count(ctx, obs.WebhookEvents, len(events)-fresh, "kind", "duplicate")
+	return nil
+}
+package delivery
+
+import (
+	"bytes"
+	"fmt"
+	"html"
+	"html/template"
+	"strings"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// Message is one request to the provider: one text for up to 100 people.
+type Message struct {
+	Channel domain.Channel
+	Batch   domain.BatchID
+	Text    string // SMS only
+	Subject string // email only
+	HTML    string // email only
+	To      []Person
+}
+
+// Person is one receiver. The provider puts the variables into the text as they are.
+type Person struct {
+	Delivery  domain.DeliveryID
+	Address   string
+	Variables map[string]string
+}
+
+var emailLayout = template.Must(template.New("email").Parse(`<!DOCTYPE html>
+<html lang="tr"><head><meta charset="utf-8"><title>{{.Subject}}</title></head>
+<body style="margin:0;background:#f4f4f5;font-family:Arial,sans-serif;color:#18181b">
+<div style="max-width:560px;margin:0 auto;padding:32px;background:#ffffff">
+<h1 style="font-size:22px;margin:0 0 16px">{{.Heading}}</h1>
+{{range .Paragraphs}}<p style="font-size:16px;line-height:1.5;margin:0 0 16px">{{.}}</p>
+{{end}}<p style="margin:24px 0"><a href="{{.ButtonURL}}" style="display:inline-block;padding:12px 20px;background:#18181b;color:#ffffff;text-decoration:none">{{.ButtonText}}</a></p>
+<p style="font-size:12px;color:#71717a;margin:24px 0 0">{{.OptOut}}</p>
+</div></body></html>`))
+
+// newMessage builds the text without receivers. It reports false when the text holds a variable that
+// nobody would fill.
+func newMessage(c domain.CampaignState, channel domain.Channel, buttonURL string) (m Message, isReady bool, err error) {
+	m = Message{Channel: channel}
+	if channel == domain.SMS {
+		if c.SMS == nil {
+			return m, false, nil
+		}
+		m.Text = c.SMS.Text + domain.SMSOptOut
+		return m, !domain.HasVariable(m.Text), nil
+	}
+	if c.Email == nil {
+		return m, false, nil
+	}
+	var page bytes.Buffer
+	if err := emailLayout.Execute(&page, struct {
+		domain.EmailContent
+		ButtonURL, OptOut string
+	}{*c.Email, buttonURL, domain.EmailOptOut}); err != nil {
+		return m, false, fmt.Errorf("rendering email: %w", err)
+	}
+	m.Subject, m.HTML = c.Email.Subject, page.String()
+	return m, !domain.HasVariable(m.Subject) && !domain.HasUnresolvedVariable(m.HTML), nil
+}
+
+// A name must not become a link, nor a variable the provider would fill.
+var escapeBraces = strings.NewReplacer("{", "&#123;", "}", "&#125;")
+
+// add appends a receiver with the variables the text uses. An SMS uses none.
+func (m *Message) add(r domain.Recipient) {
+	person := Person{Delivery: r.Delivery.ID, Address: r.Address, Variables: map[string]string{}}
+	for name, value := range domain.Variables(r.FirstName, r.LastName) {
+		if strings.Contains(m.HTML, "{{"+name+"}}") {
+			person.Variables[name] = escapeBraces.Replace(html.EscapeString(value))
+		}
+	}
+	m.To = append(m.To, person)
+}
+package delivery
+
+import (
+	"context"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+type ToggleStore interface {
+	// ToggleConsents turns one consent of so many random customers around and plans the way back in
+	// the same transaction. A consent that already waits for its way back is left alone.
+	ToggleConsents(ctx context.Context, customers int, revertAfter time.Duration) error
+	// RevertConsents turns back the consents nobody has written since.
+	RevertConsents(ctx context.Context, changes []domain.ConsentChange) error
+}
+
+// Toggler changes consents at random during the demo, so the check before each send has work to do.
+type Toggler struct{ store ToggleStore }
+
+func NewToggler(store ToggleStore) *Toggler { return &Toggler{store: store} }
+
+func (t *Toggler) Toggle(ctx context.Context) error {
+	const customers, revertAfter = 10, 2 * time.Minute
+	return t.store.ToggleConsents(ctx, customers, revertAfter)
+}
+
+func (t *Toggler) Revert(ctx context.Context, changes []domain.ConsentChange) (err error) {
+	ctx, span := obs.Start(ctx, "consent.revert")
+	defer func() { obs.End(span, err) }()
+	return t.store.RevertConsents(ctx, changes)
+}
+package campaign
+
+import (
+	"context"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// Change names the campaign a marketer edits and the version they saw.
+type Change struct {
+	Owner    domain.OwnerID
+	Campaign domain.CampaignID
+	Version  int64
+}
+
+// EditSMS stores a text written by hand. A text that breaks a content rule is stored too: the screen
+// shows its problems and the launch stays closed.
+func (s *Service) EditSMS(ctx context.Context, r Change, text domain.SMSContent) error {
+	if err := text.CheckSize(); err != nil {
+		return err
+	}
+	return s.edit(ctx, "campaign.edit_sms", r, s.store.SaveCampaign, func(_ context.Context, c *domain.Campaign) error {
+		c.SetSMS(text)
+		return nil
+	})
+}
+
+// EditEmail does the same for the email.
+func (s *Service) EditEmail(ctx context.Context, r Change, text domain.EmailContent) error {
+	if err := text.CheckSize(); err != nil {
+		return err
+	}
+	return s.edit(ctx, "campaign.edit_email", r, s.store.SaveCampaign, func(_ context.Context, c *domain.Campaign) error {
+		c.SetEmail(text)
+		return nil
+	})
+}
+
+// SelectChannels opens and closes channels. It never starts an AI call: the marketer asks for a missing
+// text separately.
+func (s *Service) SelectChannels(ctx context.Context, r Change, channels []domain.Channel) error {
+	return s.edit(ctx, "campaign.select_channels", r, s.store.SaveCampaign, func(ctx context.Context, c *domain.Campaign) error {
+		if err := c.SetChannels(channels); err != nil {
+			return err
+		}
+		return s.recount(ctx, c)
+	})
+}
+
+// IncludeBlocked decides whether closed addresses are tried as well.
+func (s *Service) IncludeBlocked(ctx context.Context, r Change, include bool) error {
+	return s.edit(ctx, "campaign.include_blocked", r, s.store.SaveCampaign, func(ctx context.Context, c *domain.Campaign) error {
+		c.SetIncludeBlocked(include)
+		return s.recount(ctx, c)
+	})
+}
+
+func (s *Service) recount(ctx context.Context, c *domain.Campaign) error {
+	state := c.State()
+	counts, err := s.store.CountAudience(ctx, *state.Rule, state.Channels, state.IncludeBlocked)
+	if err != nil {
+		return err
+	}
+	c.SetCounts(counts)
+	return nil
+}
+
+// Launch hands the campaign over to the workers. It cannot be taken back.
+func (s *Service) Launch(ctx context.Context, r Change) error {
+	launch := func(ctx context.Context, c domain.Campaign) (bool, error) {
+		isSaved, err := s.store.LaunchCampaign(ctx, c)
+		if isSaved {
+			obs.Event(ctx, s.log, "launched")
+		}
+		return isSaved, err
+	}
+	return s.edit(ctx, "campaign.launch", r, launch, func(_ context.Context, c *domain.Campaign) error {
+		return c.Launch(time.Now(), s.policy)
+	})
+}
+
+// edit is the shared path of every change without the AI.
+func (s *Service) edit(
+	ctx context.Context, name string, r Change,
+	save func(context.Context, domain.Campaign) (bool, error), change func(context.Context, *domain.Campaign) error,
+) (err error) {
+	ctx, span := obs.Start(ctx, name, obs.Campaign(r.Campaign))
+	defer func() { obs.End(span, err) }()
+
+	c, err := s.editable(ctx, r)
+	if err != nil {
+		return err
+	}
+	if err := change(ctx, &c); err != nil {
+		return err
+	}
+	isSaved, err := save(ctx, c)
+	if isSaved || err != nil {
+		return err
+	}
+	// Somebody was faster. Nothing is written again; the same checks only find the reason.
+	if _, err := s.editable(ctx, r); err != nil {
+		return err
+	}
+	return domain.ErrStaleVersion
+}
+
+func (s *Service) editable(ctx context.Context, r Change) (domain.Campaign, error) {
+	c, err := s.store.Campaign(ctx, r.Campaign)
+	if err != nil {
+		return c, err
+	}
+	if c.OwnerID() != r.Owner {
+		return c, domain.ErrNotFound
+	}
+	return c, c.CheckEditable(r.Version)
+}
+// Package campaign shows campaigns and changes them without the AI.
+package campaign
+
+import (
+	"context"
+	"time"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// Snapshot is everything the screen shows about one campaign, read at one moment.
+type Snapshot struct {
+	Campaign   domain.Campaign
+	Generation *domain.Generation // the running one, or else the last one
+	Channels   []ChannelProgress  // empty until the recipients are written
+	ReadAt     time.Time          // the database's clock
+}
+
+// ChannelProgress is the sending of one channel.
+type ChannelProgress struct {
+	Channel   domain.CampaignChannel
+	Counts    []domain.StatusCount // without zeros
+	Pause     *domain.Pause
+	NextRetry *time.Time // when the first person waiting for another try is due
+}
+
+// Summary is one line of the history.
+type Summary struct {
+	ID        domain.CampaignID
+	Prompt    string
+	Status    domain.CampaignStatus
+	CreatedAt time.Time
+	Channels  []ChannelTarget
+	// FirstAttemptsDone: sending, but only results and retries are left.
+	FirstAttemptsDone bool
+}
+
+// ChannelTarget has no target until the recipients are written.
+type ChannelTarget struct {
+	Channel domain.Channel
+	Target  *int64
+}
+
+type Store interface {
+	Snapshot(ctx context.Context, id domain.CampaignID) (Snapshot, error)
+	Summaries(ctx context.Context, owner domain.OwnerID, limit int) ([]Summary, error)
+
+	Campaign(ctx context.Context, id domain.CampaignID) (domain.Campaign, error)
+	// SaveCampaign reports false when the row is no longer in the state it was read in.
+	SaveCampaign(ctx context.Context, c domain.Campaign) (bool, error)
+	// LaunchCampaign also queues the preparation of the recipients.
+	LaunchCampaign(ctx context.Context, c domain.Campaign) (bool, error)
+	CountAudience(
+		ctx context.Context, rule domain.Rule, selected []domain.Channel, includeBlocked bool,
+	) (domain.RecipientCounts, error)
+}
+
+// Service reads and edits campaigns.
+type Service struct {
+	store  Store
+	policy domain.ContentPolicy
+	log    *zap.Logger
+}
+
+func New(store Store, policy domain.ContentPolicy, log *zap.Logger) *Service {
+	return &Service{store: store, policy: policy, log: log}
+}
+
+// Get always reads the database, so a marketer sees their own change.
+func (s *Service) Get(ctx context.Context, owner domain.OwnerID, id domain.CampaignID) (_ Snapshot, err error) {
+	ctx, span := obs.Start(ctx, "campaign.get", obs.Campaign(id))
+	defer func() { obs.End(span, err) }()
+
+	snapshot, err := s.store.Snapshot(ctx, id)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if snapshot.Campaign.OwnerID() != owner {
+		return Snapshot{}, domain.ErrNotFound
+	}
+	return snapshot, nil
+}
+
+// List returns the latest campaigns of one visitor.
+func (s *Service) List(ctx context.Context, owner domain.OwnerID) (_ []Summary, err error) {
+	ctx, span := obs.Start(ctx, "campaign.list")
+	defer func() { obs.End(span, err) }()
+	const limit = 50
+	return s.store.Summaries(ctx, owner, limit)
+}
+package campaign
+
+import (
+	"context"
+	"reflect"
+	"sync"
+	"time"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// LiveTimings are the values tests change.
+type LiveTimings struct {
+	Every  time.Duration // one shared read per campaign
+	GiveUp time.Duration // unreadable for this long ends the streams, so the screens notice
+}
+
+var DefaultLiveTimings = LiveTimings{Every: time.Second, GiveUp: 10 * time.Second}
+
+const maxStreamsPerOwner = 20
+
+// Live reads every watched campaign once per second, no matter how many screens show it. Campaigns
+// that nobody watches are not read.
+type Live struct {
+	store   Store
+	log     *zap.Logger
+	timings LiveTimings
+
+	mu       sync.Mutex
+	watched  map[domain.CampaignID]*watched
+	perOwner map[domain.OwnerID]int
+}
+
+func NewLive(store Store, log *zap.Logger, timings LiveTimings) *Live {
+	return &Live{
+		store: store, log: log, timings: timings,
+		watched: map[domain.CampaignID]*watched{}, perOwner: map[domain.OwnerID]int{},
+	}
+}
+
+type watched struct {
+	stop     context.CancelFunc
+	watchers map[*Watcher]struct{} // guarded by Live.mu
+	latest   Snapshot              // guarded by Live.mu
+	readAt   time.Time             // our clock; guarded by Live.mu
+}
+
+// Watcher is one open screen.
+type Watcher struct {
+	live    *Live
+	shared  *watched
+	owner   domain.OwnerID
+	id      domain.CampaignID
+	latest  Snapshot
+	changed chan struct{}
+	lost    chan struct{}
+	close   sync.Once
+}
+
+// Watch starts watching a campaign of this owner. The caller must call Close.
+func (l *Live) Watch(ctx context.Context, owner domain.OwnerID, id domain.CampaignID) (_ *Watcher, err error) {
+	ctx, span := obs.Start(ctx, "campaign.watch", obs.Campaign(id))
+	defer func() { obs.End(span, err) }()
+
+	first, isFresh := l.recent(id)
+	if !isFresh {
+		readCtx, cancel := context.WithTimeout(ctx, l.timings.GiveUp)
+		first, err = l.store.Snapshot(readCtx, id)
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if first.Campaign.OwnerID() != owner {
+		return nil, domain.ErrNotFound
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.perOwner[owner] >= maxStreamsPerOwner {
+		return nil, domain.ErrTooManyStreams
+	}
+	l.perOwner[owner]++
+	shared := l.watched[id]
+	if shared == nil {
+		pollCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
+		shared = &watched{stop: stop, watchers: map[*Watcher]struct{}{}, latest: first, readAt: time.Now()}
+		l.watched[id] = shared
+		go l.poll(obs.Untraced(pollCtx), id, shared)
+	}
+	if shared.latest.ReadAt.After(first.ReadAt) {
+		first = shared.latest
+	}
+	w := &Watcher{
+		live: l, shared: shared, owner: owner, id: id, latest: first,
+		changed: make(chan struct{}, 1), lost: make(chan struct{}),
+	}
+	shared.watchers[w] = struct{}{}
+	return w, nil
+}
+
+func (l *Live) recent(id domain.CampaignID) (Snapshot, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	shared := l.watched[id]
+	if shared == nil || time.Since(shared.readAt) > l.timings.Every {
+		return Snapshot{}, false
+	}
+	return shared.latest, true
+}
+
+func (l *Live) poll(ctx context.Context, id domain.CampaignID, shared *watched) {
+	ticker := time.NewTicker(l.timings.Every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		readCtx, cancel := context.WithTimeout(ctx, l.timings.GiveUp)
+		snapshot, err := l.store.Snapshot(readCtx, id)
+		cancel()
+		if ctx.Err() != nil {
+			return
+		}
+		if l.publish(id, shared, snapshot, err) {
+			l.log.Warn("campaign not readable, streams closed", obs.Ctx(ctx), zap.Error(err))
+			return
+		}
+	}
+}
+
+// publish hands a read to all watchers without waiting for any of them. It reports that the campaign
+// has been unreadable for too long.
+func (l *Live) publish(id domain.CampaignID, shared *watched, snapshot Snapshot, err error) (isLost bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err != nil {
+		if time.Since(shared.readAt) < l.timings.GiveUp {
+			return false
+		}
+		for w := range shared.watchers {
+			close(w.lost)
+		}
+		if l.watched[id] == shared {
+			delete(l.watched, id)
+		}
+		return true
+	}
+	isChanged := !isSame(shared.latest, snapshot)
+	shared.latest, shared.readAt = snapshot, time.Now()
+	if !isChanged {
+		return false
+	}
+	for w := range shared.watchers {
+		w.latest = snapshot
+		select {
+		case w.changed <- struct{}{}:
+		default: // it has not taken the previous change yet and will find the newest one
+		}
+	}
+	return false
+}
+
+// isSame ignores the time of the read, which is different every time.
+func isSame(a, b Snapshot) bool {
+	a.ReadAt = b.ReadAt
+	return reflect.DeepEqual(a, b)
+}
+
+// Latest is the newest known state.
+func (w *Watcher) Latest() Snapshot {
+	w.live.mu.Lock()
+	defer w.live.mu.Unlock()
+	return w.latest
+}
+
+// Changed delivers after Latest has changed. Several changes may arrive as one.
+func (w *Watcher) Changed() <-chan struct{} { return w.changed }
+
+// Lost closes when the campaign has been unreadable for too long.
+func (w *Watcher) Lost() <-chan struct{} { return w.lost }
+
+// Close stops watching. The last watcher also stops the reads.
+func (w *Watcher) Close() {
+	w.close.Do(func() {
+		l := w.live
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.perOwner[w.owner]--; l.perOwner[w.owner] == 0 {
+			delete(l.perOwner, w.owner)
+		}
+		delete(w.shared.watchers, w)
+		if len(w.shared.watchers) > 0 {
+			return
+		}
+		w.shared.stop()
+		if l.watched[w.id] == w.shared {
+			delete(l.watched, w.id)
+		}
+	})
+}

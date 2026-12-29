@@ -1,0 +1,1246 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json/v2"
+	"fmt"
+	"math/rand/v2"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+const (
+	seedCustomers = 10_000
+	seedKey       = 42
+	day           = 24 * time.Hour
+)
+
+// consentClass is which channels a customer allows.
+type consentClass int
+
+const (
+	bothChannels consentClass = iota
+	smsOnly
+	emailOnly
+	noChannel
+	classCount
+)
+
+// How many customers of each class exist and how many belong to each ready-made audience. The example
+// requests select exactly these people (D25), for example 400 SMS and 600 email for the first one.
+var (
+	classSizes = [classCount]int{3600, 1900, 3700, 800}
+	abandoned  = [classCount]int{250, 150, 350, 50}     // İstanbul, cart but no purchase in 30 days
+	fullCart   = [classCount]int{2000, 1000, 1500, 300} // cart of 1000 TL or more in 60 days
+	appVisitor = [classCount]int{2500, 900, 2500, 300}  // mobile visit in 30 days
+	purchaser  = [classCount]int{1800, 1200, 3200, 400} // purchase in 90 days
+)
+
+// ageRange is how many days ago an event happened. Every range stays at least 7 days away from the
+// 30, 60 and 90 day borders, so the audiences do not change in the week after setup.
+type ageRange struct{ from, to int }
+
+var (
+	recent    = ageRange{1, 22}
+	lastMonth = ageRange{38, 52}
+	twoMonths = ageRange{68, 82}
+	longAgo   = ageRange{98, 340}
+)
+
+type seededCustomer struct {
+	domain.Customer
+
+	class       consentClass
+	isAbandoned bool
+	hasFullCart bool
+	usesApp     bool
+	isPurchaser bool
+}
+
+type seeder struct {
+	rnd       *rand.Rand
+	now       time.Time
+	behaviors []domain.Behavior
+}
+
+// consents are given or refused when the customer registers.
+func (c seededCustomer) consents() []domain.Consent {
+	return []domain.Consent{
+		{CustomerID: c.ID, Channel: domain.SMS, IsAllowed: c.class == bothChannels || c.class == smsOnly, UpdatedAt: c.RegisteredAt},
+		{CustomerID: c.ID, Channel: domain.Email, IsAllowed: c.class == bothChannels || c.class == emailOnly, UpdatedAt: c.RegisteredAt},
+	}
+}
+
+// Seed writes the demo customers. The same key gives the same people on every machine; only the dates
+// move with the day of setup.
+func Seed(ctx context.Context, tx pgx.Tx) error {
+	s := &seeder{
+		rnd: rand.New(rand.NewPCG(seedKey, seedKey)), //nolint:gosec // repeatable on purpose
+		now: time.Now().Truncate(time.Second),
+	}
+	customers := s.assign()
+	if err := s.writeCustomers(ctx, tx, customers); err != nil {
+		return err
+	}
+	for _, c := range customers {
+		s.addBehaviors(c)
+	}
+	return s.writeBehaviors(ctx, tx)
+}
+
+func pick[T any](rnd *rand.Rand, items []T) T { return items[rnd.IntN(len(items))] }
+
+// assign decides who belongs to which audience.
+func (s *seeder) assign() []seededCustomer {
+	customers := make([]seededCustomer, seedCustomers)
+	order := s.rnd.Perm(seedCustomers)
+	var members [classCount][]int
+	next := 0
+	for class, size := range classSizes {
+		members[class] = order[next : next+size]
+		next += size
+	}
+	for i := range customers {
+		customers[i].ID = domain.CustomerID(i + 1)
+		customers[i].City = pick(s.rnd, domain.Cities)
+	}
+	mark := func(sizes [classCount]int, set func(*seededCustomer)) {
+		for class, size := range sizes {
+			chosen := slices.Clone(members[class])
+			s.rnd.Shuffle(len(chosen), func(i, j int) { chosen[i], chosen[j] = chosen[j], chosen[i] })
+			for _, i := range chosen[:size] {
+				set(&customers[i])
+			}
+		}
+	}
+	for class := range classCount {
+		for _, i := range members[class] {
+			customers[i].class = class
+		}
+	}
+	mark(abandoned, func(c *seededCustomer) { c.isAbandoned, c.City = true, domain.Cities[0] })
+	mark(fullCart, func(c *seededCustomer) { c.hasFullCart = true })
+	mark(appVisitor, func(c *seededCustomer) { c.usesApp = true })
+	mark(purchaser, func(c *seededCustomer) { c.isPurchaser = true })
+	return customers
+}
+
+func (s *seeder) addBehaviors(c seededCustomer) {
+	hasRecentPurchase := c.isPurchaser && !c.isAbandoned && s.rnd.IntN(2) == 0
+	if c.isPurchaser {
+		when := pick(s.rnd, []ageRange{lastMonth, twoMonths})
+		if hasRecentPurchase {
+			when = recent
+		}
+		s.addProduct(c.ID, "purchase", when, s.price(100, 3000))
+	}
+
+	// In İstanbul a recent cart without a recent purchase would join the abandoned audience.
+	cartAge := lastMonth
+	if c.isAbandoned || hasRecentPurchase || c.City != domain.Cities[0] {
+		cartAge = recent
+	}
+	switch {
+	case c.hasFullCart:
+		s.addProduct(c.ID, "cart_add", cartAge, s.price(600, 2000))
+		s.addProduct(c.ID, "cart_add", cartAge, s.price(400, 1500))
+	case c.isAbandoned || s.rnd.IntN(3) == 0:
+		s.addProduct(c.ID, "cart_add", cartAge, s.price(50, 900))
+	}
+
+	if c.usesApp {
+		s.add(c.ID, "visit", recent, map[string]any{"platform": pick(s.rnd, []string{"ios", "android"})})
+	} else if s.rnd.IntN(2) == 0 {
+		s.add(c.ID, "visit", recent, map[string]any{"platform": "web"})
+	}
+
+	for range 1 + s.rnd.IntN(3) {
+		s.addProduct(c.ID, pick(s.rnd, []string{"cart_add", "purchase"}), longAgo, s.price(50, 3000))
+	}
+	s.add(c.ID, "visit", longAgo, map[string]any{"platform": pick(s.rnd, domain.Platforms)})
+}
+
+func (s *seeder) price(low, high int) float64 { return float64(low + s.rnd.IntN(high-low)) }
+
+func (s *seeder) addProduct(customer domain.CustomerID, kind string, age ageRange, price float64) {
+	s.add(customer, kind, age, map[string]any{
+		"category": pick(s.rnd, domain.Categories), "brand": pick(s.rnd, domain.Brands), "price": price,
+	})
+}
+
+func (s *seeder) add(customer domain.CustomerID, kind string, age ageRange, properties map[string]any) {
+	daysAgo := age.from + s.rnd.IntN(age.to-age.from+1)
+	at := s.now.Add(-time.Duration(daysAgo)*day + time.Duration(s.rnd.IntN(int(day/time.Second)))*time.Second)
+	s.behaviors = append(s.behaviors, domain.Behavior{
+		ID: int64(len(s.behaviors) + 1), CustomerID: customer, Type: kind, OccurredAt: at, Properties: properties,
+	})
+}
+
+var (
+	femaleNames = []string{"Ayşe", "Fatma", "Elif", "Zeynep", "Merve", "Büşra", "Esra", "İrem", "Şule", "Gökçe"}
+	maleNames   = []string{"Mehmet", "Mustafa", "Ahmet", "Emre", "Can", "Burak", "Ömer", "Kerem", "Çağrı", "Uğur"}
+	lastNames   = []string{
+		"Yılmaz", "Kaya", "Demir", "Şahin", "Çelik", "Yıldız", "Öztürk", "Aydın", "Arslan", "Doğan", "Kılıç", "Işık",
+	}
+)
+
+func (s *seeder) writeCustomers(ctx context.Context, tx pgx.Tx, customers []seededCustomer) error {
+	rows := make([][]any, 0, len(customers))
+	consents := make([][]any, 0, len(customers)*len(domain.Channels))
+	for _, c := range customers {
+		var names []string
+		c.Gender, names = domain.Genders[0], femaleNames
+		if s.rnd.IntN(2) == 0 {
+			c.Gender, names = domain.Genders[1], maleNames
+		}
+		c.FirstName = pick(s.rnd, names)
+		const nameless = 50 // one in fifty has no first name
+		if c.ID%nameless == 0 {
+			c.FirstName = ""
+		}
+		const youngest, ageSpread = 18, 52
+		c.BirthDate = s.now.AddDate(-youngest-s.rnd.IntN(ageSpread), 0, -s.rnd.IntN(365))
+		const oldestDays, newestDays = 2000, 400
+		c.RegisteredAt = s.now.Add(-time.Duration(newestDays+s.rnd.IntN(oldestDays-newestDays)) * day)
+		c.LastName = pick(s.rnd, lastNames)
+		c.Email, c.Phone = fmt.Sprintf("musteri%d@example.com", c.ID), fmt.Sprintf("+90555%07d", c.ID)
+		rows = append(rows, []any{
+			c.ID, c.FirstName, c.LastName, c.Email, c.Phone, c.City, c.BirthDate, c.Gender, c.RegisteredAt,
+		})
+		for _, consent := range c.consents() {
+			consents = append(consents, []any{consent.CustomerID, consent.Channel, consent.IsAllowed, consent.UpdatedAt})
+		}
+	}
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"customers"}, []string{
+		"id", "first_name", "last_name", "email", "phone", "city", "birth_date", "gender", "registered_at",
+	}, pgx.CopyFromRows(rows)); err != nil {
+		return fmt.Errorf("writing customers: %w", err)
+	}
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"customer_consents"},
+		[]string{"customer_id", "channel", "allowed", "updated_at"}, pgx.CopyFromRows(consents)); err != nil {
+		return fmt.Errorf("writing consents: %w", err)
+	}
+	return nil
+}
+
+func (s *seeder) writeBehaviors(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.CopyFrom(ctx, pgx.Identifier{"customer_behaviors"},
+		[]string{"id", "customer_id", "behavior_type", "occurred_at", "properties"},
+		pgx.CopyFromSlice(len(s.behaviors), func(i int) ([]any, error) { return behaviorRow(s.behaviors[i]) }))
+	if err != nil {
+		return fmt.Errorf("writing behaviors: %w", err)
+	}
+	return nil
+}
+
+// behaviorRow is the only way to a behavior row: the catalog checks the properties first.
+func behaviorRow(b domain.Behavior) ([]any, error) {
+	if err := b.Check(); err != nil {
+		return nil, err
+	}
+	properties, err := json.Marshal(b.Properties, json.Deterministic(true))
+	if err != nil {
+		return nil, fmt.Errorf("encoding properties: %w", err)
+	}
+	return []any{b.ID, b.CustomerID, b.Type, b.OccurredAt, properties}, nil
+}
+package river
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivertype"
+	"github.com/riverqueue/rivercontrib/otelriver"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
+	"go.uber.org/zap/exp/zapslog"
+	"go.uber.org/zap/zapcore"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+	"smart-campaign-composer/internal/retry"
+)
+
+// Client runs jobs.
+type Client = river.Client[pgx.Tx]
+
+// ClientOptions are the values tests change. The zero value of a duration keeps the real one.
+type ClientOptions struct {
+	Workers      *river.Workers
+	Periodic     []*river.PeriodicJob
+	RescueAfter  time.Duration
+	PollInterval time.Duration
+}
+
+func NewClient(pool *pgxpool.Pool, log *zap.Logger, o ClientOptions) (*Client, error) {
+	if o.RescueAfter == 0 {
+		o.RescueAfter = SendRescueAfter
+	}
+	const defaultWorkers, aiWorkers = 8, 8
+	queues := map[string]river.QueueConfig{
+		QueueDefault: {MaxWorkers: defaultWorkers},
+		QueueAI:      {MaxWorkers: aiWorkers},
+	}
+	for _, channel := range domain.Channels {
+		queues[SendQueue(channel)] = river.QueueConfig{MaxWorkers: 1}
+	}
+	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
+		Schema:               Schema,
+		Workers:              o.Workers,
+		Queues:               queues,
+		PeriodicJobs:         o.Periodic,
+		JobTimeout:           defaultTimeout,
+		RescueStuckJobsAfter: o.RescueAfter,
+		FetchPollInterval:    o.PollInterval,
+		RetryPolicy:          retryPolicy{},
+		// Order matters: the parent must be set before otelriver opens its span, and the error is
+		// logged inside that span.
+		Middleware: append([]rivertype.Middleware{&parentFromJob{}}, append(tracing(), &errorLog{log: log})...),
+		Logger:     Logger(log),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("creating river client: %w", err)
+	}
+	return client, nil
+}
+
+// Run works jobs until ctx ends, then lets the running ones finish.
+func Run(ctx context.Context, client *Client, drain time.Duration) error {
+	if err := client.Start(context.WithoutCancel(ctx)); err != nil {
+		return fmt.Errorf("starting river: %w", err)
+	}
+	select {
+	case <-ctx.Done():
+	case <-client.Stopped():
+		return fmt.Errorf("river stopped on its own")
+	}
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), drain)
+	defer cancel()
+	if err := client.Stop(stopCtx); err == nil {
+		return nil
+	}
+	const forced = 5 * time.Second
+	killCtx, cancelKill := context.WithTimeout(context.WithoutCancel(ctx), forced)
+	defer cancelKill()
+	if err := client.StopAndCancel(killCtx); err != nil {
+		return fmt.Errorf("stopping river: %w", err)
+	}
+	return nil
+}
+
+// retryPolicy waits 2, 4, 8… and at most 30 seconds, plus jitter.
+type retryPolicy struct{}
+
+func (retryPolicy) NextRetry(job *rivertype.JobRow) time.Time {
+	const first, longest = 2 * time.Second, 30 * time.Second
+	return time.Now().Add(retry.WithJitter(retry.Backoff(first, longest, len(job.Errors)+1)))
+}
+
+func tracing() []rivertype.Middleware {
+	return []rivertype.Middleware{otelriver.NewMiddleware(&otelriver.MiddlewareConfig{
+		EnableTracePropagation: true, EnableWorkSpanJobKindSuffix: true,
+	})}
+}
+
+// parentFromJob puts a job into the trace of the request that inserted it. Send jobs follow each
+// other for hours, so each of them keeps its own trace.
+type parentFromJob struct{ river.MiddlewareDefaults }
+
+func (*parentFromJob) Work(ctx context.Context, job *rivertype.JobRow, next func(context.Context) error) error {
+	ctx = obs.With(ctx, obs.Job(job.ID))
+	if job.Kind == (SendArgs{}).Kind() || job.Kind == (ProcessWebhooksArgs{}).Kind() {
+		return next(ctx)
+	}
+	var metadata struct {
+		Traceparent string `json:"traceparent"`
+	}
+	if err := json.Unmarshal(job.Metadata, &metadata); err != nil {
+		return next(ctx)
+	}
+	parent := propagation.TraceContext{}.Extract(ctx, propagation.MapCarrier{"traceparent": metadata.Traceparent})
+	if trace.SpanContextFromContext(parent).IsSampled() {
+		ctx = parent
+	}
+	return next(ctx)
+}
+
+// errorLog logs a failed job once, inside its trace. River's own line has no trace.
+type errorLog struct {
+	river.MiddlewareDefaults
+	log *zap.Logger
+}
+
+func (m *errorLog) Work(ctx context.Context, job *rivertype.JobRow, next func(context.Context) error) error {
+	// River writes this text into the job of a process that died.
+	if n := len(job.Errors); n > 0 && job.Errors[n-1].Error == "Stuck job rescued by JobRescuer" {
+		obs.Count(ctx, obs.RescuedJobs, 1, "kind", job.Kind)
+	}
+	err := next(ctx)
+	if err == nil || errors.Is(err, &rivertype.JobSnoozeError{}) {
+		return err
+	}
+	level := zapcore.WarnLevel
+	if job.Attempt >= job.MaxAttempts {
+		level = zapcore.ErrorLevel
+	}
+	m.log.Log(level, "job failed", obs.Ctx(ctx),
+		zap.String("kind", job.Kind), zap.Int("attempt", job.Attempt), zap.Error(err))
+	return err
+}
+
+// Logger gives River a warn-level logger that keeps the context.
+func Logger(log *zap.Logger) *slog.Logger {
+	return slog.New(ctxHandler{zapslog.NewHandler(log.WithOptions(zap.IncreaseLevel(zap.WarnLevel)).Core())})
+}
+
+type ctxHandler struct{ slog.Handler }
+
+func (h ctxHandler) Handle(ctx context.Context, r slog.Record) error {
+	r = r.Clone()
+	r.AddAttrs(slog.Any("ctx", ctx))
+	return h.Handler.Handle(ctx, r)
+}
+func (h ctxHandler) WithAttrs(a []slog.Attr) slog.Handler { return ctxHandler{h.Handler.WithAttrs(a)} }
+func (h ctxHandler) WithGroup(g string) slog.Handler      { return ctxHandler{h.Handler.WithGroup(g)} }
+// Package river defines the background jobs and how they are inserted.
+package river
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivertype"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// Schema holds River's own tables.
+const Schema = "river"
+
+// Every channel has its own queue, and slow AI calls do not hold up the rest.
+const (
+	QueueDefault = river.QueueDefault
+	QueueAI      = "ai"
+)
+
+func SendQueue(channel domain.Channel) string { return "send_" + string(channel) }
+
+// Fixed on purpose: a rescue time below a job timeout would treat running jobs as crashed.
+const (
+	SendTimeout        = 30 * time.Second
+	SendRescueAfter    = time.Minute
+	GenerateTimeout    = domain.LongestRun - 30*time.Second // a run is over before anybody treats it as lost
+	PrepareTimeout     = 5 * time.Minute
+	PrepareMaxAttempts = 5
+	defaultTimeout     = time.Minute
+	manyAttempts       = 1000 // chain jobs never give up on their own
+)
+
+// unfinished is River's default without completed: a new job may follow a finished one.
+var unfinished = []rivertype.JobState{
+	rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRetryable,
+	rivertype.JobStateRunning, rivertype.JobStateScheduled,
+}
+
+func one(queue string, maxAttempts int) river.InsertOpts {
+	return river.InsertOpts{
+		Queue: queue, MaxAttempts: maxAttempts,
+		UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: unfinished},
+	}
+}
+
+// GenerateArgs runs one AI generation.
+type GenerateArgs struct {
+	GenerationID domain.GenerationID `json:"generation_id"`
+}
+
+func (GenerateArgs) Kind() string { return "ai.generate" }
+
+// InsertOpts asks for no uniqueness: a retry may arrive while the failed job is still closing, and a
+// skipped insert would lose it. The row's state lets only one job work.
+func (GenerateArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{Queue: QueueAI, MaxAttempts: 5}
+}
+
+// PrepareArgs writes the recipients of a launched campaign.
+type PrepareArgs struct {
+	CampaignID domain.CampaignID `json:"campaign_id"`
+}
+
+func (PrepareArgs) Kind() string                 { return "recipients.prepare" }
+func (PrepareArgs) InsertOpts() river.InsertOpts { return one(QueueDefault, PrepareMaxAttempts) }
+
+// SendArgs sends one batch of a channel. At most one unfinished job exists per channel.
+type SendArgs struct {
+	Channel domain.Channel `json:"channel"`
+}
+
+func (SendArgs) Kind() string                   { return "delivery.send" }
+func (a SendArgs) InsertOpts() river.InsertOpts { return one(SendQueue(a.Channel), manyAttempts) }
+
+// ProcessWebhooksArgs turns stored webhook events into results.
+type ProcessWebhooksArgs struct{}
+
+func (ProcessWebhooksArgs) Kind() string                 { return "webhook.process" }
+func (ProcessWebhooksArgs) InsertOpts() river.InsertOpts { return one(QueueDefault, manyAttempts) }
+
+// CancelArgs skips everyone still waiting in a cancelled channel.
+type CancelArgs struct {
+	CampaignID domain.CampaignID `json:"campaign_id"`
+	Channel    domain.Channel    `json:"channel"`
+}
+
+func (CancelArgs) Kind() string                 { return "channel.cancel" }
+func (CancelArgs) InsertOpts() river.InsertOpts { return one(QueueDefault, manyAttempts) }
+
+// RevertConsentsArgs undoes one round of the consent toggler.
+type RevertConsentsArgs struct {
+	Changes []domain.ConsentChange `json:"changes"`
+}
+
+func (RevertConsentsArgs) Kind() string { return "consent.revert" }
+func (RevertConsentsArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{MaxAttempts: manyAttempts}
+}
+
+// Periodic jobs. Their kinds start with telemetry.PeriodicPrefix, so an idle run leaves no trace.
+type (
+	WakeArgs     struct{}
+	CheckArgs    struct{}
+	WatchArgs    struct{}
+	ToggleArgs   struct{}
+	CleanupArgs  struct{}
+	periodicOpts struct{}
+)
+
+func (periodicOpts) InsertOpts() river.InsertOpts { return one(QueueDefault, 1) }
+
+func (WakeArgs) Kind() string    { return "periodic.wake" }
+func (CheckArgs) Kind() string   { return "periodic.check" }
+func (WatchArgs) Kind() string   { return "periodic.watch" }
+func (ToggleArgs) Kind() string  { return "periodic.consent_toggle" }
+func (CleanupArgs) Kind() string { return "periodic.cleanup" }
+
+func (WakeArgs) InsertOpts() river.InsertOpts    { return periodicOpts{}.InsertOpts() }
+func (CheckArgs) InsertOpts() river.InsertOpts   { return periodicOpts{}.InsertOpts() }
+func (WatchArgs) InsertOpts() river.InsertOpts   { return periodicOpts{}.InsertOpts() }
+func (ToggleArgs) InsertOpts() river.InsertOpts  { return periodicOpts{}.InsertOpts() }
+func (CleanupArgs) InsertOpts() river.InsertOpts { return periodicOpts{}.InsertOpts() }
+
+// Jobs inserts jobs inside the caller's transaction. It never runs any.
+type Jobs struct{ client *river.Client[pgx.Tx] }
+
+func NewJobs(pool *pgxpool.Pool) (*Jobs, error) {
+	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{Schema: Schema, Middleware: tracing()})
+	if err != nil {
+		return nil, fmt.Errorf("creating insert-only river client: %w", err)
+	}
+	return &Jobs{client: client}, nil
+}
+
+// Insert adds a job. An unfinished twin already does the work, so being skipped is fine.
+func (j *Jobs) Insert(ctx context.Context, tx pgx.Tx, args river.JobArgs) error {
+	_, err := j.insert(ctx, tx, args, time.Time{})
+	return err
+}
+
+// InsertMany adds a job for each of the channels in one statement. Like Insert, it passes over twins.
+func (j *Jobs) InsertMany(ctx context.Context, tx pgx.Tx, args []CancelArgs) error {
+	params := make([]river.InsertManyParams, len(args))
+	for i, a := range args {
+		params[i].Args = a
+	}
+	if _, err := j.client.InsertManyTx(ctx, tx, params); err != nil {
+		return fmt.Errorf("inserting %d jobs %s: %w", len(args), CancelArgs{}.Kind(), err)
+	}
+	return nil
+}
+
+// InsertAt adds a job that starts later.
+func (j *Jobs) InsertAt(ctx context.Context, tx pgx.Tx, args river.JobArgs, at time.Time) error {
+	_, err := j.insert(ctx, tx, args, at)
+	return err
+}
+
+// Follow adds the next job of a chain. The current one was completed in this transaction, so a
+// skipped insert means the chain would break: the caller must roll back.
+func (j *Jobs) Follow(ctx context.Context, tx pgx.Tx, args river.JobArgs, at time.Time) error {
+	result, err := j.insert(ctx, tx, args, at)
+	if err != nil {
+		return err
+	}
+	if result.UniqueSkippedAsDuplicate {
+		return errors.New("next job of the chain was skipped as a duplicate")
+	}
+	return nil
+}
+
+// Wake makes sure a job runs now: it inserts one, or pulls a scheduled one forward. A retryable job
+// is left alone, because it waits after an error. It reports whether anything changed.
+func (j *Jobs) Wake(ctx context.Context, tx pgx.Tx, args river.JobArgs) (bool, error) {
+	result, err := j.insert(ctx, tx, args, time.Time{})
+	if err != nil || !result.UniqueSkippedAsDuplicate {
+		return err == nil, err
+	}
+	if result.Job.State != rivertype.JobStateScheduled {
+		return false, nil
+	}
+	if _, err := j.client.JobRetryTx(ctx, tx, result.Job.ID); err != nil {
+		return false, fmt.Errorf("pulling job %s forward: %w", args.Kind(), err)
+	}
+	return true, nil
+}
+
+func (j *Jobs) insert(
+	ctx context.Context, tx pgx.Tx, args river.JobArgs, at time.Time,
+) (*rivertype.JobInsertResult, error) {
+	var opts *river.InsertOpts
+	if !at.IsZero() {
+		opts = &river.InsertOpts{ScheduledAt: at}
+	}
+	result, err := j.client.InsertTx(ctx, tx, args, opts)
+	if err != nil {
+		return nil, fmt.Errorf("inserting job %s: %w", args.Kind(), err)
+	}
+	return result, nil
+}
+
+// Current is the running job, passed to the transaction that completes it.
+type Current struct {
+	ID      int64
+	Attempt int
+}
+
+// Complete finishes the job inside tx. It reports false when this run froze and another worker has
+// taken the job over: then the chain belongs to that worker.
+func (c Current) Complete(ctx context.Context, tx pgx.Tx) (isOurs bool, err error) {
+	var attempt int
+	err = tx.QueryRow(ctx,
+		"SELECT attempt FROM river.river_job WHERE id = $1 AND state = 'running' FOR UPDATE", c.ID).Scan(&attempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("checking job attempt: %w", err)
+	}
+	if attempt != c.Attempt {
+		return false, nil
+	}
+	job := &river.Job[SendArgs]{JobRow: &rivertype.JobRow{ID: c.ID, State: rivertype.JobStateRunning}}
+	if _, err := river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job); err != nil {
+		return false, fmt.Errorf("completing job: %w", err)
+	}
+	return true, nil
+}
+
+// AwaitReplacement keeps a run that froze and lost its job from returning while its replacement works.
+// River would book the return on the shared job row and end the replacement's job.
+func AwaitReplacement(ctx context.Context, job *rivertype.JobRow) {
+	const longest = 2 * SendRescueAfter
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), longest)
+	defer cancel()
+	client := river.ClientFromContext[pgx.Tx](ctx)
+	for {
+		now, err := client.JobGet(ctx, job.ID)
+		if err != nil || now.State != rivertype.JobStateRunning || now.Attempt == job.Attempt {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
+}
+// Package worker runs background jobs by calling use cases.
+package worker
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/riverqueue/river"
+
+	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/application/delivery"
+	jobs "smart-campaign-composer/internal/infrastructure/river"
+)
+
+// Options are the use cases the jobs call.
+type Options struct {
+	Cleanup   *delivery.Cleanup
+	Generator *composer.Generator
+	Preparer  *delivery.Preparer
+	Sender    *delivery.Sender
+	Results   *delivery.Results
+	Canceller *delivery.Canceller
+	Toggler   *delivery.Toggler
+}
+
+// New registers every job.
+func New(o Options) *river.Workers {
+	workers := river.NewWorkers()
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.CleanupArgs]) error {
+		return o.Cleanup.DeleteOldRecords(ctx)
+	}))
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.WatchArgs]) error {
+		return errors.Join(o.Generator.ReleaseOrphans(ctx), o.Preparer.FailAbandoned(ctx))
+	}))
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.WakeArgs]) error {
+		return errors.Join(o.Sender.WakeChannels(ctx), o.Results.Wake(ctx))
+	}))
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.ProcessWebhooksArgs]) error {
+		return o.Results.ProcessWebhookEvents(ctx)
+	}))
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.CheckArgs]) error {
+		return o.Results.Reconcile(ctx)
+	}))
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, job *river.Job[jobs.CancelArgs]) error {
+		return o.Canceller.SkipWaiting(ctx, job.Args.CampaignID, job.Args.Channel)
+	}))
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[jobs.ToggleArgs]) error {
+		return o.Toggler.Toggle(ctx)
+	}))
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, job *river.Job[jobs.RevertConsentsArgs]) error {
+		return o.Toggler.Revert(ctx, job.Args.Changes)
+	}))
+	river.AddWorker(workers, &send{sender: o.Sender})
+	river.AddWorker(workers, &generate{generator: o.Generator})
+	river.AddWorker(workers, &prepare{preparer: o.Preparer})
+	return workers
+}
+
+type send struct {
+	river.WorkerDefaults[jobs.SendArgs]
+	sender *delivery.Sender
+}
+
+func (*send) Timeout(*river.Job[jobs.SendArgs]) time.Duration { return jobs.SendTimeout }
+
+func (w *send) Work(ctx context.Context, job *river.Job[jobs.SendArgs]) error {
+	defer jobs.AwaitReplacement(ctx, job.JobRow)
+	return w.sender.SendTurn(ctx, delivery.Job{ID: job.ID, Attempt: job.Attempt}, job.Args.Channel)
+}
+
+type prepare struct {
+	river.WorkerDefaults[jobs.PrepareArgs]
+	preparer *delivery.Preparer
+}
+
+func (*prepare) Timeout(*river.Job[jobs.PrepareArgs]) time.Duration { return jobs.PrepareTimeout }
+
+func (w *prepare) Work(ctx context.Context, job *river.Job[jobs.PrepareArgs]) error {
+	return w.preparer.PrepareRecipients(ctx, job.Args.CampaignID)
+}
+
+type generate struct {
+	river.WorkerDefaults[jobs.GenerateArgs]
+	generator *composer.Generator
+}
+
+func (*generate) Timeout(*river.Job[jobs.GenerateArgs]) time.Duration { return jobs.GenerateTimeout }
+
+func (w *generate) Work(ctx context.Context, job *river.Job[jobs.GenerateArgs]) error {
+	again, err := w.generator.Generate(ctx, job.Args.GenerationID)
+	if err != nil || again == 0 {
+		return err
+	}
+	return river.JobSnooze(again)
+}
+
+// Periodic lists the jobs that start on a clock. River's leader inserts them once for all workers.
+// The kinds in without stay off.
+func Periodic(without ...string) []*river.PeriodicJob {
+	const wakeEvery, toggleEvery = 5 * time.Second, 5 * time.Second
+	var list []*river.PeriodicJob
+	add := func(interval time.Duration, args river.JobArgs) {
+		if !slices.Contains(without, args.Kind()) {
+			list = append(list, every(interval, args))
+		}
+	}
+	add(time.Hour, jobs.CleanupArgs{})
+	add(time.Minute, jobs.WatchArgs{})
+	add(time.Minute, jobs.CheckArgs{})
+	add(wakeEvery, jobs.WakeArgs{})
+	add(toggleEvery, jobs.ToggleArgs{})
+	return list
+}
+
+func every(interval time.Duration, args river.JobArgs) *river.PeriodicJob {
+	return river.NewPeriodicJob(river.PeriodicInterval(interval),
+		func() (river.JobArgs, *river.InsertOpts) { return args, nil },
+		&river.PeriodicJobOpts{RunOnStart: true})
+}
+// Package telemetry builds the exporters and processors of traces, metrics and logs.
+package telemetry
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.opentelemetry.io/contrib/bridges/otelzap"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
+	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+	otelprom "go.opentelemetry.io/otel/exporters/prometheus"
+	"go.opentelemetry.io/otel/propagation"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/resource"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+
+	"smart-campaign-composer/internal/obs"
+)
+
+// Telemetry owns the providers of one process.
+type Telemetry struct {
+	Log     *zap.Logger
+	Metrics http.Handler
+	stop    []func(context.Context) error
+}
+
+// Setup installs the global providers. An empty endpoint exports nothing, but /metrics still works.
+func Setup(ctx context.Context, service, endpoint string, stdout io.Writer) (*Telemetry, error) {
+	// Without an instance, the numbers of two workers would overwrite each other.
+	host, err := os.Hostname()
+	if err != nil {
+		return nil, fmt.Errorf("reading the host name: %w", err)
+	}
+	res := resource.NewSchemaless(
+		attribute.String("service.name", service), attribute.String("service.instance.id", host))
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(collectors.NewGoCollector())
+	promReader, err := otelprom.New(otelprom.WithRegisterer(registry), otelprom.WithoutScopeInfo())
+	if err != nil {
+		return nil, fmt.Errorf("creating prometheus exporter: %w", err)
+	}
+
+	traces := TraceOptions(res)
+	metrics := []sdkmetric.Option{sdkmetric.WithResource(res), sdkmetric.WithReader(promReader)}
+	logs := []sdklog.LoggerProviderOption{sdklog.WithResource(res), sdklog.WithProcessor(logFields{})}
+	if endpoint != "" {
+		endpoint = strings.TrimRight(endpoint, "/")
+		spanExporter, err := otlptracehttp.New(ctx, otlptracehttp.WithEndpointURL(endpoint+"/v1/traces"))
+		if err != nil {
+			return nil, fmt.Errorf("creating trace exporter: %w", err)
+		}
+		metricExporter, err := otlpmetrichttp.New(ctx, otlpmetrichttp.WithEndpointURL(endpoint+"/v1/metrics"))
+		if err != nil {
+			return nil, fmt.Errorf("creating metric exporter: %w", err)
+		}
+		logExporter, err := otlploghttp.New(ctx, otlploghttp.WithEndpointURL(endpoint+"/v1/logs"))
+		if err != nil {
+			return nil, fmt.Errorf("creating log exporter: %w", err)
+		}
+		const metricInterval = 5 * time.Second
+		traces = append(traces, sdktrace.WithBatcher(spanExporter, sdktrace.WithBatchTimeout(time.Second)))
+		metrics = append(metrics, sdkmetric.WithReader(
+			sdkmetric.NewPeriodicReader(metricExporter, sdkmetric.WithInterval(metricInterval))))
+		logs = append(logs, sdklog.WithProcessor(sdklog.NewBatchProcessor(logExporter)))
+	}
+
+	tracerProvider := sdktrace.NewTracerProvider(traces...)
+	meterProvider := sdkmetric.NewMeterProvider(metrics...)
+	loggerProvider := sdklog.NewLoggerProvider(logs...)
+	otel.SetTracerProvider(tracerProvider)
+	otel.SetMeterProvider(meterProvider)
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+
+	console := stdoutCore{consoleCore(stdout)}
+	// Exporter failures go to stdout only: sending them to the broken exporter would loop.
+	exporterLog := zap.New(zapcore.NewSamplerWithOptions(console, time.Minute, 1, 0))
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
+		exporterLog.Warn("telemetry export failed", zap.Error(err))
+	}))
+	core := zapcore.NewTee(console, &levelCore{
+		Core: otelzap.NewCore(service, otelzap.WithLoggerProvider(loggerProvider)), level: zapcore.InfoLevel,
+	})
+	return &Telemetry{
+		Log:     zap.New(core),
+		Metrics: promhttp.HandlerFor(registry, promhttp.HandlerOpts{}),
+		stop:    []func(context.Context) error{tracerProvider.Shutdown, meterProvider.Shutdown, loggerProvider.Shutdown},
+	}, nil
+}
+
+// Close flushes what is left. It gives up after a few seconds when the collector is down.
+func (t *Telemetry) Close(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	problems := make([]error, 0, len(t.stop))
+	for _, stop := range t.stop {
+		problems = append(problems, stop(ctx))
+	}
+	return errors.Join(problems...)
+}
+
+// TraceOptions are the trace rules of the application, shared with tests.
+func TraceOptions(res *resource.Resource) []sdktrace.TracerProviderOption {
+	return []sdktrace.TracerProviderOption{
+		sdktrace.WithResource(res),
+		sdktrace.WithSampler(sdktrace.ParentBased(rootSampler{})),
+		sdktrace.WithIDGenerator(idGenerator{}),
+		sdktrace.WithSpanProcessor(spanFields{}),
+	}
+}
+
+// PeriodicPrefix marks the jobs that run on a timer. An empty run of them starts no trace.
+const PeriodicPrefix = "periodic."
+
+// rootSampler lets only requests, real jobs and our own roots start a trace, so that ownerless SQL
+// and idle timers do not bury the traces somebody looks for.
+type rootSampler struct{}
+
+func (rootSampler) ShouldSample(p sdktrace.SamplingParameters) sdktrace.SamplingResult {
+	job, isJob := strings.CutPrefix(p.Name, "river.work/")
+	_, isOurs := obs.RootRequest(p.ParentContext)
+	isRealJob := isJob && !strings.HasPrefix(job, PeriodicPrefix)
+	if p.Kind == trace.SpanKindServer || isRealJob || isOurs {
+		return sdktrace.SamplingResult{Decision: sdktrace.RecordAndSample}
+	}
+	return sdktrace.SamplingResult{Decision: sdktrace.Drop}
+}
+
+func (rootSampler) Description() string { return "requests, jobs and batches" }
+
+// idGenerator uses the ID that obs.StartRoot asked for, which makes batch_id the trace ID.
+type idGenerator struct{}
+
+func (g idGenerator) NewIDs(ctx context.Context) (trace.TraceID, trace.SpanID) {
+	id, _ := obs.RootRequest(ctx)
+	if !id.IsValid() {
+		_, _ = rand.Read(id[:]) // crypto/rand never returns an error
+	}
+	return id, g.NewSpanID(ctx, id)
+}
+
+func (idGenerator) NewSpanID(context.Context, trace.TraceID) trace.SpanID {
+	var id trace.SpanID
+	_, _ = rand.Read(id[:])
+	return id
+}
+
+// spanFields copies the shared fields of the context to every span, library spans included.
+type spanFields struct{}
+
+func (spanFields) OnStart(ctx context.Context, s sdktrace.ReadWriteSpan) {
+	s.SetAttributes(obs.Fields(ctx)...)
+}
+func (spanFields) OnEnd(sdktrace.ReadOnlySpan)      {}
+func (spanFields) Shutdown(context.Context) error   { return nil }
+func (spanFields) ForceFlush(context.Context) error { return nil }
+
+// logFields does the same for exported logs.
+type logFields struct{}
+
+func (logFields) OnEmit(ctx context.Context, r *sdklog.Record) error {
+	r.AddAttributes(obs.Fields(ctx)...)
+	return nil
+}
+func (logFields) Enabled(context.Context, sdklog.EnabledParameters) bool { return true }
+func (logFields) Shutdown(context.Context) error                         { return nil }
+func (logFields) ForceFlush(context.Context) error                       { return nil }
+
+func consoleCore(w io.Writer) zapcore.Core {
+	encoder := zapcore.NewJSONEncoder(zapcore.EncoderConfig{
+		TimeKey: "time", LevelKey: "level", MessageKey: "msg", StacktraceKey: "stack",
+		EncodeTime: zapcore.RFC3339NanoTimeEncoder, EncodeLevel: zapcore.LowercaseLevelEncoder,
+		EncodeDuration: zapcore.StringDurationEncoder,
+	})
+	return zapcore.NewCore(encoder, zapcore.Lock(zapcore.AddSync(w)), zapcore.InfoLevel)
+}
+
+// stdoutCore writes the trace and the shared fields of the context field, which the exporter gets
+// from its own processor.
+type stdoutCore struct{ zapcore.Core }
+
+func (c stdoutCore) With(fields []zap.Field) zapcore.Core {
+	return stdoutCore{c.Core.With(expand(fields))}
+}
+
+func (c stdoutCore) Write(e zapcore.Entry, fields []zap.Field) error {
+	return c.Core.Write(e, expand(fields))
+}
+
+func (c stdoutCore) Check(e zapcore.Entry, checked *zapcore.CheckedEntry) *zapcore.CheckedEntry {
+	if c.Enabled(e.Level) {
+		return checked.AddCore(e, c)
+	}
+	return checked
+}
+
+func expand(fields []zap.Field) []zap.Field {
+	const extra = 6
+	out := make([]zap.Field, 0, len(fields)+extra)
+	for _, field := range fields {
+		ctx, ok := field.Interface.(context.Context)
+		if !ok {
+			out = append(out, field)
+			continue
+		}
+		if sc := trace.SpanContextFromContext(ctx); sc.IsSampled() {
+			out = append(out, zap.Stringer("trace_id", sc.TraceID()), zap.Stringer("span_id", sc.SpanID()))
+		}
+		for _, attr := range obs.Fields(ctx) {
+			out = append(out, zap.Any(string(attr.Key), attr.Value.AsInterface()))
+		}
+	}
+	return out
+}
+
+// levelCore limits a core that would otherwise accept every level.
+type levelCore struct {
+	zapcore.Core
+	level zapcore.Level
+}
+
+func (c *levelCore) Enabled(level zapcore.Level) bool {
+	return level >= c.level && c.Core.Enabled(level)
+}
+
+func (c *levelCore) With(fields []zap.Field) zapcore.Core {
+	return &levelCore{Core: c.Core.With(fields), level: c.level}
+}
+
+func (c *levelCore) Check(e zapcore.Entry, checked *zapcore.CheckedEntry) *zapcore.CheckedEntry {
+	if c.Enabled(e.Level) {
+		return checked.AddCore(e, c)
+	}
+	return checked
+}
+package obs
+
+import (
+	"context"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+)
+
+// Counters of the application. They grow after the commit; exact numbers are in campaign_stats.
+var (
+	Results            = counter("scc_delivery_results", "Results reported by the provider, by source and class")
+	Webhooks           = counter("scc_webhook_requests", "Webhook requests by outcome")
+	WebhookEvents      = counter("scc_webhook_events", "Webhook events: new, duplicate, broken or without a delivery")
+	Expired            = counter("scc_deliveries_expired", "People not reached within a day after the launch")
+	Cancellations      = counter("scc_channels_cancelled", "Channels stopped for good, by channel and reason")
+	PossibleDuplicates = counter("scc_possible_duplicates", "People sent to again after an unclear answer; the first message may have arrived")
+	InterruptedBatches = counter("scc_interrupted_batches", "Batches of a run that ended halfway, by receipt")
+	LostReceipts       = counter("scc_receipts_lost", "Acceptance records that could not be written")
+	ProviderLookups    = counter("scc_provider_lookups", "Questions to the provider about a batch, by outcome")
+	Turns              = counter("scc_delivery_turns", "People of a batch, by their state after it: accepted, skipped, refused, unclear or back in the queue")
+	Retries            = counter("scc_delivery_retries", "People put back into the queue, by cause")
+	ClosedAddresses    = counter("scc_addresses_closed", "Addresses that get no messages any more, by reason")
+	RescuedJobs        = counter("scc_jobs_rescued", "Jobs started again after the process that ran them died")
+	RestartedChains    = counter("scc_chains_restarted", "Send chains the timer had to start")
+	AICalls            = counter("scc_ai_calls", "AI calls by kind, model and outcome")
+	AITokens           = counter("scc_ai_tokens", "Tokens by kind, model and direction")
+	Recovered          = counter("scc_generations_recovered", "Generations continued after a crash: from a stored answer or with one more call")
+	ValkeyErrors       = counter("scc_valkey_errors", "Failed Valkey operations")
+
+	AICost = must(otel.Meter(scope).Float64Counter("scc_ai_cost_usd", metric.WithDescription("Price of the AI calls in dollars")))
+
+	WebhookDelay     = histogram("scc_webhook_delay_seconds", "Time from the provider's event to its arrival", 0.1, 0.5, 1, 5, 15, 60, 300, 1800, 3600)
+	ProviderDuration = histogram("scc_provider_duration_seconds", "Duration of provider requests by outcome", 0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10)
+
+	OpenDeliveries = must(otel.Meter(scope).Int64Gauge("scc_deliveries_open", metric.WithDescription("People without a final result, read from the database")))
+	OldestJob      = must(otel.Meter(scope).Float64Gauge("scc_oldest_job_seconds", metric.WithDescription("Age of the oldest job that could run, read from the database")))
+	// A moment instead of the time left, so that a dashboard counts down between two measurements.
+	PausedUntil     = must(otel.Meter(scope).Float64Gauge("scc_channel_paused_until_seconds", metric.WithDescription("Unix time at which the last pause of a channel ends, zero before the first one")))
+	ChannelFailures = must(otel.Meter(scope).Int64Gauge("scc_channel_failures", metric.WithDescription("Provider failures in a row on a channel")))
+)
+
+var counters []metric.Int64Counter
+
+func counter(name, description string) metric.Int64Counter {
+	c := must(otel.Meter(scope).Int64Counter(name, metric.WithDescription(description)))
+	counters = append(counters, c)
+	return c
+}
+
+// Announce makes every counter visible with zero, so that "never happened" differs from "not measured".
+func Announce(ctx context.Context) {
+	for _, c := range counters {
+		c.Add(ctx, 0)
+	}
+	AICost.Add(ctx, 0)
+}
+
+func histogram(name, description string, bounds ...float64) metric.Float64Histogram {
+	return must(otel.Meter(scope).Float64Histogram(name,
+		metric.WithDescription(description), metric.WithExplicitBucketBoundaries(bounds...)))
+}
+
+// must reports a wrong name, the only possible error. The instrument still works as a no-op.
+func must[T any](instrument T, err error) T {
+	if err != nil {
+		otel.Handle(err)
+	}
+	return instrument
+}
+
+// Count adds n with labels given as name and value pairs. Labels must have few possible values.
+func Count(ctx context.Context, c metric.Int64Counter, n int, labels ...string) {
+	if n == 0 {
+		return
+	}
+	c.Add(ctx, int64(n), Labels(labels...))
+}
+
+// Labels turns name and value pairs into the labels of a measurement.
+func Labels(pairs ...string) metric.MeasurementOption {
+	attributes := make([]attribute.KeyValue, 0, len(pairs)/2)
+	for i := 0; i+1 < len(pairs); i += 2 {
+		attributes = append(attributes, attribute.String(pairs[i], pairs[i+1]))
+	}
+	return metric.WithAttributes(attributes...)
+}
+// Package obs carries the shared fields of a unit of work to every span and log below it.
+package obs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+)
+
+const scope = "smart-campaign-composer"
+
+type (
+	fieldsKey struct{}
+	rootKey   struct{}
+)
+
+// Fields returns the shared fields of ctx. The telemetry processors read them.
+func Fields(ctx context.Context) []attribute.KeyValue {
+	fields, _ := ctx.Value(fieldsKey{}).([]attribute.KeyValue)
+	return fields
+}
+
+// With adds fields to the current span, to all child spans and to all logs of ctx.
+func With(ctx context.Context, fields ...attribute.KeyValue) context.Context {
+	trace.SpanFromContext(ctx).SetAttributes(fields...)
+	old := Fields(ctx)
+	merged := make([]attribute.KeyValue, 0, len(old)+len(fields))
+	for _, f := range old {
+		if !hasKey(fields, f.Key) {
+			merged = append(merged, f)
+		}
+	}
+	return context.WithValue(ctx, fieldsKey{}, append(merged, fields...))
+}
+
+// Tag adds fields to the logs and new spans of ctx, but not to the current span. It is for work on one
+// of several campaigns.
+func Tag(ctx context.Context, fields ...attribute.KeyValue) context.Context {
+	return context.WithValue(ctx, fieldsKey{}, Fields(With(withoutSpan(ctx), fields...)))
+}
+
+// Event writes one line of a campaign's story, once the change is committed.
+func Event(ctx context.Context, log *zap.Logger, name string, fields ...zap.Field) {
+	log.Info("campaign event", append([]zap.Field{Ctx(ctx), zap.String("event", name)}, fields...)...)
+}
+
+func hasKey(fields []attribute.KeyValue, key attribute.Key) bool {
+	for _, f := range fields {
+		if f.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+func Campaign(id fmt.Stringer) attribute.KeyValue   { return attribute.Stringer("campaign_id", id) }
+func Generation(id fmt.Stringer) attribute.KeyValue { return attribute.Stringer("generation_id", id) }
+func Batch(id fmt.Stringer) attribute.KeyValue      { return attribute.Stringer("batch_id", id) }
+func Job(id int64) attribute.KeyValue               { return attribute.Int64("job_id", id) }
+
+func Channel[T ~string](channel T) attribute.KeyValue {
+	return attribute.String("channel", string(channel))
+}
+
+// Start opens a span whose fields also reach its children and logs.
+func Start(ctx context.Context, name string, fields ...attribute.KeyValue) (context.Context, trace.Span) {
+	return otel.Tracer(scope).Start(Tag(ctx, fields...), name)
+}
+
+// withoutSpan keeps With from writing the new span's fields to its parent.
+func withoutSpan(ctx context.Context) context.Context {
+	return trace.ContextWithSpan(ctx, nil)
+}
+
+// StartRoot opens a span in its own trace and links it to the span of ctx. A zero traceID means a
+// random one.
+func StartRoot(
+	ctx context.Context, name string, traceID [16]byte, fields ...attribute.KeyValue,
+) (context.Context, trace.Span) {
+	options := []trace.SpanStartOption{trace.WithNewRoot()}
+	if parent := trace.SpanContextFromContext(ctx); parent.IsSampled() {
+		options = append(options, trace.WithLinks(trace.Link{SpanContext: parent}))
+	}
+	ctx = Tag(ctx, fields...)
+	started, span := otel.Tracer(scope).Start(
+		context.WithValue(ctx, rootKey{}, trace.TraceID(traceID)), name, options...)
+	// Spans below belong to this trace; the request to start a root must not reach them.
+	return context.WithValue(started, rootKey{}, nil), span
+}
+
+// RootRequest tells the sampler and the ID generator that StartRoot is opening this span.
+func RootRequest(ctx context.Context) (traceID trace.TraceID, isRoot bool) {
+	traceID, isRoot = ctx.Value(rootKey{}).(trace.TraceID)
+	return traceID, isRoot
+}
+
+// LinkToTrace links the current span to a trace known only by its ID, such as a batch.
+func LinkToTrace(ctx context.Context, traceID [16]byte) {
+	trace.SpanFromContext(ctx).AddLink(trace.Link{SpanContext: trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: traceID, SpanID: trace.SpanID(traceID[8:]), TraceFlags: trace.FlagsSampled,
+	})})
+}
+
+// expected is implemented by errors that are a normal answer, such as a conflict.
+type expected interface{ IsExpected() bool }

@@ -1,0 +1,1016 @@
+=== api/sse
+---
+order: 4
+title: sse
+description: Intercept Server-Sent Events.
+keywords:
+  - sse
+  - event
+  - server
+  - handler
+  - api
+---
+
+The `sse` function is a subset of the [`http`](/api/http) namespace that helps you create request handlers to intercept Server-Sent Events.
+
+## Call signature
+
+```ts
+import { sse } from 'msw/sse'
+
+sse('/stream', ({ client }) => {
+  client.send({ data: 'hello' })
+})
+```
+
+## Resolver argument
+
+In addition to all the arguments exposed by the [`http`](/api/http#resolver-argument) namespace, the `sse` handler has the following response resolver properties:
+
+| Name     | Type                                              | Description                                               |
+| -------- | ------------------------------------------------- | --------------------------------------------------------- |
+| `client` | [`ServerSentEventClient`](#serversenteventclient) | Representation of the intercepted `EventSource` instance. |
+| `server` | [`ServerSentEventServer`](#serversenteventserver) | Actual server connection object.                          |
+
+## `ServerSentEventClient`
+
+The `ServerSentEventClient` object represents the intercepted `EventSource` instance. You use this object to send mock messages to the client, close or error the underlying connection.
+
+### `.send(payload)`
+
+- `payload`
+  - `id`, `string` (Optional), a custom event ID.
+  - `data`, `string`, the sent data of this event.
+  - `event`, `string` (Optional), a custom event type.
+  - `retry`, `number` (Optional), a custom reconnection time. If this option is provided, no other properties must be set on the `payload` argument.
+
+Sends a mocked event to the client.
+
+```ts
+// Send a default "message" event.
+client.send({ data: 'hello world' })
+
+// Send a custom "greeting" event.
+client.send({
+	event: 'greeting',
+  data: 'Hello, John!',
+})
+
+// Send an event with a custom ID.
+client.send({
+	id: 'abc-123',
+	event: 'greeting',
+  data: 'Hello, John!',
+})
+```
+
+### `.error()`
+
+Errors the underlying HTTP connection.
+
+```ts
+client.error()
+```
+
+### `.close()`
+
+Gracefully closes the underlying HTTP connection.
+
+```ts
+client.close()
+```
+
+## `ServerSentEventServer`
+
+The `ServerSentEventClient` object represents a connection to the actual server. Use it to establish that connection and listen to the received events from the server.
+
+### `.connect()`
+
+Establishes connection to the actual server.
+
+```ts
+const source = server.connect()
+```
+
+Returns an [`EventSource`](https://developer.mozilla.org/en-US/docs/Web/API/EventSource) instance representing the actual server connection. Use it to listen to the events sent from the server or close the connection:
+
+```ts
+const source = server.connect()
+
+source.addEventListener('message', (event) => {
+  console.log('Received event from the server:', event)
+})
+
+// Close the actual server connection.
+source.close()
+```
+
+> Once connected, all server events are forwarded to the client by default. Call `event.preventDefault()` on a server event to prevent it from being forwarded.
+
+## Related materials
+
+<PageCard
+  icon="NodejsIcon"
+  url="/docs/http/"
+  title="Mocking HTTP"
+  description="Learn about intercepting HTTP requests."
+/>
+=== docs/limitations
+---
+order: 4
+title: Limitations
+---
+
+## Browser limitations
+
+This library uses the Service Worker API to intercept requests in the browser. Any limitations of that API or any limitations of its implementation in individual browsers are transitively inherited by MSW. We cannot address those as they are outside of the library's scope.
+
+### XMLHttpRequest: progress events
+
+The Service Worker API translates all outgoing requests on the page to Fetch API requests. Those, sadly, do not have a concept of request progress and so the related progress and upload progress events _will not be dispatched_ on the intercepted XMLHttpRequest.
+
+There is, however, a workaround you can employ by using the `XMLHttpRequestInterceptor` directly, which taps into `XMLHttpRequest` mocking before the Service Worker and supports the progress event. Find a recipe on how to do that below:
+
+<PageCard
+  icon="solid/BeakerIcon"
+  url="/guides/recipes/xmlhttprequest-progress-events"
+  title="XMLHttpRequest progress events"
+  description="Support progress events on XMLHttpRequest."
+/>
+
+### Firefox: `fetch` event for `XMLHttpRequest`
+
+Firefox does not notify the worker when an `XMLHttpRequest` happens on the page. This means that the worker and, as a result, this library, do not know when such requests occur. Even if you have a matching request handler for the request, it won't be matched and the mocked response won't be sent if it's an `XMLHttpRequest`.
+
+Mock Service Worker positions itself as a development tool, which means we cannot guarantee 100% compatibility with all modern browsers. In the end, each browser may have its discrepancies in how the Service Worker API is implemented, which we also cannot account for.
+
+## Node.js limitations
+
+### Direct network connections
+
+Due to technical limitations, MSW cannot intercept requests performed via direct `net.connect()`/`net.createConnection()` calls. Most request libraries in Node.js rely on `http.ClientRequest` to perform requests, which is what MSW intercepts. However, certain libraries, like [Undici](https://github.com/nodejs/undici), tap directly into the `node:net` module to perform requests, and those will not be visible to MSW.
+=== docs/migrations/2.x-to-3.x
+---
+order: 1
+title: '2.x → 3.x'
+slug: migrations/2.x-to-3.x
+description: Migration guidelines for version 3.0.
+outline: [2, 3]
+---
+
+## About the release
+
+Version 3.0 restructures the package entrypoints, makes GraphQL mocking link-first, and unifies the handling of unhandled requests and WebSocket connections. This guide will help you migrate your application to version 3.0. **We highly recommend you read it from start to finish.**
+
+> Make sure to read the official announcement for this release if you've missed it!
+
+<PageCard
+  icon="solid/NewspaperIcon"
+  url="/blog/introducing-msw-3.0"
+  title="Introducing MSW 3.0"
+  description="Official announcement post."
+/>
+
+## Codemods
+
+- [Codemods to migrate](https://app.codemod.com/registry/@mswjs/v3)
+
+## Installation
+
+```bash
+npm install msw@latest
+```
+
+## Breaking changes
+
+### Environment
+
+#### Node.js version
+
+**This release sets the minimal supported Node.js version to 22.0.0.**
+
+::: warning
+  **Node.js versions prior to Node.js 22 are no longer supported.** To use the
+  next versions of MSW, please migrate to Node.js 22 or higher.
+:::
+
+### Imports
+
+The request and event handlers, as well as the utility functions, are now exported from designated entrypoints of the `msw` package instead of its root.
+
+**Before:**
+
+```js
+import {
+  http,
+  HttpResponse,
+  graphql,
+  ws,
+  sse,
+  delay,
+  bypass,
+  passthrough,
+} from 'msw'
+```
+
+**After:**
+
+```js /msw\/http/ /msw\/graphql/ /msw\/ws/ /msw\/sse/ /msw\/utils\/delay/ /msw\/utils\/bypass/ /msw\/utils\/passthrough/
+import { http, HttpResponse } from 'msw/http'
+import { graphql } from 'msw/graphql'
+import { ws } from 'msw/ws'
+import { sse } from 'msw/sse'
+import { delay } from 'msw/utils/delay'
+import { bypass } from 'msw/utils/bypass'
+import { passthrough } from 'msw/utils/passthrough'
+```
+
+Use this table to find the new entrypoint for each export:
+
+| Export                 | 2.x   | 3.x                                 |
+| ---------------------- | ----- | ----------------------------------- |
+| `http`, `HttpResponse` | `msw` | `msw/http`                          |
+| `graphql`              | `msw` | `msw/graphql`                       |
+| `ws`                   | `msw` | `msw/ws`                            |
+| `sse`                  | `msw` | `msw/sse`                           |
+| `delay`                | `msw` | `msw/utils/delay`                   |
+| `bypass`               | `msw` | `msw/utils/bypass`                  |
+| `passthrough`          | `msw` | `msw/utils/passthrough`             |
+| `isCommonAssetRequest` | `msw` | `msw/utils/is-common-asset-request` |
+
+The `setupWorker` and `setupServer` functions are still exported from `msw/browser` and `msw/node` respectively.
+
+### GraphQL
+
+#### Link-first mocking
+
+GraphQL mocking is now _link-first_. The `graphql.query()`, `graphql.mutation()`, and `graphql.operation()` methods have been removed from the `graphql` namespace.
+
+**Before:**
+
+```js
+import { graphql, HttpResponse } from 'msw'
+
+export const handlers = [
+  graphql.query('GetUser', () => {
+    return HttpResponse.json({
+      data: {
+        user: { name: 'John' },
+      },
+    })
+  }),
+]
+```
+
+**After:**
+
+Create a [GraphQL link](/api/graphql#graphql-link-url) for the endpoint you wish to mock via `graphql.link()` and define the operation handlers on that link instead.
+
+```js /graphql.link/ {4,7}
+import { HttpResponse } from 'msw/http'
+import { graphql } from 'msw/graphql'
+
+const api = graphql.link('https://api.example.com/graphql')
+
+export const handlers = [
+  api.query('GetUser', () => {
+    return HttpResponse.json({
+      data: {
+        user: { name: 'John' },
+      },
+    })
+  }),
+]
+```
+
+> If your application talks to a single GraphQL endpoint, use its URL (relative or absolute) as the link. You can also use wildcards and regular expressions as the `url` argument of the link.
+
+<PageCard
+  icon="CubeTransparentIcon"
+  url="/api/graphql"
+  title="graphql"
+  description="API reference for the `graphql` namespace."
+/>
+
+### `onUnhandledRequest`
+
+The `onUnhandledRequest` option of `worker.start()` and `server.listen()` has been renamed to `onUnhandledFrame`. It now applies to any unhandled _network frame_, which includes both requests and WebSocket connections.
+
+**Before:**
+
+```js
+server.listen({
+  onUnhandledRequest: 'error',
+})
+```
+
+**After:**
+
+```js /onUnhandledFrame/
+server.listen({
+  onUnhandledFrame: 'error',
+})
+```
+
+#### Custom callback
+
+The custom callback no longer receives the `request` and `print` arguments. Instead, it receives a single object argument with the unhandled `frame` and the `defaults` strategies.
+
+**Before:**
+
+```js
+server.listen({
+  onUnhandledRequest(request, print) {
+    if (request.url.includes('cdn.com')) {
+      return
+    }
+
+    print.warning()
+  },
+})
+```
+
+**After:**
+
+Check the `frame` instance to narrow down the frame type before accessing its data. Call the corresponding method on `defaults` to fall back to one of the built-in strategies.
+
+```js /frame/ /defaults/ {5-7,9}
+import { HttpNetworkFrame } from 'msw/experimental'
+
+server.listen({
+  onUnhandledFrame({ frame, defaults }) {
+    if (frame instanceof HttpNetworkFrame && frame.data.request.url.includes('cdn.com')) {
+      return
+    }
+
+    defaults.warn()
+  },
+})
+```
+
+> Learn more about the [`onUnhandledFrame`](/api/setup-server/listen#onunhandledframe) option.
+
+### Life-cycle events
+
+#### `connection` event
+
+The `connection` life-cycle event has been renamed to `websocket:connection`.
+
+**Before:**
+
+```js
+server.events.on('connection', listener)
+```
+
+**After:**
+
+```js /websocket:connection/
+server.events.on('websocket:connection', listener)
+```
+
+#### `LifeCycleEventsMap` type
+
+The `LifeCycleEventsMap` type is no longer exported from `msw`. Life-cycle events are now described by two separate event maps, one per network protocol, both exported from `msw/experimental`:
+
+- `HttpNetworkFrameEventMap`, which describes the `request:*`, `response:*`, and `unhandledException` events;
+- `WebSocketNetworkFrameEventMap`, which describes the `websocket:connection`, `websocket:error`, and `graphql:subscription` events.
+
+The `events` object on `server` and `worker` is typed as the intersection of these two maps.
+
+**Before:**
+
+```ts
+import type { LifeCycleEventsMap } from 'msw'
+
+type RequestStartArgs = LifeCycleEventsMap['request:start']
+```
+
+**After:**
+
+```ts /HttpNetworkFrameEventMap/ /WebSocketNetworkFrameEventMap/
+import type {
+  HttpNetworkFrameEventMap,
+  WebSocketNetworkFrameEventMap,
+} from 'msw/experimental'
+
+type RequestStartEvent = HttpNetworkFrameEventMap['request:start']
+type ConnectionEvent = WebSocketNetworkFrameEventMap['websocket:connection']
+```
+
+Note that the shape of the map values has changed as well. In 2.x, each key mapped to a tuple of listener arguments. In 3.x, each key maps to an event class whose data (e.g. `request`, `requestId`, `response`) is exposed as instance properties. Existing listeners that destructure these properties keep working without changes.
+
+### `worker.stop()`
+
+The `worker.stop()` method now returns a `Promise<void>` that resolves once the request interception has been disabled for the current client. Make sure to await it.
+
+**Before:**
+
+```js
+worker.stop()
+```
+
+**After:**
+
+```js /await/
+await worker.stop()
+```
+
+### Guarded enable/disable network transitions
+
+Calling `server.listen()` or `worker.start()` when the respective server/worker instance is already started will throw. The same is true for stopping an already stopped server/worker. These guards are in place to guarantee proper side effect management for the network instance powering `setupServer()` and `setupWorker()` in v3.0.
+
+This change only breaks test setups using full parallelization with the isolation turned off, where the same network instance is shared across multiple unisolated test files. For those cases, you can guard the respective calls based on the `readyState` of the network instance:
+
+```js {5,11} /NetworkReadyState/
+import { NetworkReadyState } from 'msw/experimental'
+import { server } from '../mocks/node'
+
+beforeAll(() => {
+  if (server.readyState === NetworkReadyState.DISABLED) {
+    server.listen()
+  }
+})
+
+afterAll(() => {
+  if (server.readyState === NetworkReadyState.ENABLED) {
+    server.close()
+  }
+})
+````
+
+### `handleRequest()`
+
+The `handleRequest` function is no longer exported from the root `msw` module. It was a low-level utility that required you to provide the request ID, resolution options, and a life-cycle event emitter alongside the request and the handlers.
+
+Use the [`getResponse()`](/api/get-response) function instead. It accepts a list of request handlers and a request, and resolves that request to a mocked response (if any). It is much simpler.
+
+**Before:**
+
+```js
+import { handleRequest } from 'msw'
+
+const response = await handleRequest(
+  request,
+  requestId,
+  handlers,
+  options,
+  emitter,
+)
+```
+
+**After:**
+
+```js /getResponse/
+import { getResponse } from 'msw'
+
+const response = await getResponse(handlers, request)
+```
+
+If you relied on `handleRequest` to build a custom request interception layer, consider the experimental [`defineNetwork()`](/api/experimental/define-network) API to define a custom network instead.
+
+## New API
+
+In addition to the breaking changes, this release introduces a list of new APIs.
+
+### GraphQL subscriptions
+
+Building on top of the WebSocket interception, MSW now supports mocking GraphQL subscriptions. Use the `.subscription()` method on a GraphQL link to intercept a subscription and publish data to the subscribers via the `subscription` object exposed on the response resolver.
+
+```js /subscription/ {6-13}
+import { graphql } from 'msw/graphql'
+
+const api = graphql.link('https://api.example.com/graphql')
+
+export const handlers = [
+  api.subscription('OnCreateMessage', ({ subscription }) => {
+    subscription.publish({
+      data: {
+        messageCreated: {
+          content: 'Welcome, subscriptions!',
+        },
+      },
+    })
+  }),
+]
+```
+
+### `websocket:error` life-cycle event
+
+A new `websocket:error` life-cycle event is emitted whenever an intercepted WebSocket connection errors. This includes both the initial connection errors and the errors that happen after the connection has been established.
+
+```js /websocket:error/
+server.events.on('websocket:error', ({ url, protocols, error }) => {
+  console.log('WebSocket connection to %s errored!', url.href)
+  console.error(error)
+})
+```
+
+<PageCard
+  icon="CubeTransparentIcon"
+  url="/api/life-cycle-events#websocket-error"
+  title="websocket:error"
+  description="API reference for the `websocket:error` life-cycle event."
+/>
+
+### Vite plugin
+
+MSW now ships a designated Vite plugin under `msw/vite`. The plugin serves the worker script for you, so you no longer have to copy the `mockServiceWorker.js` script into your public directory.
+
+```js /msw\/vite/ {2,5}
+import { defineConfig } from 'vite'
+import { msw } from 'msw/vite'
+
+export default defineConfig({
+  plugins: [msw()],
+})
+```
+
+The plugin also provides a preconfigured `network` instance via the `virtual:msw` module, which you can use to enable mocking in your application.
+
+```js /virtual:msw/ {2,5-6}
+if (import.meta.env.DEV) {
+  const { network } = await import('virtual:msw')
+  const { handlers } = await import('./mocks/handlers')
+
+  network.configure({ handlers })
+  await network.enable()
+}
+```
+
+<PageCard
+  icon="CommandLineIcon"
+  url="/guides/integrations/vite"
+  title="Vite integration"
+  description="Integrate Mock Service Worker with Vite using the msw/vite plugin."
+/>
+=== docs/sse/index
+---
+order: -1
+standalone: true
+title: Introduction
+displayTitle: Mocking Server-Sent Events
+description: Intercept and mock Server-Sent Events (SSE).
+keywords:
+  - sse
+  - server-sent events
+  - eventsource
+  - mock
+  - intercept
+  - api
+---
+
+Mock Service Worker ships with a first-class API for intercepting and mocking [Server-Sent Events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events) (SSE) via the `sse` namespace provided by the library:
+
+```ts
+import { sse } from 'msw/sse'
+```
+
+<PageCard
+  icon="CubeTransparentIcon"
+  url="/api/sse"
+  title="sse"
+  description="API reference for the `sse` namespace."
+/>
+
+::: warning
+The `EventSource` API isn't currently supported in Node.js, limiting the SSE interception to the browser.
+:::
+
+## Difference from `http`
+
+The stream of server events is still a regular HTTP connection, which means you can intercept and mock with the `http` namespace as you would any other HTTP request:
+
+```ts {5-10} /stream/2,3
+import { http } from 'msw/http'
+
+export const handlers = [
+  http.get('/stream', ({ request }) => {
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: Hello World\n\n'))
+        controller.close()
+      },
+    })
+
+    return new Response(stream, {
+      headers: {
+        connection: 'keep-alive',
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache',
+      },
+    })
+  }),
+]
+```
+
+Handling SSE via the `http` namespace, however, has a number of disadvantages:
+
+- You have to manually construct the stream;
+- You have to encode sent messages and make sure they adhere to the standard;
+
+In comparison, the `sse` namespace provides you a type-safe, high-level experience of working with SSE:
+
+```ts {5,8} /sse/
+import { sse } from 'msw/sse'
+
+export const handlers = [
+  sse<{ message: string }>('/stream', ({ client }) => {
+    client.send({ data: 'hello world' })
+
+    queueMicrotask(() => {
+      client.close()
+    })
+  }),
+]
+```
+
+The implementation details of the communication, such as managing the stream and queuing messages, are abstracted away, allowing you to focus on describing the network behavior you want. The `sse` namespace also enables additional features otherwise unavailable when working with `EventSource` directly, such as forwarding of the original server events with ambiguous names.
+
+## Next steps
+
+The following sections will guide you through everything you need to know about intercepting and mocking Server-Sent Events:
+
+<PageCard
+  icon="solid/CloudArrowDownIcon"
+  url="/docs/sse/intercepting-sources/"
+  title="Intercepting sources"
+  description="Intercepting and handling event sources."
+/>
+
+<PageCard
+  icon="solid/CloudArrowDownIcon"
+  url="/docs/sse/server-events/"
+  title="Server events"
+  description="Mocking Server-Sent Events."
+/>
+=== docs/sse/intercepting-sources/index
+---
+order: 2
+title: Intercepting sources
+description: Intercepting and handling event sources.
+---
+
+You can intercept any `EventSource` in your application by defining a request handler for it using the `sse` namespace. For example, consider this event source:
+
+```ts
+new EventSource('https://api.example.com/events')
+```
+
+Intercept it by its URL and start handling the connection:
+
+```ts
+import { sse } from 'msw/sse'
+
+export const handlers = [
+  sse('https://api.example.com/events', ({ request, client, server }) => {
+    client.send({ data: 'hello world' })
+  }),
+]
+```
+
+## Predicate
+
+You can use the same predicate types for Server-Sent Events as you would use for [HTTP requests](/docs/http/intercepting-requests/#predicate), which includes:
+
+- Relative URLs;
+- Absolute URLs;
+- Regular expressions.
+
+For example, here's how you can intercept an `EventSource` to a remote server with a dynamic path segment `id`:
+
+```ts /:id/1#g /id/2#g
+sse('https://api.example.com/events/:id', ({ params }) => {
+  console.log(params.id)
+})
+```
+
+## Response resolver
+
+The following properties are available on the response resolver object argument for the `sse` handler:
+
+| Property    | Type                                                                  | Description                                                                                   |
+| ----------- | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `client`    | `ServerSentEventClient`                                               | Intercepted `EventSource` client connection object.                                           |
+| `server`    | `ServerSentEventServer`                                               | Actual `EventSource` server connection object.                                                |
+| `request`   | [`Request`](https://developer.mozilla.org/en-US/docs/Web/API/Request) | Fetch API representation of the intercepted request.                                          |
+| `requestId` | `string`                                                              | UUID representing the intercepted request.                                                    |
+| `params`    | `Record<string, string \| string[]>`                                  | Request [path parameters](/docs/http/intercepting-requests/path-parameters) (e.g. `:userId`). |
+| `cookies`   | `Record<string, string>`                                              | Parsed [request cookies](/docs/http/intercepting-requests/cookies).                           |
+| [`finalize`](/api/finalize)  | `Function` | A function to schedule cleanup after the handler completion. |
+
+## Related materials
+
+Much like Server-Sent Events utilize HTTP, working with the `sse` namespace has a significant overlap with the `http` namespace. We highly recommend getting yourself familiar with intercepting HTTP requests with MSW since that will answer a lot of questions you might have around Server-Sent Events.
+
+<PageCard
+  icon="solid/ServerIcon"
+  url="/docs/http/intercepting-requests/"
+  title="Intercepting requests"
+  description="Learn how to intercept outgoing requests."
+/>
+
+## Next steps
+
+Now that you know how to intercept `EventSource` connections, it's time to learn more about handling them (sending mock events, connecting to the real server, etc).
+
+<PageCard
+  icon="solid/CloudArrowDownIcon"
+  url="/docs/sse/server-events/"
+  title="Server events"
+  description="Mocking Server-Sent Events."
+/>
+=== docs/sse/server-events/closing-the-connection
+---
+order: 5
+title: Closing the connection
+description: Mocking SSE connection closure.
+keywords:
+  - sse
+  - close
+  - connection
+  - mock
+---
+
+You can close the intercepted client connection by calling `client.close()` at any time in your request handler.
+
+```ts {2}
+sse('/stream', ({ client }) => {
+  client.close()
+})
+```
+
+Unlike [`client.error()`](/docs/sse/server-events/erroring-the-connection), calling `client.close()` produces a _graceful_ connection closure and will not emit the `error` event on the underlying `EventSource` instance.
+=== docs/sse/server-events/erroring-the-connection
+---
+order: 4
+title: Erroring the connection
+description: Mocking SSE connection error.
+keywords:
+  - sse
+  - error
+  - abort
+  - connection
+  - mock
+---
+
+You can error the intercepted client connection by calling `client.error()` in your request handler:
+
+```ts {2}
+sse('/stream', ({ client }) => {
+  client.error()
+})
+```
+
+> Client connection errors do not accept the closure reason.
+
+Unlike [`client.close()`](/docs/sse/server-events/closing-the-connection), calling `client.error()` aborts the connection, which will dispatch the `error` event on the underlying `EventSource` instance.
+=== docs/sse/server-events/establishing-server-connection
+---
+order: 6
+title: Establishing server connection
+keywords:
+  - sse
+  - connect
+  - server
+  - bypass
+  - patch
+---
+
+Similar to the [WebSocket API](/docs/websocket/server-events/establishing-server-connection), you can establish an actual connection to the server by calling `server.connect()`:
+
+```ts {2} /server/
+sse('/stream', ({ server }) => {
+  const source = server.connect()
+})
+```
+
+The result of calling `server.connect()` is an [`EventSource`](https://developer.mozilla.org/en-US/docs/Web/API/EventSource) instance that you can use to listen to and handle the events received from the actual production server.
+
+## Event forwarding
+
+By default, all server events are forwarded to the client. That means that calling `server.connect()` turns your request handler into a _transparent proxy_. You can use that to inspect the incoming server traffic and react to it, e.g. by emitting WebSocket events.
+
+```ts {12-18}
+import { ws } from 'msw/ws'
+import { sse } from 'msw/sse'
+
+const chat = ws.link('https://api.example.com/chat')
+
+export const handlers = [
+  chat.addEventListener('connection', () => {}),
+
+  sse('/stream', ({ server }) => {
+    const source = server.connect()
+
+    source.addEventListener('message', (event) => {
+      // If the actual server sends a certain event,
+      // broadcast mock data on the WebSocket connection.
+      if (event.data === 'hello') {
+        chat.broadcast('Hello from the server!')
+      }
+    })
+  }),
+]
+```
+
+You can opt out of the default server-to-client event forwarding by calling `event.preventDefault()` on the received server event. For example, here's how you can prevent a server event with a particular payload and send another, mocked payload to the client instead:
+
+```ts {5-8} /client/#g
+sse('/stream', ({ server, client }) => {
+  const source = server.connect()
+
+  source.addEventListener('message', (event) => {
+    if (event.data === 'hello') {
+      event.preventDefault()
+      client.send({ data: 'Hello from the mock!' })
+    }
+  })
+})
+```
+
+> Preventing the default prevents the event forwarding for all events: `open`, `message`, and `error`.
+=== docs/sse/server-events/index
+---
+order: 3
+title: Server events
+keywords:
+  - sse
+  - mock
+  - event
+  - payload
+---
+
+Mocks must resemble actual usage. That is a core philosophy when it comes to designing APIs in MSW. While Server-Sent Events are consumed via the `EventSource` standard API, there is no standard way of defining such events from the server. Because of that, MSW takes the liberty of designing a custom API that remains standards-based while providing a type-safe and ergonomic way of working with Server-Sent Events.
+
+## Event object
+
+A server event is an object of the following shape:
+
+| Property | Type                | Description        |
+| -------- | ------------------- | ------------------ |
+| `id`     | `string` (Optional) | Custom event ID.   |
+| `data`   | `string`            | Event payload.     |
+| `event`  | `string` (Optional) | Custom event name. |
+| `retry`  | `number` (Optional) | Reconnection time. |
+
+## Sending events
+
+To send a mock server-sent event, call `client.send()` and provide it with the [event object](#event-object):
+
+```ts {2} /client/#g
+sse('/stream', ({ client }) => {
+  client.send({ data: 'hello world' })
+})
+```
+
+Creating this request handler will send the "hello world" event to the `EventSource` matching the handler's predicate (`/stream`):
+
+::: code-group
+
+```ts [app.js]
+const source = new EventSource('/stream')
+
+event.addEventListener('message', (event) => {
+  console.log(event.data) // "hello world"
+})
+```
+
+:::
+
+## Next steps
+
+Explore what you can do with the `sse` API on the following pages:
+
+<PageCard
+  icon="solid/CloudArrowDownIcon"
+  url="/docs/sse/server-events/message-events"
+  title="Message events"
+  description="Mocking server message events."
+/>
+
+<PageCard
+  icon="solid/CloudArrowDownIcon"
+  url="/docs/sse/server-events/custom-events"
+  title="Custom events"
+  description="Mocking custom server events."
+/>
+
+<PageCard
+  icon="solid/CloudArrowDownIcon"
+  url="/docs/sse/server-events/retry"
+  title="Retry"
+  description="Mocking the reconnection time."
+/>
+=== docs/sse/server-events/message-events
+---
+order: 1
+title: Message events
+description: Mocking server message events.
+keywords:
+  - sse
+  - message
+  - default
+  - payload
+---
+
+You can send a mock message event to the client by calling `client.send()` and providing it with the message data:
+
+```ts {5}
+import { sse } from 'msw/sse'
+
+export const handlers = [
+  sse('/stream', ({ client }) => {
+    client.send({ data: 'hello world' })
+  }),
+]
+```
+
+> Providing an explicit `event: 'message'` has no effect and is equivalent to not providing the `event` property at all.
+
+This will result in the following message received by the client:
+
+```
+data:hello world
+
+```
+
+## Payload
+
+You can send any serializable payload as the message data. For example, you can send JSON:
+
+```ts {2-7}
+client.send({
+  data: {
+    user: {
+      id: 'abc-123',
+      name: 'John',
+    },
+  },
+})
+```
+
+## Custom event ID
+
+You can attach a [custom ID field](https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation) to the sent message event by providing the `id` property alongside the sent event:
+
+```ts {2}
+client.send({
+  id: '1',
+  data: 'hello world',
+})
+```
+
+```
+id:1
+data:hello world
+
+```
+
+> Note: the event ID must be a string.
+
+## TypeScript
+
+You can annotate the data type of the message event by providing a type argument object to the `sse` function and including the `message` key in it:
+
+```ts /{ message: 'hello world' }/
+sse<{ message: 'hello world' }>('/stream', ({ client }) => {
+  client.send({ data: 'hello world' }) // ✅
+  client.send({ data: 'goodbye cosmos' }) // ❌
+})
+```
+=== docs/sse/server-events/retry
+---
+order: 3
+title: Retry
+description: Mocking the reconnection time.
+keywords:
+  - sse
+  - retry
+  - reconnect
+  - time
+  - failure
+---
+
+You can mock the reconnection time instruction from the server by sending the [`retry`](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events#retry) message to the client. The value of the `retry` key will control the reconnection time if the underlying connection is lost.
+
+```ts {5}
+import { sse } from 'msw/sse'
+
+export const handlers = [
+  sse('/stream', ({ client }) => {
+    client.send({ retry: 1000 })
+  }),
+]
+```
+
+::: warning
+  If present, the `retry` key must be the only key on the object provided to
+  `client.send()`. All the other keys will be ignored.
+:::
+
+This will result in the following message received by the client:
+
+```
+retry:1000
+
+```

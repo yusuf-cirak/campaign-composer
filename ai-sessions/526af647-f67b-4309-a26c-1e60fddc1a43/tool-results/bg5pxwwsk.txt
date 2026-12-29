@@ -1,0 +1,1139 @@
+package httpapi
+
+import (
+	"errors"
+
+	"github.com/gofiber/fiber/v3"
+
+	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/domain"
+)
+
+const keyHeader = "Idempotency-Key"
+
+type createRequest struct {
+	Prompt string `json:"prompt"`
+}
+
+type versionRequest struct {
+	Version int64 `json:"version"`
+}
+
+type instructionRequest struct {
+	Version     int64  `json:"version"`
+	Instruction string `json:"instruction"`
+}
+
+type retryRequest struct {
+	Run int `json:"run"`
+}
+
+func (s *server) routeCampaigns(api fiber.Router) {
+	api.Post("/campaigns", s.create)
+	api.Get("/campaigns", s.list)
+	api.Get("/campaigns/:id", s.get)
+	api.Get("/campaigns/:id/events", s.events)
+	api.Post("/campaigns/:id/acknowledge-unsupported", s.acknowledge)
+	api.Post("/campaigns/:id/audience/revise", s.reviseAudience)
+	api.Post("/campaigns/:id/content/generate", s.generateTexts)
+	api.Post("/campaigns/:id/content/:channel/revise", s.reviseText)
+	api.Post("/campaigns/:id/generations/:generation/retry", s.retry)
+}
+
+// decode reads a JSON body. The library's error repeats parts of the body, so it is dropped.
+func decode[T any](c fiber.Ctx) (T, error) {
+	var body T
+	if err := c.App().Config().JSONDecoder(c.Body(), &body); err != nil {
+		return body, domain.ErrInvalidRequest
+	}
+	return body, nil
+}
+
+// target reads whose campaign a request is about. An ID that cannot exist is simply not found.
+func target(c fiber.Ctx) (domain.OwnerID, domain.CampaignID, error) {
+	visitor, isKnown := owner(c)
+	id, err := domain.ParseCampaignID(c.Params("id"))
+	if !isKnown || err != nil {
+		return visitor, id, domain.ErrNotFound
+	}
+	return visitor, id, nil
+}
+
+// answer sends the state after the change, read again from the database.
+func (s *server) answer(c fiber.Ctx, visitor domain.OwnerID, id domain.CampaignID) error {
+	snapshot, err := s.Campaigns.Get(c.Context(), visitor, id)
+	if err != nil {
+		return err
+	}
+	return c.JSON(s.view(snapshot))
+}
+
+func (s *server) create(c fiber.Ctx) error {
+	id, err := domain.ParseCampaignID(c.Get(keyHeader))
+	if err != nil {
+		return domain.ErrInvalidRequest
+	}
+	body, err := decode[createRequest](c)
+	if err != nil {
+		return err
+	}
+	visitor := ensureOwner(c)
+	if err := s.Composer.Create(c.Context(), visitor, id, body.Prompt); err != nil {
+		return err
+	}
+	return s.answer(c, visitor, id)
+}
+
+func (s *server) list(c fiber.Ctx) error {
+	visitor, isKnown := owner(c)
+	if !isKnown {
+		return c.JSON([]summaryResponse{})
+	}
+	list, err := s.Campaigns.List(c.Context(), visitor)
+	if err != nil {
+		return err
+	}
+	return c.JSON(summaries(list))
+}
+
+func (s *server) get(c fiber.Ctx) error {
+	visitor, id, err := target(c)
+	if err != nil {
+		return err
+	}
+	return s.answer(c, visitor, id)
+}
+
+// aiRequest reads what every request that may start an AI call carries.
+func aiRequest(c fiber.Ctx, version int64) (composer.Request, error) {
+	visitor, id, err := target(c)
+	if err != nil {
+		return composer.Request{}, err
+	}
+	key, err := domain.ParseGenerationID(c.Get(keyHeader))
+	if err != nil {
+		return composer.Request{}, domain.ErrInvalidRequest
+	}
+	return composer.Request{Owner: visitor, Campaign: id, Key: key, Version: version}, nil
+}
+
+func (s *server) acknowledge(c fiber.Ctx) error {
+	body, err := decode[versionRequest](c)
+	if err != nil {
+		return err
+	}
+	request, err := aiRequest(c, body.Version)
+	if err != nil {
+		return err
+	}
+	if err := s.Composer.Acknowledge(c.Context(), request); err != nil {
+		return err
+	}
+	return s.answer(c, request.Owner, request.Campaign)
+}
+
+func (s *server) generateTexts(c fiber.Ctx) error {
+	body, err := decode[versionRequest](c)
+	if err != nil {
+		return err
+	}
+	request, err := aiRequest(c, body.Version)
+	if err != nil {
+		return err
+	}
+	if err := s.Composer.GenerateTexts(c.Context(), request); err != nil {
+		return err
+	}
+	return s.answer(c, request.Owner, request.Campaign)
+}
+
+func (s *server) reviseAudience(c fiber.Ctx) error {
+	body, err := decode[instructionRequest](c)
+	if err != nil {
+		return err
+	}
+	request, err := aiRequest(c, body.Version)
+	if err != nil {
+		return err
+	}
+	if err := s.Composer.ReviseAudience(c.Context(), request, body.Instruction); err != nil {
+		return err
+	}
+	return s.answer(c, request.Owner, request.Campaign)
+}
+
+func (s *server) reviseText(c fiber.Ctx) error {
+	channel, channelErr := domain.ParseChannel(c.Params("channel"))
+	body, bodyErr := decode[instructionRequest](c)
+	if err := errors.Join(channelErr, bodyErr); err != nil {
+		return err
+	}
+	request, err := aiRequest(c, body.Version)
+	if err != nil {
+		return err
+	}
+	if err := s.Composer.ReviseText(c.Context(), request, channel, body.Instruction); err != nil {
+		return err
+	}
+	return s.answer(c, request.Owner, request.Campaign)
+}
+
+func (s *server) retry(c fiber.Ctx) error {
+	visitor, id, err := target(c)
+	if err != nil {
+		return err
+	}
+	generation, err := domain.ParseGenerationID(c.Params("generation"))
+	if err != nil {
+		return domain.ErrNotFound
+	}
+	body, err := decode[retryRequest](c)
+	if err != nil {
+		return err
+	}
+	if err := s.Composer.Retry(c.Context(), visitor, id, generation, body.Run); err != nil {
+		return err
+	}
+	return s.answer(c, visitor, id)
+}
+// Package httpapi turns HTTP requests into use case calls.
+package httpapi
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"strings"
+	"time"
+
+	otelfiber "github.com/gofiber/contrib/v3/otel"
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/recover"
+	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/application/campaign"
+	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+const (
+	maxWebhookBody = 1 << 20
+	maxAPIBody     = 64 << 10
+	codeKey        = "error_code"
+)
+
+// Options are the parts the routes need.
+type Options struct {
+	Log        *zap.Logger
+	IsLiveMode bool
+	Composer   *composer.Service
+	Campaigns  *campaign.Service
+	Live       *campaign.Live
+	Feed       *composer.Feed
+	Policy     domain.ContentPolicy
+	ButtonURL  string
+}
+
+type server struct {
+	Options
+}
+
+// New builds the app. The caller listens and shuts it down.
+func New(o Options) *fiber.App {
+	s := &server{Options: o}
+	app := fiber.New(fiber.Config{
+		// Fiber reuses its buffers after the handler returns; our values outlive it.
+		Immutable: true,
+		BodyLimit: maxWebhookBody,
+		JSONEncoder: func(v any) ([]byte, error) {
+			return json.Marshal(v)
+		},
+		JSONDecoder: func(b []byte, v any) error {
+			return json.Unmarshal(b, v, json.RejectUnknownMembers(true))
+		},
+		ErrorHandler: s.handleError,
+	})
+	app.Use(otelfiber.New(otelfiber.WithClientIP(false)), s.answerErrors, recover.New(recover.Config{
+		PanicHandler: func(_ fiber.Ctx, r any) error { return fmt.Errorf("panic: %T", r) },
+	}))
+
+	api := app.Group("/api", limitBody, checkOrigin)
+	api.Get("/meta", s.meta)
+	s.routeCampaigns(api)
+	s.routeEdits(api)
+	return app
+}
+
+// Listen serves until ctx ends and then waits for open requests.
+func Listen(app *fiber.App, addr string) func(context.Context) error {
+	return func(ctx context.Context) error {
+		listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+		if err != nil {
+			return fmt.Errorf("listening on %s: %w", addr, err)
+		}
+		failed := make(chan error, 1)
+		go func() { failed <- app.Listener(listener, fiber.ListenConfig{DisableStartupMessage: true}) }()
+		select {
+		case err := <-failed:
+			return fmt.Errorf("serving http: %w", err)
+		case <-ctx.Done():
+			const patience = 10 * time.Second
+			if err := app.ShutdownWithTimeout(patience); err != nil {
+				return fmt.Errorf("stopping http: %w", err)
+			}
+			return nil
+		}
+	}
+}
+
+// answerErrors turns the error into a response inside the request's span and logs the request once.
+func (s *server) answerErrors(c fiber.Ctx) error {
+	begin := time.Now()
+	if err := c.Next(); err != nil {
+		if err := s.handleError(c, err); err != nil {
+			return err
+		}
+	}
+	fields := []zap.Field{
+		obs.Ctx(c.Context()), zap.String("method", c.Method()), zap.String("route", c.Route().Path),
+		zap.Int("status", c.Response().StatusCode()), zap.Duration("took", time.Since(begin)),
+	}
+	if code, ok := c.Locals(codeKey).(string); ok {
+		fields = append(fields, zap.String("code", code))
+	}
+	s.Log.Info("http request", fields...)
+	return nil
+}
+
+var statusOf = map[domain.Kind]int{
+	domain.Invalid:       fiber.StatusBadRequest,
+	domain.NotFound:      fiber.StatusNotFound,
+	domain.Conflict:      fiber.StatusConflict,
+	domain.Unprocessable: fiber.StatusUnprocessableEntity,
+	domain.TooMany:       fiber.StatusTooManyRequests,
+}
+
+// codeOf names the errors that Fiber raises on its own.
+var codeOf = map[int]string{
+	fiber.StatusForbidden:             "forbidden",
+	fiber.StatusNotFound:              "not_found",
+	fiber.StatusMethodNotAllowed:      "not_found",
+	fiber.StatusRequestEntityTooLarge: "too_large",
+	fiber.StatusTooManyRequests:       "rate_limited",
+}
+
+type errorBody struct {
+	Code    string `json:"code"`
+	TraceID string `json:"trace_id,omitzero"`
+}
+
+// handleError is the only place that maps errors to HTTP. Unknown errors never show their text.
+func (s *server) handleError(c fiber.Ctx, err error) error {
+	status, body := fiber.StatusInternalServerError, errorBody{Code: "internal"}
+	var known *domain.Error
+	var raised *fiber.Error
+	switch {
+	case errors.As(err, &known) && statusOf[known.Kind] != 0:
+		status, body.Code = statusOf[known.Kind], known.Code
+	case errors.As(err, &raised) && raised.Code < fiber.StatusInternalServerError:
+		status, body.Code = raised.Code, domain.ErrInvalidRequest.Code
+		if code, ok := codeOf[raised.Code]; ok {
+			body.Code = code
+		} else {
+			status = fiber.StatusBadRequest
+		}
+	default:
+		body.TraceID = trace.SpanContextFromContext(c.Context()).TraceID().String()
+		s.Log.Error("request failed", obs.Ctx(c.Context()), zap.String("route", c.Route().Path), zap.Error(err))
+	}
+	c.Locals(codeKey, body.Code)
+	return c.Status(status).JSON(body)
+}
+
+func limitBody(c fiber.Ctx) error {
+	if len(c.Body()) > maxAPIBody {
+		return fiber.ErrRequestEntityTooLarge
+	}
+	return c.Next()
+}
+
+// checkOrigin stops other sites from using the visitor's cookie. Browsers always send Origin with
+// POST and PATCH, so a request without it does not come from a page.
+func checkOrigin(c fiber.Ctx) error {
+	origin := c.Get(fiber.HeaderOrigin)
+	if origin == "" || c.Method() == fiber.MethodGet || c.Method() == fiber.MethodHead {
+		return c.Next()
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Host == "" || !strings.EqualFold(parsed.Host, string(c.Request().Host())) {
+		return fiber.ErrForbidden
+	}
+	return c.Next()
+}
+
+const (
+	ownerCookie = "scc_owner"
+	cookieAge   = 365 * 24 * time.Hour
+)
+
+// owner reads the visitor's identity. It reports false when there is none.
+func owner(c fiber.Ctx) (domain.OwnerID, bool) {
+	var id domain.OwnerID
+	if err := id.UnmarshalText([]byte(c.Cookies(ownerCookie))); err != nil {
+		return domain.OwnerID{}, false
+	}
+	return id, true
+}
+
+// ensureOwner gives a new visitor an identity.
+func ensureOwner(c fiber.Ctx) domain.OwnerID {
+	if id, ok := owner(c); ok {
+		return id
+	}
+	id := domain.NewOwnerID()
+	c.Cookie(&fiber.Cookie{
+		Name: ownerCookie, Value: id.String(), Path: "/", MaxAge: int(cookieAge / time.Second),
+		HTTPOnly: true, SameSite: fiber.CookieSameSiteStrictMode,
+	})
+	return id
+}
+
+type metaExample struct {
+	Title string `json:"title"`
+	Text  string `json:"text"`
+}
+
+type metaInstructions struct {
+	Audience []string `json:"audience"`
+	SMS      []string `json:"sms"`
+	Email    []string `json:"email"`
+}
+
+type metaResponse struct {
+	Mode         string           `json:"mode"`
+	Prompts      []metaExample    `json:"example_prompts"`
+	Instructions metaInstructions `json:"example_instructions"`
+}
+
+func (s *server) meta(c fiber.Ctx) error {
+	ensureOwner(c)
+	response := metaResponse{Mode: "test", Instructions: metaInstructions{
+		SMS: composer.SMSInstructions, Email: composer.EmailInstructions,
+	}}
+	if s.IsLiveMode {
+		response.Mode = "live"
+	}
+	for _, e := range composer.Examples {
+		response.Prompts = append(response.Prompts, metaExample{Title: e.Title, Text: e.Prompt})
+	}
+	for _, a := range composer.AudienceInstructions {
+		response.Instructions.Audience = append(response.Instructions.Audience, a.Text)
+	}
+	return c.JSON(response)
+}
+// Package domain holds the rules, states and transitions of campaigns and deliveries.
+// It does no I/O and knows nothing about HTTP, SQL or providers.
+package domain
+
+import (
+	"errors"
+	"fmt"
+	"time"
+	"uuid"
+)
+
+// ID is a UUID that cannot be mixed up with the ID of another kind of object.
+type ID[T any] uuid.UUID
+
+type (
+	campaignTag   struct{}
+	generationTag struct{}
+	ownerTag      struct{}
+	deliveryTag   struct{}
+	batchTag      struct{}
+)
+
+type (
+	CampaignID   = ID[campaignTag]
+	GenerationID = ID[generationTag]
+	OwnerID      = ID[ownerTag]
+	DeliveryID   = ID[deliveryTag]
+	BatchID      = ID[batchTag]
+)
+
+// CustomerID is assigned by the seed, not by the application.
+type CustomerID int64
+
+// NewID returns a time-ordered UUIDv7.
+func NewID[T any]() ID[T] { return ID[T](uuid.NewV7()) }
+
+func NewGenerationID() GenerationID { return GenerationID(uuid.NewV7()) }
+func NewOwnerID() OwnerID           { return OwnerID(uuid.NewV7()) }
+func NewBatchID() BatchID           { return BatchID(uuid.NewV7()) }
+
+// ParseID accepts any UUID version.
+func ParseID[T any](s string) (ID[T], error) {
+	u, err := uuid.Parse(s)
+	if err != nil {
+		return ID[T]{}, errors.New("invalid id")
+	}
+	return ID[T](u), nil
+}
+
+// ParseV7 accepts only UUIDv7, which idempotency keys must be.
+func ParseV7[T any](s string) (ID[T], error) {
+	id, err := ParseID[T](s)
+	if err != nil {
+		return id, err
+	}
+	const version, variant = 7, 0b10
+	if len(s) != 36 || id[6]>>4 != version || id[8]>>6 != variant {
+		return ID[T]{}, errors.New("id is not a uuid v7")
+	}
+	return id, nil
+}
+
+// ParseCampaignID and ParseGenerationID accept only UUIDv7, the version every client creates.
+func ParseCampaignID(s string) (CampaignID, error)     { return ParseV7[campaignTag](s) }
+func ParseGenerationID(s string) (GenerationID, error) { return ParseV7[generationTag](s) }
+
+func (id ID[T]) String() string { return uuid.UUID(id).String() }
+
+func (id ID[T]) IsZero() bool { return id == ID[T]{} }
+
+func (id ID[T]) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
+
+func (id *ID[T]) UnmarshalText(b []byte) error {
+	parsed, err := ParseID[T](string(b))
+	if err != nil {
+		return err
+	}
+	*id = parsed
+	return nil
+}
+
+// Time returns the creation time stored in a UUIDv7.
+func (id ID[T]) Time() time.Time {
+	var ms int64
+	for _, b := range id[:6] {
+		ms = ms<<8 | int64(b)
+	}
+	return time.UnixMilli(ms)
+}
+
+// Error is an expected failure. The presentation layer turns Kind into a status code.
+type Error struct {
+	Kind Kind
+	Code string
+}
+
+type Kind int
+
+const (
+	KindUnknown Kind = iota
+	Invalid
+	NotFound
+	Conflict
+	Unprocessable
+	TooMany
+)
+
+func (e *Error) Error() string { return "domain: " + e.Code }
+
+// IsExpected marks the error as a normal answer rather than a fault.
+func (e *Error) IsExpected() bool { return true }
+
+var (
+	ErrInvalidRequest       = &Error{Kind: Invalid, Code: "invalid_request"}
+	ErrNotFound             = &Error{Kind: NotFound, Code: "not_found"}
+	ErrGenerationInProgress = &Error{Kind: Conflict, Code: "generation_in_progress"}
+	ErrStaleVersion         = &Error{Kind: Conflict, Code: "stale_version"}
+	ErrAlreadyLaunched      = &Error{Kind: Conflict, Code: "already_launched"}
+	ErrNotEditable          = &Error{Kind: Conflict, Code: "not_editable"}
+	ErrChannelStateChanged  = &Error{Kind: Conflict, Code: "channel_state_changed"}
+	ErrInvalidKey           = &Error{Kind: Conflict, Code: "invalid_key"}
+	ErrNotLaunchable        = &Error{Kind: Unprocessable, Code: "not_launchable"}
+	ErrTooManyStreams       = &Error{Kind: TooMany, Code: "rate_limited"}
+	ErrTestModeExampleOnly  = &Error{Kind: Unprocessable, Code: "test_mode_example_only"}
+)
+
+// Channel is the way a message travels.
+type Channel string
+
+const (
+	SMS   Channel = "sms"
+	Email Channel = "email"
+)
+
+// Channels lists every channel in the order used for locks and screens.
+var Channels = [...]Channel{SMS, Email}
+
+func ParseChannel(s string) (Channel, error) {
+	switch c := Channel(s); c {
+	case SMS, Email:
+		return c, nil
+	default:
+		return "", fmt.Errorf("unknown channel: %w", ErrInvalidRequest)
+	}
+}
+package composer
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// Store saves each change in one transaction, together with the job that follows from it. The boolean
+// results are false when the row is no longer in the state it was read in; then nothing was written.
+type Store interface {
+	Campaign(ctx context.Context, id domain.CampaignID) (domain.Campaign, error)
+	Generation(ctx context.Context, id domain.GenerationID) (domain.Generation, error)
+	LatestGeneration(ctx context.Context, id domain.CampaignID) (domain.Generation, error)
+
+	// CreateCampaign reports false when the ID is taken.
+	CreateCampaign(ctx context.Context, c domain.Campaign, g domain.Generation) (bool, error)
+	SaveCampaign(ctx context.Context, c domain.Campaign) (bool, error)
+	StartGeneration(ctx context.Context, c domain.Campaign, g domain.Generation) (bool, error)
+	RestartGeneration(ctx context.Context, c domain.Campaign, before, after domain.Generation) (bool, error)
+
+	// SaveProgress stores a running generation and adds what the call has used.
+	SaveProgress(ctx context.Context, before, after domain.Generation, used Usage) (bool, error)
+	// FinishGeneration stores the result. next, when present, is queued and keeps the campaign locked.
+	FinishGeneration(ctx context.Context, c domain.Campaign, g domain.Generation, next *domain.Generation) (bool, error)
+
+	// OrphanGenerations lists the generations that hold a campaign while no job works for them.
+	OrphanGenerations(ctx context.Context) ([]domain.GenerationID, error)
+
+	CountAudience(
+		ctx context.Context, rule domain.Rule, selected []domain.Channel, includeBlocked bool,
+	) (domain.RecipientCounts, error)
+}
+
+// Drafts holds the live text while the AI writes. It only helps: every failure is survivable.
+type Drafts interface {
+	Append(ctx context.Context, id domain.GenerationID, run int, parts []DraftPart) error
+	// Complete stores the whole answer, so it survives a crash before the database write.
+	Complete(ctx context.Context, id domain.GenerationID, run int, answer string) error
+	// Completed finds the answer of a run newer than after.
+	Completed(ctx context.Context, id domain.GenerationID, after, last int) (answer string, isFound bool, err error)
+}
+
+// Service is every use case that may lead to an AI call.
+type Service struct {
+	store        Store
+	log          *zap.Logger
+	examplesOnly bool
+}
+
+// New builds the request side. examplesOnly is test mode: only the listed examples may reach the AI.
+func New(store Store, log *zap.Logger, examplesOnly bool) *Service {
+	return &Service{store: store, log: log, examplesOnly: examplesOnly}
+}
+
+// Create opens a campaign. Its ID is the caller's idempotency key, so a repeated request finds the same
+// campaign and starts nothing.
+func (s *Service) Create(ctx context.Context, owner domain.OwnerID, id domain.CampaignID, prompt string) (err error) {
+	ctx, span := obs.Start(ctx, "composer.create", obs.Campaign(id))
+	defer func() { obs.End(span, err) }()
+
+	if err := domain.CheckLength(prompt, domain.MaxPromptLength); err != nil {
+		return err
+	}
+	if isKnown, err := s.isCreated(ctx, owner, id); isKnown || err != nil {
+		return err
+	}
+	if _, isExample := FindExample(prompt); s.examplesOnly && !isExample {
+		return domain.ErrTestModeExampleOnly
+	}
+	g := domain.NewGeneration(domain.NewGenerationID(), id, domain.RuleGeneration, "")
+	isNew, err := s.store.CreateCampaign(ctx, domain.NewCampaign(id, owner, prompt, g.ID()), g)
+	if err != nil {
+		return err
+	}
+	if !isNew {
+		_, err := s.isCreated(ctx, owner, id)
+		return err
+	}
+	s.event(ctx, "created")
+	return nil
+}
+
+func (s *Service) isCreated(ctx context.Context, owner domain.OwnerID, id domain.CampaignID) (bool, error) {
+	c, err := s.store.Campaign(ctx, id)
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if c.OwnerID() != owner {
+		return false, domain.ErrInvalidKey
+	}
+	return true, nil
+}
+
+// Request names the campaign a marketer changes and the version they saw. Key becomes the ID of the
+// generation the request starts.
+type Request struct {
+	Owner    domain.OwnerID
+	Campaign domain.CampaignID
+	Key      domain.GenerationID
+package composer
+
+import (
+	"context"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf16"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// DraftPart is a piece of one text field, in the order it was written.
+type DraftPart struct {
+	Field string
+	Delta string
+}
+
+const (
+	draftInterval = 50 * time.Millisecond
+	draftTimeout  = 250 * time.Millisecond
+)
+
+// draftWriter forwards the text to the screen while the AI writes. The first failure ends the live text
+// of this run: a draft with a hole would be worse than none, and the result comes from the database.
+type draftWriter struct {
+	drafts  Drafts
+	log     *zap.Logger
+	id      domain.GenerationID
+	run     int
+	reader  textReader
+	pending []DraftPart
+	flushed time.Time
+	isOff   bool
+}
+
+func newDraftWriter(drafts Drafts, log *zap.Logger, id domain.GenerationID, run int) *draftWriter {
+	return &draftWriter{drafts: drafts, log: log, id: id, run: run}
+}
+
+func (w *draftWriter) add(ctx context.Context, piece string) {
+	w.pending = append(w.pending, w.reader.read(piece)...)
+	if time.Since(w.flushed) >= draftInterval {
+		w.flush(ctx)
+	}
+}
+
+func (w *draftWriter) flush(ctx context.Context) {
+	if w.isOff || len(w.pending) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(obs.Untraced(ctx), draftTimeout)
+	defer cancel()
+	if err := w.drafts.Append(ctx, w.id, w.run, joined(w.pending)); err != nil {
+		w.isOff = true
+		w.log.Warn("live text stopped", obs.Ctx(ctx), zap.Error(err))
+	}
+	w.pending, w.flushed = nil, time.Now()
+}
+
+func (w *draftWriter) complete(ctx context.Context, answer string) {
+	w.flush(ctx)
+	ctx, cancel := context.WithTimeout(obs.Untraced(ctx), draftTimeout)
+	defer cancel()
+	if err := w.drafts.Complete(ctx, w.id, w.run, answer); err != nil {
+		w.log.Warn("finished draft not stored", obs.Ctx(ctx), zap.Error(err))
+	}
+}
+
+func joined(parts []DraftPart) []DraftPart {
+	var out []DraftPart
+	for _, p := range parts {
+		if last := len(out) - 1; last >= 0 && out[last].Field == p.Field {
+			out[last].Delta += p.Delta
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// textReader finds the texts inside a JSON answer that is still being written. It does not validate:
+// the finished answer is parsed properly later.
+type textReader struct {
+	stack    []jsonLevel
+	inString bool
+	isKey    bool
+	key      strings.Builder
+	escape   []rune // the characters after a backslash
+	high     rune   // the first half of a surrogate pair
+}
+
+type jsonLevel struct {
+	isArray   bool
+	key       string
+	index     int
+	wantsName bool
+}
+
+func (r *textReader) read(piece string) []DraftPart {
+	var parts []DraftPart
+	var text strings.Builder
+	flush := func() {
+		if field := r.field(); field != "" && text.Len() > 0 {
+			parts = append(parts, DraftPart{Field: field, Delta: text.String()})
+		}
+		text.Reset()
+	}
+	for _, c := range piece {
+		if !r.inString {
+			r.structure(c)
+			continue
+		}
+		decoded, isClosed := r.character(c)
+		switch {
+		case isClosed && r.isKey:
+			r.stack[len(r.stack)-1].key = r.key.String()
+		case isClosed:
+			flush()
+		case decoded != 0 && r.isKey:
+			r.key.WriteRune(decoded)
+		case decoded != 0:
+			text.WriteRune(decoded)
+		}
+	}
+	flush()
+	return parts
+}
+
+func (r *textReader) structure(c rune) {
+	top := len(r.stack) - 1
+	switch c {
+	case '{', '[':
+		r.stack = append(r.stack, jsonLevel{isArray: c == '[', wantsName: c == '{'})
+	case '}', ']':
+		if top >= 0 {
+			r.stack = r.stack[:top]
+		}
+	case ',':
+		if top >= 0 {
+			r.stack[top].index++
+			r.stack[top].wantsName = !r.stack[top].isArray
+		}
+	case ':':
+		if top >= 0 {
+			r.stack[top].wantsName = false
+		}
+	case '"':
+		r.inString, r.isKey = true, top >= 0 && r.stack[top].wantsName
+		r.key.Reset()
+	}
+}
+
+// character decodes one character inside a string. It returns 0 while an escape is incomplete.
+func (r *textReader) character(c rune) (decoded rune, isClosed bool) {
+	if len(r.escape) == 0 {
+		switch c {
+		case '"':
+			r.inString = false
+			return 0, true
+		case '\\':
+			r.escape = append(r.escape, c)
+			return 0, false
+		default:
+			return c, false
+		}
+	}
+	r.escape = append(r.escape, c)
+	const unicodeEscape = 6 // \uXXXX
+	if r.escape[1] == 'u' && len(r.escape) < unicodeEscape {
+		return 0, false
+	}
+	escape := string(r.escape[1:])
+	r.escape = r.escape[:0]
+	if escape[0] != 'u' {
+		if plain, ok := map[string]rune{"n": '\n', "t": '\t', "r": '\r', "b": '\b', "f": '\f'}[escape]; ok {
+			return plain, false
+		}
+		return c, false
+	}
+	value, err := strconv.ParseUint(escape[1:], 16, 16)
+	if err != nil {
+		return 0, false
+	}
+	decoded = rune(value)
+	if r.high != 0 {
+		decoded, r.high = utf16.DecodeRune(r.high, decoded), 0
+		return decoded, false
+	}
+	if utf16.IsSurrogate(decoded) {
+		r.high = decoded
+		return 0, false
+	}
+	return decoded, false
+}
+
+// field names the current text the way the screen does, or returns "".
+func (r *textReader) field() string {
+	path := make([]string, 0, len(r.stack))
+	for _, level := range r.stack {
+		if level.isArray {
+			path = append(path, strconv.Itoa(level.index))
+		} else {
+			path = append(path, level.key)
+		}
+	}
+	switch {
+	case len(path) == 1 && path[0] == "sms_text":
+		return "sms.text"
+	case len(path) == 2 && path[0] == "email" && path[1] != "paragraphs",
+		len(path) == 3 && path[0] == "email" && path[1] == "paragraphs":
+		return strings.Join(path, ".")
+	default:
+		return ""
+	}
+}
+package domain
+
+import (
+	"errors"
+	"fmt"
+)
+
+// GenerationKind tells what one AI generation produces.
+type GenerationKind string
+
+const (
+	RuleGeneration    GenerationKind = "rule"
+	ContentGeneration GenerationKind = "content"
+	AudienceRevision  GenerationKind = "audience_revision"
+	SMSRevision       GenerationKind = "sms_revision"
+	EmailRevision     GenerationKind = "email_revision"
+)
+
+// WritesRule tells the two call shapes apart: a rule or texts.
+func (k GenerationKind) WritesRule() bool { return k == RuleGeneration || k == AudienceRevision }
+
+type GenerationStatus string
+
+const (
+	GenerationQueued    GenerationStatus = "queued"
+	GenerationRunning   GenerationStatus = "running"
+	GenerationSucceeded GenerationStatus = "succeeded"
+	GenerationFailed    GenerationStatus = "failed"
+)
+
+// GenerationError is why a generation failed.
+type GenerationError string
+
+const (
+	AIUnavailable     GenerationError = "provider_unavailable"
+	AITruncated       GenerationError = "truncated"
+	AIRefused         GenerationError = "refused"
+	AIInvalidOutput   GenerationError = "invalid_output"
+	AIBudgetExhausted GenerationError = "budget_exhausted"
+	AIInterrupted     GenerationError = "interrupted"
+)
+
+// NeedsNewAnswer tells whether the stored answer itself is the problem. Such an answer must not be
+// used again by a retry.
+func (e GenerationError) NeedsNewAnswer() bool {
+	return e == AITruncated || e == AIRefused || e == AIInvalidOutput
+}
+
+// maxRunsPerTry allows one more AI call after a crash.
+const maxRunsPerTry = 2
+
+// Generation is one row of ai_calls. Its state changes only through methods.
+type Generation struct {
+	id          GenerationID
+	campaignID  CampaignID
+	kind        GenerationKind
+	instruction string
+	status      GenerationStatus
+	runs        int
+	retryBase   int
+	rawResponse *string
+	isCorrected bool
+	failure     GenerationError
+}
+
+// GenerationState is the stored form of a Generation.
+type GenerationState struct {
+	ID          GenerationID
+	CampaignID  CampaignID
+	Kind        GenerationKind
+	Instruction string
+	Status      GenerationStatus
+	Runs        int
+	RetryBase   int
+	RawResponse *string
+	IsCorrected bool // the single correction call of this try was used
+	Failure     GenerationError
+}
+
+func NewGeneration(id GenerationID, campaign CampaignID, kind GenerationKind, instruction string) Generation {
+	return Generation{id: id, campaignID: campaign, kind: kind, instruction: instruction, status: GenerationQueued}
+}
+
+func RestoreGeneration(s GenerationState) (Generation, error) {
+	if (s.Status == GenerationFailed) != (s.Failure != "") {
+		return Generation{}, fmt.Errorf("generation %s: status %s does not fit its failure", s.ID, s.Status)
+	}
+	if s.RetryBase > s.Runs {
+		return Generation{}, fmt.Errorf("generation %s: retry base is ahead of runs", s.ID)
+	}
+	return Generation{
+		id: s.ID, campaignID: s.CampaignID, kind: s.Kind, instruction: s.Instruction, status: s.Status,
+		runs: s.Runs, retryBase: s.RetryBase, rawResponse: s.RawResponse,
+		isCorrected: s.IsCorrected, failure: s.Failure,
+	}, nil
+}
+
+func (g Generation) State() GenerationState {
+	return GenerationState{
+		ID: g.id, CampaignID: g.campaignID, Kind: g.kind, Instruction: g.instruction, Status: g.status,
+		Runs: g.runs, RetryBase: g.retryBase, RawResponse: g.rawResponse,
+		IsCorrected: g.isCorrected, Failure: g.failure,
+	}
+}
+
+func (g Generation) ID() GenerationID         { return g.id }
+func (g Generation) CampaignID() CampaignID   { return g.campaignID }
+func (g Generation) Kind() GenerationKind     { return g.kind }
+func (g Generation) Instruction() string      { return g.instruction }
+func (g Generation) Status() GenerationStatus { return g.status }
+func (g Generation) Runs() int                { return g.runs }
+func (g Generation) RetryBase() int           { return g.retryBase }
+func (g Generation) RawResponse() *string     { return g.rawResponse }
+func (g Generation) Failure() GenerationError { return g.failure }
+func (g Generation) IsActive() bool {
+	return g.status == GenerationQueued || g.status == GenerationRunning
+}
+
+// WasRestarted tells the screen that writing started over after a crash.
+func (g Generation) WasRestarted() bool { return g.runs-g.retryBase > 1 }
+
+// ErrNoRunsLeft means both runs of this try were cut off.
+var ErrNoRunsLeft = errors.New("domain: no ai runs left")
+
+// StartRun claims the right to call the AI once.
+func (g *Generation) StartRun() error {
+	if !g.IsActive() {
+		return ErrNotEditable
+	}
+	if g.runs-g.retryBase >= maxRunsPerTry {
+		return ErrNoRunsLeft
+	}
+	g.runs++
+	g.status = GenerationRunning
+	return nil
+}
+
+// StartCorrection claims the only automatic second question about a broken rule. The claim is stored
+// before the call, so a crash cannot lead to another one.
+func (g *Generation) StartCorrection() bool {
+	if g.isCorrected {
+		return false
+	}
+	g.isCorrected = true
+	return true
+}
+
+// SetAnswer keeps the paid answer before anybody checks it.
+func (g *Generation) SetAnswer(raw string) { g.rawResponse = &raw }
+
+func (g *Generation) Succeed() {
+	g.status, g.failure = GenerationSucceeded, ""
+}
+
+func (g *Generation) Fail(reason GenerationError) {
+	g.status, g.failure = GenerationFailed, reason
+}
+
+// Retry puts a failed generation back in the queue. seenRun is the run the marketer saw fail, so a
+// late click cannot start a second try.
+func (g *Generation) Retry(seenRun int) error {
+	if g.status != GenerationFailed || g.runs != seenRun {
+		return ErrStaleVersion
+	}
+	if g.failure.NeedsNewAnswer() || g.isCorrected {
+		g.rawResponse, g.isCorrected = nil, false
+	}
+	g.status, g.failure, g.retryBase = GenerationQueued, "", g.runs
+	return nil
+}
+web/src/api/schema.ts:50:    .object({ reason: z.enum(['rate_limited', 'unavailable', 'auth']), until: instant })
+web/src/components/tracking/delivery-card.tsx:161:        wait.reason === 'rate_limited'
+web/src/components/tracking/delivery-card.tsx:167:        {when} {channel} kendiliğinden {wait.reason === 'rate_limited' ? 'sürer' : 'yeniden denenir'}
+web/src/mocks/scenarios.ts:365:          delivery(3_000, partial, { wait: { reason: 'rate_limited', until: fromNow(45_000) } }),
+web/src/tracking.test.tsx:242:          delivery: delivery(3_000, {}, { wait: { reason: 'rate_limited', until: at(50_500) } }),
+obs.go  4.6K
+package composer
+
+import (
+	"slices"
+	"strings"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// Example is a ready request with the answers the mock LLM gives. Test mode accepts nothing else,
+// and the screen shows the same list.
+type Example struct {
+	Title   string
+	Prompt  string
+	Answer  RuleAnswer
+	SMS     string
+	Email   domain.EmailContent
+	SMS2    string // the answer to every SMS instruction
+	Email2  domain.EmailContent
+	IsEmpty bool // nobody matches, so no text is ever written
+}
+
+// AudienceInstruction adds one condition to the current rule.
+type AudienceInstruction struct {
+	Text      string
+	Condition domain.Condition
+}
+
+var (
+	AudienceInstructions = []AudienceInstruction{
+internal/application/composer/answers.go-6-
+internal/application/composer/answers.go-7-// RuleAnswer is the output of the rule call. It is untrusted until the use case has checked it.
+internal/application/composer/answers.go:8:type RuleAnswer struct {
+internal/application/composer/answers.go-9-	IsCampaign      bool             `json:"is_campaign"`
+internal/application/composer/answers.go-10-	RejectionReason string           `json:"rejection_reason"`
+internal/application/composer/answers.go-11-	Channels        []domain.Channel `json:"channels"`
+internal/application/composer/answers.go-12-	Everyone        bool             `json:"everyone"`
+internal/application/composer/answers.go-13-	Rule            RuleGroups       `json:"rule"`
+internal/application/composer/answers.go-14-	Brief           domain.Brief     `json:"brief"`
+internal/application/composer/answers.go-15-	Unsupported     []string         `json:"unsupported_conditions"`
+internal/application/composer/answers.go-16-}
+internal/application/composer/answers.go-17-
+internal/application/composer/answers.go-18-type RuleGroups struct {
+internal/application/composer/answers.go-19-	All []domain.Group `json:"all"`
+internal/application/composer/answers.go-20-}
+internal/application/composer/answers.go-21-
+internal/application/composer/answers.go-22-// ContentAnswer is the output of the content call. A field is missing when it was not asked for.
+internal/application/composer/answers.go-23-type ContentAnswer struct {
+internal/application/composer/answers.go-24-	SMSText *string              `json:"sms_text,omitzero"`
+internal/application/composer/answers.go-25-	Email   *domain.EmailContent `json:"email,omitzero"`
+internal/application/composer/answers.go-26-}

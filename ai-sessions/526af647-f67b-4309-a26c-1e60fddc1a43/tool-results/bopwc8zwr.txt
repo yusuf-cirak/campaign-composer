@@ -1,0 +1,1025 @@
+import type { Campaign, CampaignList } from '@/api/schema'
+import {
+  audience,
+  campaign,
+  campaignList,
+  delivery,
+  email,
+  emailContent,
+  fromNow,
+  generation,
+  sms,
+  smsContent,
+} from './fixtures'
+import { pausedByUser, send } from './sending'
+import { type Step, state, writeEmail, writeSms } from './steps'
+
+export type ActionName = 'create' | 'acknowledge-unsupported' | 'retry'
+
+export type Scenario = {
+  label: string
+  group: 'Hazırlık' | 'Takip' | 'Ortak'
+  steps: () => Step[]
+  list?: () => CampaignList
+  /** What each kind of request sets in motion. Requests without an entry change nothing. */
+  on?: Partial<Record<ActionName, () => Step[]>>
+  /** The first request of this kind gets no answer, though the server did its work. */
+  losesFirstAnswer?: 'create' | 'launch'
+  /** Another tab changes the campaign just before this tab's first change arrives. */
+  otherTab?: Partial<Campaign>
+}
+
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+
+const thinking = () =>
+  campaign('generating', {
+    generation: generation('rule', { status: 'running' }),
+    audience: null,
+    channels: [],
+  })
+
+const writing = (run = 1, over: Partial<Campaign> = {}) =>
+  campaign('ready', {
+    version: 2,
+    generation: generation('content', { status: 'running', run }),
+    channels: [sms({ content: null }), email({ content: null })],
+    ...over,
+  })
+
+const ready = (over: Partial<Campaign> = {}) => campaign('ready', { version: 3, ...over })
+
+const sending = (
+  smsDelivery: ReturnType<typeof delivery>,
+  emailDelivery = delivery(5_000, { delivered: 1_850, awaiting: 240, skipped: 9 }, {
+    reasons: [{ status: 'skipped', reason: 'consent_revoked', count: 9 }],
+  }),
+) =>
+  campaign('sending', {
+    channels: [sms({ delivery: smsDelivery }), email({ delivery: emailDelivery })],
+  })
+
+const writeBoth = (over: Partial<Campaign> = {}): Step[] => [
+  state(writing(1, over)),
+  { do: 'reset', run: 1, wait: 900 },
+  ...writeSms(1),
+  ...writeEmail(1),
+  state(ready(over), 300),
+]
+
+export const prepare = (): Step[] => {
+  const [first, ...rest] = writeBoth()
+  return [state(thinking()), ...(first ? [{ ...first, wait: 1_800 }] : []), ...rest]
+}
+
+const unsupported = {
+  audience: { ...audience, unsupported: ['Hava durumu yağmurlu olan şehirler'] },
+}
+
+const WORST_URL =
+  'https://magaza.example/kampanyalar/yaz-sonu-indirimi?utm_source=crm&utm_medium=email&utm_campaign=yaz_sonu_sepet_hatirlatma'
+const WORST_PROMPT = `Afyonkarahisar'da yaşayan ve ${WORST_URL} sayfasına bakıp almayanlara 🎉 duyur; konu satırında "yalnızca bugün" geçsin, ücretsiz kargodan söz etme, teklif ayın son günü bitsin.`
+
+/** The longest, shortest and largest values a real campaign can carry, all at once. */
+const worst = () =>
+  ready({
+    prompt: WORST_PROMPT,
+    audience: {
+      ...audience,
+      description:
+        "Afyonkarahisar, Kahramanmaraş veya Çanakkale'de yaşayan, 25-40 yaş arası, son 30 günde sepetine en az 3 ürün ekleyen, son 60 günde ayakkabı veya çanta kategorisinden en az 2 kez alışveriş yapan ve son 7 günde hiç satın alma yapmayan kadın müşteriler.",
+      unique_recipients: 1_250_000,
+      include_blocked: true,
+      unsupported: [
+        'son_90_gunluk_hareketli_ortalama_musteri_yasam_boyu_degeri yüksek olanlar',
+        'Hava durumu yağmurlu olan şehirler',
+      ],
+      unsupported_acknowledged: true,
+    },
+    channels: [
+      sms({
+        recipients: 1,
+        blocked: [{ reason: 'reason_from_the_future', count: 1 }],
+        content: {
+          ...smsContent,
+          text: `Bugün %15 indirim: ${WORST_URL.replace('https://', '')}`,
+          issues: [{ field: 'text', code: 'discount_changed', severity: 'warning' }],
+        },
+      }),
+      email({
+        recipients: 1_250_000,
+        blocked: [{ reason: 'mailbox_not_found', count: 104_128 }],
+        content: {
+          ...emailContent,
+          subject: "Muvaffakiyetsizleştiricileştiriveremeyebileceklerimizden misiniz? %15 indirim",
+          heading: 'A',
+          paragraphs: Array.from({ length: 6 }, () => `Merhaba {{first_name}}, ${WORST_URL}`),
+          button_text: 'Sepetime geri dön ve %15 indirimimi hemen kullan',
+          button_url: WORST_URL,
+          issues: [{ field: 'subject', code: 'code_from_the_future', severity: 'warning' }],
+        },
+      }),
+    ],
+  })
+
+/** Shows this state, then lets the sending go on from it. */
+const goesOn = (campaign: Campaign): Step[] => [state(campaign), ...send(campaign, Date.now())]
+
+const partial = { delivered: 612, awaiting: 88, retry: 9 }
+
+export const scenarios = {
+  'sorunsuz-yazim': {
+    label: 'Sorunsuz yazım',
+    group: 'Hazırlık',
+    steps: prepare,
+  },
+  'desteklenmeyen-kosul': {
+    label: 'Desteklenmeyen koşul',
+    group: 'Hazırlık',
+    steps: () => [
+      state(thinking()),
+      state(
+        ready({
+          generation: generation('rule'),
+          ...unsupported,
+          channels: [sms({ content: null }), email({ content: null })],
+        }),
+        1_500,
+      ),
+    ],
+    on: {
+      'acknowledge-unsupported': () =>
+        writeBoth({ audience: { ...unsupported.audience, unsupported_acknowledged: true } }),
+    },
+  },
+  'sifir-kisi': {
+    label: 'SMS için 0 kişi',
+    group: 'Hazırlık',
+    steps: () => [
+      state(
+        ready({
+          audience: { ...audience, unique_recipients: 5_000 },
+          channels: [sms({ recipients: 0, blocked: [], content: null }), email()],
+        }),
+      ),
+    ],
+  },
+  'en-kotu-veri': {
+    label: 'En kötü gerçekçi veri',
+    group: 'Hazırlık',
+    list: () =>
+      campaignList(200).map((item, i) => ({
+        ...item,
+        prompt: [WORST_PROMPT, 'SMS at', `👟 ${WORST_URL}`][i % 3] ?? '',
+        channels: item.channels.map((c, j) => ({ ...c, target: j === 0 ? 1 : 1_250_000 })),
+      })),
+    steps: () => [state(worst())],
+  },
+  'kapali-adresler': {
+    label: 'Kapalı adresler',
+    group: 'Hazırlık',
+    steps: () => [
+      state(
+        ready({
+          channels: [
+            sms({
+              blocked: [
+                { reason: 'landline', count: 96 },
+                { reason: 'invalid_format', count: 21 },
+                { reason: 'unknown_number', count: 67 },
+              ],
+            }),
+            email({ blocked: [{ reason: 'mailbox_not_found', count: 128 }] }),
+          ],
+        }),
+      ),
+    ],
+  },
+  'eksik-metin': {
+    label: 'Eksik metin',
+    group: 'Hazırlık',
+    steps: () => [state(ready({ channels: [sms({ content: null }), email()] }))],
+  },
+  uyarilar: {
+    label: 'Bütün uyarılar',
+    group: 'Hazırlık',
+    steps: () => [
+      state(
+        ready({
+          audience: {
+            ...audience,
+            everyone: true,
+            description: 'İzin veren bütün müşteriler.',
+            include_blocked: true,
+            unsupported: ['Kedisi olan müşteriler'],
+            unsupported_acknowledged: true,
+          },
+          channels: [
+            sms({
+              content: {
+                ...smsContent,
+                text: smsContent.text.replace('%15', '%20'),
+                issues: [{ field: 'text', code: 'discount_changed', severity: 'warning' }],
+              },
+            }),
+            email({
+              content: {
+                ...emailContent,
+                paragraphs: [
+                  '<img src=x onerror="document.title=1"><b>Merhaba</b> {{first_name}}',
+                  ...Array.from({ length: 8 }, () => emailContent.paragraphs[0] ?? ''),
+                ],
+              },
+            }),
+          ],
+        }),
+      ),
+    ],
+  },
+  'talimat-basarisiz': {
+    label: 'Talimat başarısız',
+    group: 'Hazırlık',
+    steps: () => [
+      state(
+        ready({
+          generation: generation('sms_revision', { status: 'failed', error: 'truncated' }),
+        }),
+      ),
+    ],
+    on: { retry: () => [state(ready({ version: 4, generation: generation('sms_revision') }), 500)] },
+  },
+  'uzun-sms': {
+    label: 'Uzun SMS',
+    group: 'Hazırlık',
+    steps: () => [
+      state(
+        ready({
+          channels: [
+            sms({
+              content: {
+                ...smsContent,
+                text: `${smsContent.text} ${'Kaçırmaman için bir kez daha hatırlatalım. '.repeat(3)}`,
+                issues: [{ field: 'text', code: 'too_long', severity: 'error' }],
+              },
+            }),
+            email(),
+          ],
+        }),
+      ),
+    ],
+  },
+  'icerik-hatasi': {
+    label: 'Metin üretilemedi',
+    group: 'Hazırlık',
+    steps: () => [
+      state(
+        ready({
+          generation: generation('content', { status: 'failed', error: 'provider_unavailable' }),
+          channels: [sms({ content: null }), email({ content: null })],
+        }),
+      ),
+    ],
+    on: { retry: () => writeBoth() },
+  },
+  'kural-hatasi': {
+    label: 'Kitle üretilemedi',
+    group: 'Hazırlık',
+    steps: () => [
+      state(
+        campaign('failed', {
+          failure: { stage: 'rule', code: 'provider_unavailable' },
+          generation: generation('rule', { status: 'failed', error: 'provider_unavailable' }),
+          audience: null,
+          channels: [],
+        }),
+      ),
+    ],
+    on: { retry: prepare },
+  },
+  reddedilen: {
+    label: 'Reddedilen istek',
+    group: 'Hazırlık',
+    steps: () => [
+      state(
+        campaign('rejected', {
+          prompt: 'Bana bir makarna tarifi ver.',
+          rejection_reason: 'Bu istek bir pazarlama kampanyası değil.',
+          generation: generation('rule'),
+          audience: null,
+          channels: [],
+        }),
+      ),
+    ],
+  },
+  'yarida-kalan': {
+    label: 'Yazım yarıda kaldı',
+    group: 'Hazırlık',
+    steps: () => [
+      state(writing()),
+      { do: 'reset', run: 1 },
+      ...writeSms(1).slice(0, 4),
+      state(writing(2), 2_500),
+      { do: 'reset', run: 2 },
+      ...writeSms(2),
+      ...writeEmail(2),
+      state(ready(), 300),
+    ],
+  },
+  hazirlaniyor: {
+    label: 'Alıcılar hazırlanıyor',
+    group: 'Takip',
+    steps: () => [state(campaign('queued'))],
+  },
+  suruyor: {
+    label: 'Gönderim sürüyor',
+    group: 'Takip',
+    steps: () =>
+      goesOn(
+        sending(
+          delivery(
+            3_000,
+            { delivered: 1_240, awaiting: 186, retry: 34, skipped: 22, failed: 41 },
+            {
+              reasons: [
+                { status: 'skipped', reason: 'consent_revoked', count: 15 },
+                { status: 'skipped', reason: 'rule_mismatch', count: 7 },
+                { status: 'failed', reason: 'landline', count: 19 },
+                { status: 'failed', reason: 'unreachable', count: 12 },
+                { status: 'failed', reason: 'invalid_format', count: 10 },
+              ],
+            },
+          ),
+        ),
+      ),
+  },
+  '429': {
+    label: '429: limit doldu',
+    group: 'Takip',
+    steps: () =>
+      goesOn(
+        sending(
+          delivery(3_000, partial, { wait: { reason: 'rate_limited', until: fromNow(45_000) } }),
+        ),
+      ),
+  },
+  '503': {
+    label: '503: servis yanıt vermiyor',
+    group: 'Takip',
+    steps: () =>
+      goesOn(
+        sending(
+          delivery(3_000, partial, { wait: { reason: 'unavailable', until: fromNow(30_000) } }),
+        ),
+      ),
+  },
+  '401': {
+    label: '401: anahtar reddedildi',
+    group: 'Takip',
+    steps: () =>
+      goesOn(
+        sending(delivery(3_000, partial, { wait: { reason: 'auth', until: fromNow(MINUTE) } })),
+      ),
+  },
+  'sistem-durdurdu': {
+    label: 'Sistem durdurdu',
+    group: 'Takip',
+    steps: () =>
+      goesOn(
+        sending(
+          delivery(
+            3_000,
+            { ...partial, failed: 214 },
+            {
+              status: 'paused',
+              reasons: [
+                { status: 'failed', reason: 'content_rejected', count: 200 },
+                { status: 'failed', reason: 'landline', count: 14 },
+              ],
+              pause: {
+                by: 'system',
+                reason: 'content_rejected',
+                affected: 200,
+                paused_at: fromNow(-2 * HOUR),
+                decide_by: fromNow(22 * HOUR),
+              },
+            },
+          ),
+        ),
+      ),
+  },
+  'kullanici-durdurdu': {
+    label: 'Pazarlamacı durdurdu',
+    group: 'Takip',
+    steps: () =>
+      goesOn(
+        sending(
+          delivery(3_000, partial, {
+            status: 'paused',
+            pause: {
+              by: 'user',
+              reason: 'user',
+              affected: 0,
+              paused_at: fromNow(-5 * MINUTE),
+              decide_by: fromNow(24 * HOUR - 5 * MINUTE),
+            },
+          }),
+        ),
+      ),
+  },
+  'eski-durdurma': {
+    label: 'Eski durdurma: başka sekme sürdürdü',
+    group: 'Takip',
+    otherTab: {
+      channels: [
+        sms({ delivery: delivery(3_000, partial) }),
+        email({ delivery: delivery(5_000, { delivered: 1_850, awaiting: 240 }) }),
+      ],
+    },
+    steps: () => [
+      state(
+        sending(delivery(3_000, partial, { status: 'paused', pause: pausedByUser(Date.now() - HOUR) })),
+      ),
+    ],
+  },
+  'butun-nedenler': {
+    label: 'Bütün nedenler, iki kanal durdu',
+    group: 'Takip',
+    steps: () => [
+      state(
+        sending(
+          delivery(
+            1_250_000,
+            { delivered: 1_000_001, awaiting: 1, retry: 1, skipped: 48_006, failed: 91_237, unconfirmed: 1_040 },
+            {
+              status: 'paused',
+              pause: {
+                ...pausedByUser(Date.now() - 23.99 * HOUR),
+                by: 'system',
+                reason: 'request_rejected',
+              },
+              reasons: [
+                { status: 'skipped', reason: 'consent_revoked', count: 33_000 },
+                { status: 'skipped', reason: 'rule_mismatch', count: 15_000 },
+                { status: 'skipped', reason: 'address_blocked', count: 6 },
+                { status: 'failed', reason: 'unreachable', count: 41_000 },
+                { status: 'failed', reason: 'unknown_outcome', count: 29_000 },
+                { status: 'failed', reason: 'expired', count: 21_000 },
+                { status: 'failed', reason: 'recipient_rejected', count: 230 },
+                { status: 'failed', reason: '63_new_provider_code', count: 7 },
+                { status: 'unconfirmed', reason: 'no_result', count: 1_040 },
+              ],
+            },
+          ),
+          delivery(
+            1,
+            { failed: 1 },
+            {
+              status: 'paused',
+              pause: { ...pausedByUser(Date.now() - 25 * HOUR), by: 'system', reason: 'content_rejected', affected: 1 },
+              reasons: [{ status: 'failed', reason: 'content_rejected', count: 1 }],
+            },
+          ),
+        ),
+      ),
+    ],
+  },
+  'sonuc-bekleyen': {
+    label: 'Bitti, sonuç bekleniyor',
+    group: 'Takip',
+    steps: () =>
+      goesOn(
+        campaign('completed', {
+          channels: [
+            sms({ delivery: delivery(3_000, { delivered: 2_970, unconfirmed: 30 }, { status: 'completed', reasons: [{ status: 'unconfirmed', reason: 'no_result', count: 30 }] }) }),
+            email({ delivery: delivery(5_000, { delivered: 4_700, awaiting: 300 }, { status: 'completed' }) }),
+          ],
+        }),
+      ),
+  },
+  dogrulanamayan: {
+    label: 'Doğrulanamayanlar',
+    group: 'Takip',
+    steps: () => [
+      state(
+        campaign('completed', {
+          channels: [
+            sms({
+              delivery: delivery(
+                3_000,
+                { delivered: 2_960, unconfirmed: 40 },
+                {
+                  status: 'completed',
+                  reasons: [{ status: 'unconfirmed', reason: 'no_result', count: 40 }],
+                },
+              ),
+            }),
+            email({ delivery: delivery(5_000, { delivered: 5_000 }, { status: 'completed' }) }),
+          ],
+        }),
+      ),
+    ],
+  },
+  'tek-kanal': {
+    label: 'Tek kanal',
+    group: 'Takip',
+    steps: () =>
+      goesOn(
+        campaign('sending', {
+          audience: { ...audience, unique_recipients: 3_000 },
+          channels: [sms({ delivery: delivery(3_000, partial) }), email({ enabled: false })],
+        }),
+      ),
+  },
+  'alici-hatasi': {
+    label: 'Alıcılar hazırlanamadı',
+    group: 'Takip',
+    steps: () => [
+      state(campaign('failed', { failure: { stage: 'expansion', code: 'expansion_failed' } })),
+    ],
+  },
+  'baglanti-kopmasi': {
+    label: 'Bağlantı koptu, döndü',
+    group: 'Ortak',
+    steps: () => [state(sending(delivery(3_000, partial))), { do: 'drop', wait: 3_000 }],
+  },
+  '502': {
+    label: '502: sunucu 40 saniye yok',
+    group: 'Ortak',
+    steps: () => [
+      state(sending(delivery(3_000, partial))),
+      { do: 'refuse', wait: 3_000 },
+      { do: 'recover', wait: 40_000 },
+    ],
+  },
+  'susan-baglanti': {
+    label: 'Bağlantı açık ama susuyor',
+    group: 'Ortak',
+    steps: () => [state(sending(delivery(3_000, partial))), { do: 'mute', wait: 1_000 }],
+  },
+  'yanit-kayboldu': {
+    label: 'İstek gitti, yanıt kayboldu',
+    group: 'Ortak',
+    losesFirstAnswer: 'create',
+    steps: () => [state(ready())],
+  },
+  'baslatma-yaniti-kayboldu': {
+    label: 'Başladı, yanıt kayboldu',
+    group: 'Ortak',
+    losesFirstAnswer: 'launch',
+    steps: () => [state(ready())],
+  },
+  'eski-version': {
+    label: 'Eski version: email değişmiş',
+    group: 'Ortak',
+    otherTab: {
+      channels: [
+        sms(),
+        email({ content: { ...emailContent, subject: 'Diğer sekmede yazılan konu' } }),
+      ],
+    },
+    steps: () => [state(ready())],
+  },
+  'ayni-metin': {
+    label: 'Eski version: SMS değişmiş',
+    group: 'Ortak',
+    otherTab: {
+      channels: [sms({ content: { ...smsContent, text: 'Diğer sekmede yazılan SMS' } }), email()],
+    },
+    steps: () => [state(ready())],
+  },
+  'baska-sekme': {
+    label: 'Başka sekmede değişiklik',
+    group: 'Ortak',
+    steps: () => [
+      state(ready()),
+      state(
+        ready({
+          version: 4,
+          channels: [
+            sms({ content: { ...smsContent, text: 'Sepetindeki ürünlerde %15 indirim: magaza.example' } }),
+            email(),
+          ],
+        }),
+        8_000,
+      ),
+    ],
+  },
+  'bos-gecmis': {
+    label: 'Boş geçmiş',
+    group: 'Ortak',
+    list: () => [],
+    steps: () => [state(ready())],
+  },
+  'uzun-gecmis': {
+    label: '100 kampanya',
+    group: 'Ortak',
+    list: () => campaignList(100),
+    steps: () => [state(ready())],
+  },
+} satisfies Record<string, Scenario>
+
+export type ScenarioName = keyof typeof scenarios
+export const isScenarioName = (value: string | null): value is ScenarioName =>
+  value !== null && Object.hasOwn(scenarios, value)
+import type { Campaign } from '@/api/schema'
+import { type Step, state } from './steps'
+
+type Channel = Campaign['channels'][number]
+type Delivery = NonNullable<Channel['delivery']>
+type Counts = Delivery['counts']
+
+const SECOND = 1_000
+const LONGEST = 240
+const DAY = 24 * 60 * 60 * SECOND
+export const isoAt = (ms: number) => new Date(ms).toISOString()
+
+/** Changes one channel's delivery. */
+export const withDelivery = (
+  campaign: Campaign,
+  name: Channel['channel'],
+  change: (delivery: Delivery) => Delivery,
+): Campaign => ({
+  ...campaign,
+  channels: campaign.channels.map((c) =>
+    c.channel === name && c.delivery ? { ...c, delivery: change(c.delivery) } : c,
+  ),
+})
+
+/** One second of sending. People only move between statuses, so the sum stays the target. */
+function advance(name: Channel['channel'], before: Delivery, now: number): Delivery {
+  const counts = { ...before.counts }
+  const reasons = before.reasons.map((line) => ({ ...line }))
+  let { status, wait } = before
+
+  function move(from: keyof Counts, to: keyof Counts, wanted: number, reason?: string) {
+    const count = Math.min(wanted, counts[from])
+    counts[from] -= count
+    counts[to] += count
+    if (count === 0 || !reason || (to !== 'skipped' && to !== 'failed')) return
+    const line = reasons.find((r) => r.status === to && r.reason === reason)
+    if (line) line.count += count
+    else reasons.push({ status: to, reason, count })
+  }
+
+  const results = Math.ceil(counts.awaiting * (name === 'sms' ? 0.5 : 0.2))
+  if (results > 40 && status === 'sending') {
+    move('awaiting', 'failed', 1, name === 'sms' ? 'landline' : 'mailbox_not_found')
+    if (name === 'sms') move('awaiting', 'retry', 1)
+  }
+  move('awaiting', 'delivered', results)
+
+  if (wait && Date.parse(wait.until) <= now)
+    wait = wait.reason === 'auth' ? { ...wait, until: isoAt(now + 60 * SECOND) } : null
+  if (status === 'sending' && !wait) {
+    if (counts.pending >= 100) move('pending', 'skipped', 1, 'consent_revoked')
+    if (counts.pending > 0) move('pending', 'awaiting', 99)
+    else move('retry', 'awaiting', 100)
+  }
+  if (status === 'finishing') {
+    move('pending', 'skipped', 5_000, 'cancelled')
+    move('retry', 'skipped', 5_000, 'cancelled')
+  }
+  const left = counts.pending + counts.retry + (name === 'sms' ? counts.awaiting : 0)
+  if ((status === 'sending' || status === 'finishing') && left === 0) status = 'completed'
+  return { ...before, status, wait, counts, reasons }
+}
+
+/** Every state from now until nothing moves any more, one a second. */
+export function send(campaign: Campaign, from: number): Step[] {
+  const steps: Step[] = []
+  let current = campaign
+  for (let second = 1; second <= LONGEST; second++) {
+    const now = from + second * SECOND
+    const channels = current.channels.map((c) =>
+      c.delivery ? { ...c, delivery: advance(c.channel, c.delivery, now) } : c,
+    )
+    const waiting = channels.some((c) => c.delivery?.status === 'sending' && c.delivery.wait)
+    if (!waiting && JSON.stringify(channels) === JSON.stringify(current.channels)) break
+    const done = channels.every((c) => !c.delivery || c.delivery.status === 'completed')
+    current = {
+      ...current,
+      channels,
+      ...(done && { status: 'completed' }),
+    }
+    steps.push(state(current, SECOND))
+  }
+  return steps
+}
+
+/** Launched: the recipients are written first, then both channels start (spec §6). */
+export function launched(campaign: Campaign, at: number): Step[] {
+  const queued: Campaign = { ...campaign, status: 'queued' }
+  const sending: Campaign = {
+    ...queued,
+    status: 'sending',
+    channels: campaign.channels.map((c) => ({
+      ...c,
+      delivery: c.enabled
+        ? {
+            status: 'sending',
+            target: c.recipients,
+            counts: {
+              delivered: 0,
+              awaiting: 0,
+              pending: c.recipients,
+              retry: 0,
+              skipped: 0,
+              failed: 0,
+              unconfirmed: 0,
+            },
+            reasons: [],
+            wait: null,
+            pause: null,
+          }
+        : null,
+    })),
+  }
+  return [state(queued), state(sending, 2 * SECOND), ...send(sending, at + 2 * SECOND)]
+}
+
+export const pausedByUser = (at: number): NonNullable<Delivery['pause']> => ({
+  by: 'user',
+  reason: 'user',
+  affected: 0,
+  paused_at: isoAt(at),
+  decide_by: isoAt(at + DAY),
+})
+import type { Campaign, CampaignList, CampaignStatus, Meta } from '@/api/schema'
+
+type ChannelState = Campaign['channels'][number]
+type Sms = Extract<ChannelState, { channel: 'sms' }>
+type Email = Extract<ChannelState, { channel: 'email' }>
+type Delivery = NonNullable<ChannelState['delivery']>
+type Counts = Delivery['counts']
+
+const MINUTE = 60_000
+export const fromNow = (ms: number) => new Date(Date.now() + ms).toISOString()
+
+export const PROMPT =
+  "Son 30 günde sepetine ürün ekleyip satın almayan İstanbul'daki müşterilere %15 indirim duyur, samimi bir dille yaz."
+
+export const smsContent: NonNullable<Sms['content']> = {
+  text: "Sepetindeki ürünler seni bekliyor! Bu hafta %15 indirimle tamamla: magaza.example/sepet",
+  opt_out_text: ' RET yaz 1234',
+  issues: [],
+}
+
+export const emailContent: NonNullable<Email['content']> = {
+  subject: 'Sepetindeki ürünlerde %15 indirim',
+  heading: 'Sepetin hâlâ seni bekliyor',
+  paragraphs: [
+    'Merhaba {{first_name}}, geçen günlerde beğenip sepetine eklediğin ürünleri senin için ayırdık.',
+    'Bu hafta sonuna kadar siparişini tamamlarsan %15 indirim kazanıyorsun.',
+  ],
+  button_text: 'Sepetime dön',
+  button_url: 'https://magaza.example/sepet',
+  opt_out_text: 'Bu emailleri almak istemiyorsan aboneliğini buradan kapatabilirsin.',
+  issues: [],
+}
+
+export const audience: NonNullable<Campaign['audience']> = {
+  description:
+    "İstanbul'da yaşayan, son 30 günde sepetine en az 1 ürün ekleyen ve son 30 günde hiç satın alma yapmayan müşteriler.",
+  everyone: false,
+  unique_recipients: 6_200,
+  include_blocked: false,
+  unsupported: [],
+  unsupported_acknowledged: false,
+}
+
+export const sms = (over: Partial<Sms> = {}): Sms => ({
+  channel: 'sms',
+  enabled: true,
+  recipients: 3_000,
+  blocked: [{ reason: 'landline', count: 7 }],
+  content: smsContent,
+  delivery: null,
+  ...over,
+})
+
+export const email = (over: Partial<Email> = {}): Email => ({
+  channel: 'email',
+  enabled: true,
+  recipients: 5_000,
+  blocked: [{ reason: 'mailbox_not_found', count: 12 }],
+  content: emailContent,
+  delivery: null,
+  ...over,
+})
+
+export const generation = (
+  kind: NonNullable<Campaign['generation']>['kind'],
+  over: Partial<NonNullable<Campaign['generation']>> = {},
+): NonNullable<Campaign['generation']> => ({
+  id: `gen-${kind}`,
+  kind,
+  status: 'succeeded',
+  run: 1,
+  error: null,
+  ...over,
+})
+
+export function campaign(status: CampaignStatus, over: Partial<Campaign> = {}): Campaign {
+  return {
+    id: 'demo',
+    prompt: PROMPT,
+    status,
+    version: 1,
+    server_time: fromNow(0),
+    rejection_reason: null,
+    failure: null,
+    generation: generation('content'),
+    audience,
+    channels: [sms(), email()],
+    ...over,
+  }
+}
+
+/** Everyone not listed in `counts` is still waiting for a first attempt. */
+export function delivery(
+  target: number,
+  counts: Partial<Omit<Counts, 'pending'>>,
+  over: Partial<Delivery> = {},
+): Delivery {
+  const placed = Object.values(counts).reduce((sum, n) => sum + n, 0)
+  if (placed > target) throw new Error(`counts exceed target ${target}`)
+  return {
+    status: 'sending',
+    target,
+    counts: {
+      delivered: 0,
+      awaiting: 0,
+      retry: 0,
+      skipped: 0,
+      failed: 0,
+      unconfirmed: 0,
+      ...counts,
+      pending: target - placed,
+    },
+    reasons: [],
+    wait: null,
+    pause: null,
+    ...over,
+  }
+}
+
+export const meta: Meta = {
+  mode: 'test',
+  example_prompts: [
+    { title: 'Terk edilen sepet', text: PROMPT },
+    {
+      title: 'Uzun süredir gelmeyenler',
+      text: 'Son 90 günde alışveriş yapmayan 25-40 yaş arası müşterilere geri dönüş kampanyası hazırla.',
+    },
+    {
+      title: 'Kadın ayakkabı alanlar',
+      text: 'Son 60 günde ayakkabı alan kadın müşterilere yeni sezonu email ile duyur.',
+    },
+  ],
+  example_instructions: {
+    audience: ['Yalnızca kadın müşteriler', 'Son 7 günü al'],
+    sms: ['Daha kısa yaz', 'Daha resmi bir dil kullan'],
+    email: ['Konuyu merak uyandıracak şekilde değiştir', 'Paragrafları kısalt'],
+  },
+}
+
+const listStatuses: CampaignStatus[] = ['sending', 'ready', 'completed', 'rejected', 'failed']
+
+export function campaignList(length: number): CampaignList {
+  return Array.from({ length }, (_, i) => {
+    const status = listStatuses[i % listStatuses.length] ?? 'ready'
+    const prepared = status === 'sending' || status === 'completed'
+    return {
+      id: i === 0 ? 'demo' : `demo-${i}`,
+      prompt: PROMPT,
+      status,
+      created_at: fromNow(-(i + 1) * 45 * MINUTE),
+      channels: [
+        { channel: 'sms', target: prepared ? 3_000 : null },
+        { channel: 'email', target: prepared ? 5_000 : null },
+      ],
+      decide_by: i === 0 ? fromNow(20 * 60 * MINUTE) : null,
+    }
+  })
+}
+import type { Campaign } from '@/api/schema'
+import { emailContent, smsContent } from './fixtures'
+
+/** One thing the pretend server does. `wait` counts from the previous step. */
+export type Step = { wait?: number } & (
+  | { do: 'state'; state: Campaign }
+  | { do: 'draft'; run: number; field: string; delta: string }
+  | { do: 'reset'; run: number }
+  /** drop: streams close once. refuse: streams close, new ones get 502. mute: nothing is sent. */
+  | { do: 'drop' | 'refuse' | 'mute' | 'recover' }
+)
+
+export const state = (state: Campaign, wait = 0): Step => ({ do: 'state', state, wait })
+
+export function write(run: number, field: string, text: string): Step[] {
+  const chunks = text.match(/.{1,14}/gsu) ?? []
+  return chunks.map((delta) => ({ do: 'draft', run, field, delta, wait: 90 }))
+}
+
+export const writeSms = (run: number) => write(run, 'sms.text', smsContent.text)
+export const writeEmail = (run: number, email = emailContent) => [
+  ...write(run, 'email.subject', email.subject),
+  ...write(run, 'email.heading', email.heading),
+  ...email.paragraphs.flatMap((p, i) => write(run, `email.paragraphs.${i}`, p)),
+  ...write(run, 'email.button_text', email.button_text),
+]
+import { setupWorker } from 'msw/browser'
+import { createRoot } from 'react-dom/client'
+import * as z from 'zod'
+import { ScenarioPicker } from './scenario-picker'
+import { isScenarioName, type ScenarioName, scenarios } from './scenarios'
+import { LoggedAction, playScenario } from './server'
+
+const STORAGE_KEY = 'mock-server'
+const Saved = z.object({
+  name: z.string().refine(isScenarioName),
+  startedAt: z.number(),
+  log: z.array(LoggedAction),
+})
+type Saved = { name: ScenarioName; startedAt: number; log: LoggedAction[] }
+
+function readSaved(): Saved | null {
+  try {
+    return Saved.parse(JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? 'null')) as Saved
+  } catch {
+    return null
+  }
+}
+
+const save = (value: Saved) => sessionStorage.setItem(STORAGE_KEY, JSON.stringify(value))
+
+/** ?senaryo= picks a scenario; the tab remembers it, because links inside the app drop it. */
+function currentServer(): Saved {
+  const saved = readSaved()
+  const requested = new URLSearchParams(location.search).get('senaryo')
+  if (saved && (requested === null || requested === saved.name)) return saved
+  const name = isScenarioName(requested) ? requested : 'sorunsuz-yazim'
+  const fresh = { name, startedAt: Date.now(), log: [] }
+  save(fresh)
+  return fresh
+}
+
+function play(name: ScenarioName) {
+  sessionStorage.removeItem(STORAGE_KEY)
+  const startsAtHome = name.endsWith('gecmis') || name === 'yanit-kayboldu'
+  location.assign(`${startsAtHome ? '/' : '/campaigns/demo'}?senaryo=${name}`)
+}
+
+export async function startMocks() {
+  const server = currentServer()
+  const { handlers } = playScenario(scenarios[server.name], {
+    startedAt: server.startedAt,
+    log: server.log,
+    onAction(action) {
+      server.log.push(action)
+      save(server)
+    },
+  })
+  await setupWorker(...handlers).start({ quiet: true })
+  const host = document.body.appendChild(document.createElement('div'))
+  createRoot(host).render(<ScenarioPicker current={server.name} onPick={play} />)
+}
+import { type Scenario, type ScenarioName, isScenarioName, scenarios } from './scenarios'
+
+const groups = ['Hazırlık', 'Takip', 'Ortak'] as const
+const entries = Object.entries<Scenario>(scenarios)
+
+type Props = { current: ScenarioName; onPick: (name: ScenarioName) => void }
+
+export function ScenarioPicker({ current, onPick }: Props) {
+  return (
+    <details className="fixed top-2 left-1/2 z-10 -translate-x-1/2 rounded-md border border-black bg-[#ffe45c] px-3 py-1.5 text-sm text-black">
+      <summary className="cursor-pointer">Senaryo</summary>
+      <label className="my-2 block">
+        <span className="sr-only">Senaryo seç</span>
+        <select
+          className="max-w-56 border border-black bg-white p-1"
+          value={current}
+          onChange={(event) => {
+            if (isScenarioName(event.target.value)) onPick(event.target.value)
+          }}
+        >
+          {groups.map((group) => (
+            <optgroup key={group} label={group}>
+              {entries
+                .filter(([, scenario]) => scenario.group === group)
+                .map(([name, scenario]) => (
+                  <option key={name} value={name}>
+                    {scenario.label}
+                  </option>
+                ))}
+            </optgroup>
+          ))}
+        </select>
+      </label>
+      <button type="button" className="underline" onClick={() => onPick(current)}>
+        Baştan oynat
+      </button>
+    </details>
+  )
+}

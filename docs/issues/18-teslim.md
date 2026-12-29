@@ -1,6 +1,6 @@
 # 18: Teslim paketi
 
-Status: ready-for-human
+Status: done
 
 **Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): D24; CLAUDE.md (Teslim edilecekler)
 
@@ -16,7 +16,7 @@ Projeyi ilk kez gören biri README'yi izleyerek birkaç dakikada çalıştırır
 
 ## Dikkat
 
-- `ai-sessions/` formatı bilinmiyor; önce kullanıcıdan case'in ilgili bölümü istenir.
+- `ai-sessions/` ham oturum kayıtlarıdır (kullanıcı kararı, 29 Aralık 2026).
 
 ## Kabul kriterleri
 
@@ -26,11 +26,11 @@ Projeyi ilk kez gören biri README'yi izleyerek birkaç dakikada çalıştırır
   - `README.md`
 - [x] `DECISIONS.md` ve `docs/adr/` son koda uyar
   - Bütün `D` maddeleri ve ADR 0001–0035 kodla karşılaştırıldı; geride kalan cümleler düzeltildi (`8580f85`)
-- [ ] `ai-sessions/` istenen formattadır ve email, yerel yol ve anahtar içermez
+- [x] `ai-sessions/` istenen formattadır ve email, yerel yol ve anahtar içermez
+  - 20 oturumun ham JSONL kaydı. Kişisel email ve yerel kullanıcı adı maskelendi; anahtar taraması yalnızca belge örnekleri buldu
 - [x] Git geçmişinde anahtar bulunmaz
   - Bütün dalların geçmişi anahtar, `.env` ve özel anahtar dosyası için tarandı; bulunmadı
 
 ## Comments
 
-- **Kalan iş:** `ai-sessions/` için case'in istediği format kullanıcıdan alınmalı. Export commit'ten önce email, yerel yol ve anahtar için taranır.
 - **Arada kalan test:** `TestSend_FiveThousandPeopleAndFiveWorkers` iki kez kaldı. Neden çift mesaj değildir: iki istek provider'a bir öncekinden sonraki saniye dolmadan vardı, 429 aldı ve reddedilen 200 kişiye yeniden gönderildi (D20'nin bilinen sınırı). Test hiç 429 olmamasını bekliyordu. Artık herkesin tam bir kez kabul edildiğini ve isteklerin en fazla %10'unun reddedildiğini sınar; limit bozulunca kaldığı denendi.
