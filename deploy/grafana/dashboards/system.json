@@ -22,11 +22,44 @@
    "asDropdown": false
   }
  ],
+ "annotations": {
+  "list": [
+   {
+    "builtIn": 1,
+    "datasource": {
+     "type": "grafana",
+     "uid": "-- Grafana --"
+    },
+    "enable": true,
+    "hide": true,
+    "iconColor": "rgba(0, 211, 255, 1)",
+    "name": "Annotations & Alerts",
+    "type": "dashboard"
+   },
+   {
+    "datasource": {
+     "type": "grafana",
+     "uid": "-- Grafana --"
+    },
+    "enable": true,
+    "iconColor": "red",
+    "name": "Senaryo arızaları",
+    "target": {
+     "type": "tags",
+     "tags": [
+      "scenario"
+     ],
+     "matchAny": false,
+     "limit": 200
+    }
+   }
+  ]
+ },
  "panels": [
   {
    "type": "stat",
    "title": "Bekleyen",
-   "description": "Henüz mesaj gitmemiş kişi ve kanal sayısı",
+   "description": "Henüz mesaj gitmemiş kişi ve kanal sayısı. `api` veya Postgres kapalıyken yenilenmez",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -75,7 +108,7 @@
   {
    "type": "stat",
    "title": "Sonucu beklenen",
-   "description": "Provider kabul etti, sonuç gelmedi",
+   "description": "Provider kabul etti, sonuç gelmedi. `api` veya Postgres kapalıyken yenilenmez",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -124,7 +157,7 @@
   {
    "type": "stat",
    "title": "Belirsiz",
-   "description": "Provider'ın yanıtı alınamadı",
+   "description": "Provider'ın yanıtı alınamadı. `api` veya Postgres kapalıyken yenilenmez",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -173,7 +206,7 @@
   {
    "type": "stat",
    "title": "En eski bekleyen iş",
-   "description": "Çalışabilecek en eski River işinin yaşı",
+   "description": "Çalışabilecek en eski River işinin yaşı. `api` veya Postgres kapalıyken yenilenmez",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -320,7 +353,7 @@
   {
    "type": "stat",
    "title": "Kanalın kalan beklemesi",
-   "description": "0 ise kanal gönderebilir. En fazla yaklaşık 10 saniye gecikir",
+   "description": "0 ise kanal gönderebilir. En fazla yaklaşık 10 saniye gecikir. `api` veya Postgres kapalıyken yenilenmez",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -383,7 +416,7 @@
   {
    "type": "stat",
    "title": "Üst üste hata",
-   "description": "Provider'ın art arda hatalı yanıtı. Başarılı yanıt sıfırlar. Belirsiz yanıtta üçüncü hata kanalı durdurur",
+   "description": "Provider'ın art arda hatalı yanıtı. Başarılı yanıt sıfırlar. Belirsiz yanıtta üçüncü hata kanalı durdurur. `api` veya Postgres kapalıyken yenilenmez",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -481,6 +514,60 @@
     "y": 4,
     "w": 16,
     "h": 8
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Servisler",
+   "description": "Ayakta olan container sayısı. Docker'a erişim yoksa boştur. Öldürülen sürecin yaklaşık son 1 saniyelik izi ve logu, son 5 saniyelik metriği kaybolur; yarım kalan batch'in izi hiç görünmez. Kırmızı alanlar senaryo koşusunun arızalarıdır",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     },
+     "expr": "max by (service) (scc_service_up)",
+     "legendFormat": "{{service}}"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "none",
+     "min": 0,
+     "decimals": 0,
+     "color": {
+      "mode": "palette-classic"
+     },
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 0,
+      "lineInterpolation": "stepAfter",
+      "spanNulls": false
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none"
+    }
+   },
+   "id": 22,
+   "gridPos": {
+    "x": 0,
+    "y": 12,
+    "w": 24,
+    "h": 7
    }
   },
   {
@@ -772,7 +859,7 @@
    "id": 7,
    "gridPos": {
     "x": 0,
-    "y": 12,
+    "y": 19,
     "w": 12,
     "h": 8
    }
@@ -1066,7 +1153,7 @@
    "id": 8,
    "gridPos": {
     "x": 12,
-    "y": 12,
+    "y": 19,
     "w": 12,
     "h": 8
    }
@@ -1360,7 +1447,7 @@
    "id": 9,
    "gridPos": {
     "x": 0,
-    "y": 20,
+    "y": 27,
     "w": 12,
     "h": 8
    }
@@ -1654,7 +1741,7 @@
    "id": 10,
    "gridPos": {
     "x": 12,
-    "y": 20,
+    "y": 27,
     "w": 12,
     "h": 8
    }
@@ -1948,7 +2035,7 @@
    "id": 11,
    "gridPos": {
     "x": 0,
-    "y": 28,
+    "y": 35,
     "w": 12,
     "h": 8
    }
@@ -2242,7 +2329,7 @@
    "id": 12,
    "gridPos": {
     "x": 12,
-    "y": 28,
+    "y": 35,
     "w": 12,
     "h": 8
    }
@@ -2545,7 +2632,7 @@
    "id": 13,
    "gridPos": {
     "x": 0,
-    "y": 36,
+    "y": 43,
     "w": 12,
     "h": 8
    }
@@ -2839,7 +2926,7 @@
    "id": 14,
    "gridPos": {
     "x": 12,
-    "y": 36,
+    "y": 43,
     "w": 12,
     "h": 8
    }
@@ -3133,7 +3220,7 @@
    "id": 15,
    "gridPos": {
     "x": 0,
-    "y": 44,
+    "y": 51,
     "w": 12,
     "h": 8
    }
@@ -3427,7 +3514,7 @@
    "id": 16,
    "gridPos": {
     "x": 12,
-    "y": 44,
+    "y": 51,
     "w": 12,
     "h": 8
    }
@@ -3775,7 +3862,7 @@
    "id": 17,
    "gridPos": {
     "x": 0,
-    "y": 52,
+    "y": 59,
     "w": 12,
     "h": 8
    }
@@ -4078,7 +4165,7 @@
    "id": 18,
    "gridPos": {
     "x": 12,
-    "y": 52,
+    "y": 59,
     "w": 12,
     "h": 8
    }

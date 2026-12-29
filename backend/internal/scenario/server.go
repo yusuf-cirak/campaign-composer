@@ -46,22 +46,33 @@ type meta struct {
 
 type faultMeta struct {
 	Kind      string           `json:"kind"`
+	Title     string           `json:"title"`
 	Channels  []domain.Channel `json:"channels"`
 	Durations []int            `json:"durations"` // in seconds; empty when a number of people is hit
 	Promises  []string         `json:"promises"`
 	// IsDeath: it needs Docker.
 	IsDeath bool `json:"is_death"`
 	IsOfAI  bool `json:"is_of_ai"`
+	// IsBlocking: nobody is accepted until it is over.
+	IsBlocking bool `json:"is_blocking"`
 }
 
 type summary struct {
 	ID        RunID      `json:"id"`
 	Preset    string     `json:"preset"`
 	Status    string     `json:"status"`
+	SeriesID  RunID      `json:"series_id,omitzero"`
 	Reason    string     `json:"reason,omitzero"`
 	Result    string     `json:"result,omitzero"` // of the worst promise
 	StartedAt time.Time  `json:"started_at"`
 	EndedAt   *time.Time `json:"ended_at"`
+}
+
+// listed is a row of the history. A series is one row that holds its runs.
+type listed struct {
+	summary
+	Total int       `json:"total,omitzero"`
+	Runs  []summary `json:"runs,omitzero"`
 }
 
 // state is everything about a run. The live stream sends exactly the same.
@@ -90,6 +101,9 @@ func (b beginRequest) wish() (start, error) {
 		return start{}, domain.ErrInvalidRequest
 	}
 	s := start{Run: b.ID, Preset: b.Preset, Faults: b.Faults}
+	if b.Preset == presetAll && len(b.Faults) == 0 {
+		return s, nil
+	}
 	if b.Preset != "" {
 		i := slices.IndexFunc(presets, func(p Preset) bool { return p.ID == b.Preset })
 		if i < 0 || len(b.Faults) > 0 {
@@ -185,8 +199,9 @@ func (r *Runner) handleMeta(w http.ResponseWriter, request *http.Request) error 
 			offered = durations[1:] // half a minute is for the end-to-end test only
 		}
 		answer.Faults = append(answer.Faults, faultMeta{
-			Kind: s.kind, Channels: append([]domain.Channel{}, s.channels...), Durations: offered,
+			Kind: s.kind, Title: s.title, Channels: append([]domain.Channel{}, s.channels...), Durations: offered,
 			Promises: s.promises, IsDeath: s.service != "", IsOfAI: s.ofAI,
+			IsBlocking: s.blocks || s.kind == workerDeath || s.kind == postgresDeath,
 		})
 	}
 	answer.IsDockerAvailable = r.hasDocker(request.Context())
@@ -200,10 +215,17 @@ func (r *Runner) handleMeta(w http.ResponseWriter, request *http.Request) error 
 }
 
 func (r *Runner) handleRuns(w http.ResponseWriter, _ *http.Request) error {
-	list := []summary{}
+	list := []listed{}
 	for _, known := range r.all() {
-		list = append(list, known.state(domain.OwnerID{}).summary)
+		if known.series == nil {
+			list = append(list, listed{summary: known.state(domain.OwnerID{}).summary})
+		}
 	}
+	for _, known := range r.allSeries() {
+		now := known.state(domain.OwnerID{})
+		list = append(list, listed{summary: now.summary, Total: now.Total, Runs: now.Runs})
+	}
+	slices.SortStableFunc(list, func(a, b listed) int { return b.StartedAt.Compare(a.StartedAt) })
 	return writeJSON(w, list)
 }
 
@@ -223,7 +245,7 @@ func (r *Runner) handleBegin(w http.ResponseWriter, request *http.Request) error
 	if err != nil {
 		return err
 	}
-	return writeJSON(w, started.state(owner))
+	return writeJSON(w, started.view(owner))
 }
 
 func (r *Runner) handleRun(w http.ResponseWriter, request *http.Request) error {
@@ -231,7 +253,7 @@ func (r *Runner) handleRun(w http.ResponseWriter, request *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return writeJSON(w, known.state(owner))
+	return writeJSON(w, known.view(owner))
 }
 
 func (r *Runner) handleStop(w http.ResponseWriter, request *http.Request) error {
@@ -242,7 +264,7 @@ func (r *Runner) handleStop(w http.ResponseWriter, request *http.Request) error 
 	if err := known.stop(); err != nil {
 		return err
 	}
-	return writeJSON(w, known.state(owner))
+	return writeJSON(w, known.view(owner))
 }
 
 // handleEvents starts with the whole state, so a screen that reconnects needs nothing else. It reads only
@@ -271,7 +293,7 @@ func (r *Runner) handleEvents(w http.ResponseWriter, request *http.Request) erro
 	defer ping.Stop()
 	for {
 		changed := known.nextState()
-		if send("state", known.state(owner)) != nil {
+		if send("state", known.view(owner)) != nil {
 			return nil // the reader left
 		}
 		if pause(request.Context(), stateGap) != nil {
@@ -294,7 +316,7 @@ func (r *Runner) handleEvents(w http.ResponseWriter, request *http.Request) erro
 }
 
 // target finds the run of the address. Every browser may see every run.
-func (r *Runner) target(request *http.Request) (*run, domain.OwnerID, error) {
+func (r *Runner) target(request *http.Request) (playable, domain.OwnerID, error) {
 	owner, _ := ownerOf(request)
 	id, err := domain.ParseV7[runTag](request.PathValue("id"))
 	if err != nil {
@@ -304,10 +326,10 @@ func (r *Runner) target(request *http.Request) (*run, domain.OwnerID, error) {
 	if err != nil {
 		return nil, owner, err
 	}
-	if known.visitor().IsZero() && known.isOver() && !owner.IsZero() {
+	if past, isRun := known.(*run); isRun && past.visitor().IsZero() && past.isOver() && !owner.IsZero() {
 		// After a restart only the campaign knows who started the run. Without Postgres the link is missing.
-		if starter, isFound, err := r.database.owner(request.Context(), known.start.Campaign); err == nil && isFound {
-			known.setOwner(starter)
+		if starter, isFound, err := r.database.owner(request.Context(), past.start.Campaign); err == nil && isFound {
+			past.setOwner(starter)
 		}
 	}
 	return known, owner, nil
@@ -329,11 +351,13 @@ func (r *run) nextState() <-chan struct{} {
 	return r.changed
 }
 
+func (r *run) view(reader domain.OwnerID) any { return r.state(reader) }
+
 func (r *run) state(reader domain.OwnerID) state {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	s := state{
-		summary:    summary{ID: r.start.Run, Preset: r.start.Preset, Status: running, StartedAt: r.began},
+		summary:    summary{ID: r.start.Run, Preset: r.start.Preset, SeriesID: r.start.Series, Status: running, StartedAt: r.began},
 		ServerTime: time.Now(), WaitingFor: r.waitingFor, Numbers: r.numbers,
 		Faults: append([]Fault{}, r.start.Faults...), Services: []container{}, Events: slices.Clone(r.events),
 		Promises: []verdict{},

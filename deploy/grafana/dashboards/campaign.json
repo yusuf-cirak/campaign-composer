@@ -22,11 +22,45 @@
    "asDropdown": false
   }
  ],
+ "annotations": {
+  "list": [
+   {
+    "builtIn": 1,
+    "datasource": {
+     "type": "grafana",
+     "uid": "-- Grafana --"
+    },
+    "enable": true,
+    "hide": true,
+    "iconColor": "rgba(0, 211, 255, 1)",
+    "name": "Annotations & Alerts",
+    "type": "dashboard"
+   },
+   {
+    "datasource": {
+     "type": "grafana",
+     "uid": "-- Grafana --"
+    },
+    "enable": true,
+    "iconColor": "red",
+    "name": "Senaryo arızaları",
+    "target": {
+     "type": "tags",
+     "tags": [
+      "scenario",
+      "campaign:$campaign"
+     ],
+     "matchAny": false,
+     "limit": 200
+    }
+   }
+  ]
+ },
  "panels": [
   {
    "type": "logs",
    "title": "Zaman çizelgesi",
-   "description": "Kampanyanın olayları, eskiden yeniye. Satırı açınca ize gidilir.",
+   "description": "Kampanyanın olayları, eskiden yeniye. Senaryo koşusunun arızaları da buradadır; onlar saniyede bir okunduğu için bir saniye geç yazılabilir. Satırı açınca ize gidilir.",
    "datasource": {
     "type": "loki",
     "uid": "loki"
@@ -38,7 +72,7 @@
       "type": "loki",
       "uid": "loki"
      },
-     "expr": "{service_name=~\"api|worker\"} | campaign_id=\"$campaign\" | event!=\"\" | line_format \"{{.event}}  {{.channel}}  {{.kind}}  {{.reason}}  {{.code}}{{if .wait}}{{.cause}}  {{.failures}}. hata  bekleme {{.wait}}, sapma {{.jitter}}{{end}}{{if .target}}  hedef {{.target}}{{end}}\"",
+     "expr": "{service_name=~\"api|worker|runner\"} | campaign_id=\"$campaign\" | event!=\"\" | line_format \"{{if .run_id}}[senaryo] {{end}}{{.event}}  {{.fault_title}}  {{.service}}  {{.channel}}  {{.kind}}  {{.reason}}  {{.code}}{{if .wait}}{{.cause}}  {{.failures}}. hata  bekleme {{.wait}}, sapma {{.jitter}}{{end}}{{if .target}}  hedef {{.target}}{{end}}\"",
      "queryType": "range",
      "maxLines": 1000
     }
@@ -101,6 +135,66 @@
     "y": 0,
     "w": 12,
     "h": 10
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Kabul edilen (kişi / 5 sn)",
+   "description": "Provider'ın 5 saniyede kabul ettiği kişiler. Kırmızı alanlar senaryo koşusunun arızaları, kırmızı çizgiler gönderimin yeniden başladığı andır. Yarım kalan batch'in izi görünmez.",
+   "datasource": {
+    "type": "tempo",
+    "uid": "tempo"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "tempo",
+      "uid": "tempo"
+     },
+     "queryType": "traceql",
+     "metricsQueryType": "range",
+     "exemplars": 0,
+     "step": "5s",
+     "query": "{span.campaign_id=\"$campaign\" && name=\"delivery.batch\"} | sum_over_time(span.accepted) by (span.channel)"
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "min": 0,
+     "decimals": 0,
+     "color": {
+      "mode": "palette-classic"
+     },
+     "custom": {
+      "drawStyle": "bars",
+      "fillOpacity": 60,
+      "lineWidth": 0,
+      "stacking": {
+       "mode": "normal",
+       "group": "A"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none"
+    }
+   },
+   "id": 7,
+   "gridPos": {
+    "x": 0,
+    "y": 10,
+    "w": 24,
+    "h": 8
    }
   },
   {
@@ -204,7 +298,7 @@
    "id": 3,
    "gridPos": {
     "x": 0,
-    "y": 10,
+    "y": 18,
     "w": 24,
     "h": 8
    }
@@ -310,7 +404,7 @@
    "id": 4,
    "gridPos": {
     "x": 0,
-    "y": 18,
+    "y": 26,
     "w": 24,
     "h": 14
    }
@@ -416,7 +510,7 @@
    "id": 5,
    "gridPos": {
     "x": 0,
-    "y": 32,
+    "y": 40,
     "w": 24,
     "h": 12
    }
@@ -514,7 +608,7 @@
    "id": 6,
    "gridPos": {
     "x": 0,
-    "y": 44,
+    "y": 52,
     "w": 24,
     "h": 8
    }

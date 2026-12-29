@@ -803,7 +803,7 @@ nginx `/api/scenario/` yolunu `runner`'a verir (`events` için buffering kapalı
 
 | Yöntem | Yol | İş |
 |---|---|---|
-| GET | `/api/scenario/meta` | Arızalar (süreleri, ölüm mü, AI'ın mı), ölüm anları, `worker` sayısı, sözler, AI koşusunun sözleri, hazır senaryolar, Docker'ın kullanılabilirliği, başlamayı engelleyen neden, Grafana portu |
+| GET | `/api/scenario/meta` | Arızalar (adı, süreleri, ölüm mü, AI'ın mı, gönderimi durdurur mu), ölüm anları, `worker` sayısı, sözler, AI koşusunun sözleri, hazır senaryolar, Docker'ın kullanılabilirliği, başlamayı engelleyen neden, Grafana portu |
 | GET | `/api/scenario/runs` | Son 100 koşu |
 | POST | `/api/scenario/runs` | Hazır senaryonun kimliği (`preset`), kendi arızaları (`faults`) veya "hepsi" ile koşu başlatır. Koşunun kimliğini ekran üretir (UUIDv7); aynı kimlik ikinci koşu açmaz |
 | GET | `/api/scenario/runs/:id` | Tam durum: arızalar, servisler, sayılar, olaylar, sözler ve kanıt |
@@ -828,7 +828,7 @@ nginx `/api/scenario/` yolunu `runner`'a verir (`events` için buffering kapalı
 
 ### Gözlem
 
-- `runner` her arızayı Grafana'nın `/api/annotations` adresine aralık, "gönderim yeniden başladı"yı nokta olarak yazar; `run_id` ve arıza kimliğiyle etiketler. API tekrarı önlemediği için yazmadan önce koşunun işaretlerini arar.
+- `runner` her arızayı Grafana'nın `/api/annotations` adresine aralık, "gönderim yeniden başladı"yı nokta olarak yazar; `run_id` ve arıza kimliğiyle etiketler. API tekrarı önlemediği için yazmadan önce koşunun işaretlerini arar. Grafana yanıt vermezse koşu beklemez. Kampanya sayfasında işaretler "Kabul edilen (kişi / 5 sn)" panelinin üstündedir.
 - `scc_service_up{service}` ayakta olan container sayısıdır; soket yoksa verilmez. Sistem sayfasında "Servisler" panelindedir.
 - Koşunun olayları `campaign_id` ve `run_id` ile loglanır; kampanya sayfasının zaman çizelgesi onları da gösterir. İkisi de metrik etiketi olmaz.
 - Veritabanından okunan panellerin açıklamasında "`api` veya Postgres kapalıyken yenilenmez" yazar.

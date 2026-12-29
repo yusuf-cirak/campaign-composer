@@ -38,7 +38,7 @@ test-e2e:
 	docker compose -p $(E2E) up -d --build --wait && \
 	$(GO_RUN) --network $(E2E)_default -e SCC_E2E_URL=http://web -e SCC_E2E_GRAFANA=http://otel-lgtm:3000 -e SCC_E2E_PROJECT=$(E2E) \
 		-e SCC_E2E_PROVIDER=http://mock-provider:8091 -e "SCC_E2E_DATABASE=postgres://scc:scc@postgres:5432/scc?sslmode=disable" \
-		$(GO_IMAGE) go test -count=1 -v ./internal/test/e2e
+		$(GO_IMAGE) go test -count=1 -timeout 15m -v ./internal/test/e2e
 
 # Costs money: shows the estimate first and goes on only after "e". ONAY=e answers in advance.
 # PROVIDER and MODEL choose the service and the model. The key comes from the environment or from .env.

@@ -328,8 +328,17 @@ func TestJudge_FaultWithoutEffectProvesNothing(t *testing.T) {
 			t.Errorf("%s: %+v", name, v)
 		}
 	}
+	// The channel was through before the campaign could be refused, so it was not cancelled either.
+	e, f := faultCases[promiseOnlyThisChannel].sound()
+	e.facts = map[string]faultFacts{}
+	for i := range e.stats {
+		e.stats[i].Status, e.stats[i].CancelReason = domain.ChannelCompleted, nil
+	}
+	if v := verdictOf(e, promiseOnlyThisChannel); v.Result != untested || v.Reason != untestedNoEffect {
+		t.Errorf("%s: %+v", f.Kind, v)
+	}
 	// It came when everybody had been served.
-	e, _ := outage(unavailable)()
+	e, _ = outage(unavailable)()
 	e.requests = e.requests[:1]
 	if v := verdictOf(e, promiseResumes); v.Result != untested || v.Reason != untestedNobodyLeft {
 		t.Errorf("%+v", v)

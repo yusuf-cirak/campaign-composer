@@ -116,6 +116,7 @@ const (
 // run is one scenario. Everything that has to survive a restart is an entry of its file.
 type run struct {
 	*Runner
+	series *series // nil for a run that was started alone
 
 	mu      sync.Mutex
 	start   start
@@ -156,6 +157,7 @@ type run struct {
 	changed    chan struct{} // closed at the next change
 	ownerCame  chan struct{}
 	interrupt  context.CancelCauseFunc
+	drawing    drawing
 }
 
 var errStopRequested = errors.New("scenario: a person stopped the run")
@@ -212,6 +214,9 @@ func (r *run) apply(e entry) {
 func (r *run) touch() {
 	close(r.changed)
 	r.changed = make(chan struct{})
+	if r.series != nil {
+		r.series.touch()
+	}
 }
 
 // write stores an entry first and believes it afterwards. The lock is held while the disk works, so the
@@ -241,6 +246,9 @@ func (r *run) happened(ctx context.Context, e Event) {
 	}
 	if e.Fault != "" {
 		fields = append(fields, zap.String("fault", e.Fault))
+		if i := slices.IndexFunc(r.start.Faults, func(f Fault) bool { return f.ID == e.Fault }); i >= 0 {
+			fields = append(fields, zap.String("fault_title", r.start.Faults[i].spec().title))
+		}
 	}
 	if e.Reason != "" {
 		fields = append(fields, zap.String("reason", e.Reason))
@@ -335,10 +343,15 @@ func (r *run) play(process context.Context) {
 		interrupt(errStopRequested)
 	}
 	watching, stopWatching := context.WithCancel(process)
+	defer func() {
+		if process.Err() == nil {
+			r.drawLast(process) // after the watchers, which draw too
+		}
+	}()
 	var watchers sync.WaitGroup
 	defer watchers.Wait()
 	defer stopWatching()
-	for _, look := range []func(context.Context){r.lookAtDatabase, r.lookAtProvider, r.lookAtGate, r.lookAtConsents, r.bringChecksForward, r.lookAtWork} {
+	for _, look := range []func(context.Context){r.lookAtDatabase, r.lookAtProvider, r.lookAtGate, r.lookAtConsents, r.bringChecksForward, r.lookAtWork, r.draw} {
 		watchers.Go(func() {
 			for look(watching); pause(watching, readEvery) == nil; {
 				look(watching)
@@ -444,6 +457,11 @@ func (r *run) finish(ctx context.Context, end ending) {
 }
 
 func (r *run) perform(ctx context.Context) error {
+	// A series goes on without Docker. The runs that need it are untested then.
+	isOpened, _ := r.has(stepOpenCampaign)
+	if r.series != nil && !isOpened && needsDocker(r.start.Faults) && !r.hasDocker(ctx) {
+		return &endError{errNoDocker.Code}
+	}
 	r.wait(waitCampaign)
 	if err := r.openCampaign(ctx); err != nil {
 		return err
@@ -502,6 +520,9 @@ func (r *run) setOwner(owner domain.OwnerID) {
 func (r *run) findOwner(ctx context.Context) error {
 	for end := time.Now().Add(r.ownerTime); r.visitor().IsZero(); {
 		owner, isFound, err := r.database.owner(ctx, r.start.Campaign)
+		if !isFound && err == nil && r.series != nil {
+			owner, isFound, err = r.series.findOwner(ctx)
+		}
 		if isFound {
 			r.setOwner(owner)
 			return nil

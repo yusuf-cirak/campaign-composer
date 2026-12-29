@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json/v2"
+	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,14 +35,14 @@ import (
 const runnerEnv = "SCC_TEST_RUNNER"
 
 type runnerSettings struct {
-	Addr, AI, DB, API, Provider, Gate, Dir string
-	Settle                                 int // seconds
+	Addr, AI, DB, API, Provider, Gate, Grafana, Dir string
+	Settle                                          int // seconds
 }
 
 func runRunner(ctx context.Context, s runnerSettings, log *zap.Logger) error {
 	r, err := scenario.New(ctx, config.Runner{
 		HTTPAddr: s.Addr, AIAddr: s.AI, DatabaseURL: config.NewSecret(s.DB), APIURL: s.API,
-		ProviderURL: s.Provider, GateURL: s.Gate, GrafanaPort: 3300, RunsDir: s.Dir, SettleTime: time.Duration(s.Settle) * time.Second,
+		ProviderURL: s.Provider, GateURL: s.Gate, GrafanaURL: s.Grafana, GrafanaPort: 3300, RunsDir: s.Dir, SettleTime: time.Duration(s.Settle) * time.Second,
 	}, log)
 	if err != nil {
 		return err
@@ -84,6 +87,82 @@ func startFakeGate(t testing.TB) *fakeGate {
 	return g
 }
 
+// fakeGrafana keeps annotations as the real one does: the same request twice makes two of them.
+type fakeGrafana struct {
+	URL string
+	// hangs: it takes requests and never answers.
+	hangs atomic.Bool
+	mu    sync.Mutex
+	marks []grafanaMark
+}
+
+type grafanaMark struct {
+	ID      int      `json:"id"`
+	Time    int64    `json:"time"`
+	TimeEnd int64    `json:"timeEnd"`
+	Tags    []string `json:"tags"`
+	Text    string   `json:"text"`
+}
+
+func startFakeGrafana(t testing.TB) *fakeGrafana {
+	g := &fakeGrafana{}
+	isLost := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var next grafanaMark
+		body, err := io.ReadAll(r.Body) // a request that is not read to its end never notices that the client left
+		if err != nil || r.Method != http.MethodGet && json.Unmarshal(body, &next) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if g.hangs.Load() {
+			<-r.Context().Done()
+			return
+		}
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		switch r.Method {
+		case http.MethodGet:
+			found := slices.DeleteFunc(slices.Clone(g.marks), func(m grafanaMark) bool {
+				return slices.ContainsFunc(r.URL.Query()["tags"], func(tag string) bool { return !slices.Contains(m.Tags, tag) })
+			})
+			_ = json.MarshalWrite(w, found)
+		case http.MethodPost:
+			next.ID = len(g.marks) + 1
+			g.marks = append(g.marks, next)
+			if !isLost { // the first one is written, but its answer gets lost
+				isLost = true
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			_ = json.MarshalWrite(w, fields{"id": next.ID})
+		case http.MethodPatch:
+			var id int
+			_, _ = fmt.Sscanf(r.URL.Path, "/api/annotations/%d", &id)
+			next.ID = id
+			g.marks[id-1] = next
+			_ = json.MarshalWrite(w, fields{})
+		}
+	}))
+	t.Cleanup(server.Close)
+	g.URL = server.URL
+	return g
+}
+
+// drawn returns the marks by their text and fails when one of them exists twice.
+func (g *fakeGrafana) drawn(t testing.TB) map[string]grafanaMark {
+	t.Helper()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	list := map[string]grafanaMark{}
+	for _, m := range g.marks {
+		if _, isTwice := list[m.Text]; isTwice {
+			t.Errorf("%q is drawn twice", m.Text)
+		}
+		list[m.Text] = m
+	}
+	return list
+}
+
 func (g *fakeGate) requests() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -94,6 +173,7 @@ func (g *fakeGate) requests() []string {
 type scenarioStack struct {
 	*stack
 	gate     *fakeGate
+	grafana  *fakeGrafana
 	settings runnerSettings
 }
 
@@ -111,13 +191,13 @@ func newScenarioStack(t *testing.T, o stackOptions) *scenarioStack {
 	}
 	o.template, o.ai = testkit.Seeded, llm.Router{Usual: usual, Scenario: free}
 	o.retryWaits = []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second} // the runner knows the real ones
-	s := &scenarioStack{stack: newStack(t, o), gate: startFakeGate(t)}
+	s := &scenarioStack{stack: newStack(t, o), gate: startFakeGate(t), grafana: startFakeGrafana(t)}
 	for _, channel := range domain.Channels {
 		s.provider.scenario(channel, fields{"webhooks": fields{"delay_ms": 10}})
 	}
 	s.settings = runnerSettings{
 		Addr: freeAddr(t), AI: ai, DB: s.db.URL, API: "http://" + s.addr, Provider: s.provider.URL,
-		Gate: s.gate.URL, Dir: t.TempDir(), Settle: 480,
+		Gate: s.gate.URL, Grafana: s.grafana.URL, Dir: t.TempDir(), Settle: 480,
 	}
 	return s
 }
@@ -250,6 +330,7 @@ func TestScenario_RunSendsItsCampaignInLiveMode(t *testing.T) {
 	t.Parallel()
 	real, server := liveAI(t, zap.NewNop(), ruleOrTexts(t, composer.Examples[0]))
 	s := newScenarioStack(t, stackOptions{isLive: true, ai: real})
+	s.settings.Grafana = "http://127.0.0.1:1"
 	stop := s.startRunner()
 	v := s.visitor()
 	id := s.begin(v)
@@ -501,6 +582,12 @@ func TestScenario_FaultsKeepTheirPromises(t *testing.T) {
 					t.Errorf("%d events %s, want %d", n, kind, want)
 				}
 			}
+			testkit.Eventually(t, testWait, "a mark for every fault and every return", func() bool {
+				return len(s.grafana.drawn(t)) == len(tt.faults)+tt.events["resumed"]
+			})
+			if m, isDrawn := s.grafana.drawn(t)["SMS: 429, yavaşla"]; name == "answers" && (!isDrawn || (m.TimeEnd-m.Time+500)/1000 != 30) {
+				t.Errorf("a fault of 30 seconds is drawn as %+v", m)
+			}
 			s.checkRunFile(id)
 		})
 	}
@@ -519,6 +606,7 @@ func TestScenario_FaultsOfTheAI(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := newScenarioStack(t, stackOptions{})
+			s.grafana.hangs.Store(true) // nothing of it may reach the run
 			s.startRunner()
 			v := s.visitor()
 			id := newKey()
@@ -622,6 +710,14 @@ func TestScenario_KilledRunnerKillsOnce(t *testing.T) {
 			kills := slices.DeleteFunc(s.gate.requests(), func(path string) bool { return path != "/kill" })
 			if len(kills) != 1 || got.has("service_died") != 1 || got.has("service_ready") != 1 {
 				t.Errorf("%d kills: %s", len(kills), toJSON(t, got.Events))
+			}
+			// Three runners drew it, and the first answer of Grafana was lost.
+			testkit.Eventually(t, testWait, "the mark of the death", func() bool {
+				m, isDrawn := s.grafana.drawn(t)["Valkey ölümü"]
+				return isDrawn && m.TimeEnd-m.Time >= 1000 && slices.Contains(m.Tags, "campaign:"+*got.CampaignID)
+			})
+			if n := len(s.grafana.drawn(t)); n != 1 {
+				t.Errorf("%d marks", n)
 			}
 		})
 	}
@@ -839,5 +935,78 @@ func (s *scenarioStack) listen(v *visitor, id string) (next func() runState) {
 		}
 		s.Fatalf("the stream ended: %v", lines.Err())
 		return runState{}
+	}
+}
+
+type seriesState struct {
+	runState
+	Total int
+	Runs  []runState
+}
+
+func (s *scenarioStack) series(v *visitor, id string) seriesState {
+	s.Helper()
+	var now seriesState
+	body := s.at(v).get("/runs/"+id, http.StatusOK)
+	if err := json.Unmarshal([]byte(body), &now, json.MatchCaseInsensitiveNames(true)); err != nil {
+		s.Fatalf("%v: %s", err, body)
+	}
+	return now
+}
+
+// Without Docker the short presets still play. The runner dies in the second one.
+func TestScenario_AllPresetsInOneSeries(t *testing.T) {
+	t.Parallel()
+	s := newScenarioStack(t, stackOptions{})
+	s.shrink()
+	s.gate.isBlind = true
+	stop := s.startRunner()
+	v := s.visitor()
+	busy := s.addCampaign(people{domain.SMS: 5})
+
+	id := newKey()
+	s.at(v).post("/runs", "", fields{"id": id, "preset": "all"}, http.StatusOK)
+	testkit.Eventually(t, testWait, "the series to wait for the other campaign", func() bool {
+		return s.series(v, id).WaitingFor == "campaign_active"
+	})
+	testkit.Exec(t, s.db, "UPDATE campaign_channels SET status = 'completed', finished_at = now() WHERE campaign_id = $1", busy)
+	testkit.Exec(t, s.db, "UPDATE campaigns SET status = 'completed', finished_at = now() WHERE id = $1", busy)
+	if body := s.at(v).post("/runs", "", fields{"id": newKey(), "preset": "all"}, http.StatusConflict); !strings.Contains(body, "run_active") {
+		t.Error(body)
+	}
+	at := func(preset int) func() bool { // counts from one
+		return func() bool { return len(s.series(v, id).Runs) == preset }
+	}
+	testkit.Eventually(t, 2*time.Minute, "the second preset", at(2))
+	stop()
+	s.startRunner()
+	testkit.Eventually(t, 4*time.Minute, "the run after the one that needs Docker", at(6))
+	s.at(v).post("/runs/"+id+"/stop", "", fields{}, http.StatusOK)
+	testkit.Eventually(t, testWait, "the series to end", func() bool { return s.series(v, id).Status != "running" })
+
+	got := s.series(v, id)
+	if got.Status != "stopped" || got.Result != "untested" || got.Total != 18 || len(got.Runs) != 6 {
+		t.Errorf("the series is %s %s with %d of %d runs", got.Status, got.Result, len(got.Runs), got.Total)
+	}
+	// So few people have their messages before the campaign can be refused.
+	want := []string{"kept", "kept", "kept", "untested", "untested", ""}
+	for i, r := range got.Runs {
+		if r.Result != want[i] || i < 5 && r.Status != "finished" {
+			t.Errorf("run %d: %s", i+1, toJSON(t, s.run(v, r.ID)))
+		}
+	}
+	if got.Runs[4].Reason != "docker_unavailable" || got.Runs[5].Status != "stopped" {
+		t.Errorf("%s", toJSON(t, got.Runs[4:]))
+	}
+	s.at(v).post("/runs/"+id+"/stop", "", fields{}, http.StatusConflict)
+	var list []seriesState
+	if err := json.Unmarshal([]byte(s.at(v).get("/runs", http.StatusOK)), &list, json.MatchCaseInsensitiveNames(true)); err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || len(list[0].Runs) != 6 {
+		t.Errorf("the history shows %s", toJSON(t, list))
+	}
+	if meta := s.at(v).get("/meta", http.StatusOK); strings.Contains(meta, "run_active") {
+		t.Error("the series still blocks the next run")
 	}
 }

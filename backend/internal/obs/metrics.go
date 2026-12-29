@@ -41,6 +41,20 @@ var (
 	ChannelFailures = must(otel.Meter(scope).Int64Gauge("scc_channel_failures", metric.WithDescription("Provider failures in a row on a channel")))
 )
 
+// ObserveServices measures how many containers of each service are up, whenever the metrics are read. A
+// service without an entry is not measured.
+func ObserveServices(read func(context.Context) map[string]int) error {
+	_, err := otel.Meter(scope).Int64ObservableGauge("scc_service_up",
+		metric.WithDescription("Containers of a service that are up"),
+		metric.WithInt64Callback(func(ctx context.Context, o metric.Int64Observer) error {
+			for service, n := range read(ctx) {
+				o.Observe(int64(n), metric.WithAttributes(attribute.String("service", service)))
+			}
+			return nil
+		}))
+	return err
+}
+
 var counters []metric.Int64Counter
 
 func counter(name, description string) metric.Int64Counter {

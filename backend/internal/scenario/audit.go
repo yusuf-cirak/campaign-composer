@@ -97,7 +97,7 @@ func judge(e *evidence) []verdict {
 			f := e.faults[slices.IndexFunc(e.faults, func(f Fault) bool { return f.ID == v.Fault })]
 			found, reason = faultJudges[v.Promise](e, f)
 			if f.spec().ofProvider && e.facts[f.ID].Effects == 0 {
-				reason = untestedNoEffect
+				found, reason = proof{}, untestedNoEffect // what did not happen can break nothing
 			}
 		}
 		list[i].conclude(found, reason)

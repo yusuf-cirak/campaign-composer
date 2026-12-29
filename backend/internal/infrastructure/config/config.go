@@ -201,6 +201,7 @@ type Runner struct {
 	APIURL       string `koanf:"api_url"`
 	ProviderURL  string `koanf:"provider_admin_url"`
 	GateURL      string `koanf:"gate_url"`
+	GrafanaURL   string `koanf:"grafana_url"`
 	GrafanaPort  int    `koanf:"grafana_port"` // on the visitor's computer
 	RunsDir      string `koanf:"runs_dir"`
 	// SettleTime is how long after its last fault a run may take. Then the missing proof counts against it.
@@ -210,7 +211,7 @@ type Runner struct {
 func LoadRunner(environ []string) (Runner, error) {
 	c := Runner{
 		HTTPAddr: ":8080", AIAddr: ":8060", InternalAddr: ":9090", APIURL: "http://api:8080",
-		ProviderURL: "http://mock-provider:8091", GateURL: "http://gate:8070", GrafanaPort: 3300, RunsDir: "/runs",
+		ProviderURL: "http://mock-provider:8091", GateURL: "http://gate:8070", GrafanaURL: "http://otel-lgtm:3000", GrafanaPort: 3300, RunsDir: "/runs",
 		SettleTime: 8 * time.Minute,
 	}
 	problems := load(environ, &c)

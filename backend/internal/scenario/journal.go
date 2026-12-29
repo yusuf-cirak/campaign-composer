@@ -59,6 +59,8 @@ type start struct {
 	Campaign domain.CampaignID `json:"campaign"`
 	Preset   string            `json:"preset"`
 	Faults   []Fault           `json:"faults,omitzero"`
+	// Series is the one the run belongs to.
+	Series RunID `json:"series,omitzero"`
 }
 
 // audit is written before the cleaning up, which destroys the evidence.
