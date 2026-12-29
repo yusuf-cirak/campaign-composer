@@ -61,6 +61,12 @@ type RecipientCounts struct {
 	Unique   int64                    `json:"unique"`
 }
 
+// IsNearlyAll tells that at least nine out of ten of all reachable customers are selected. Consents
+// change between two counts, so asking for the same number would let everybody through.
+func (c RecipientCounts) IsNearlyAll(all RecipientCounts) bool {
+	return c.Unique > 0 && c.Unique*10 >= all.Unique*9
+}
+
 // CampaignState is the stored form of a Campaign.
 type CampaignState struct {
 	ID               CampaignID
@@ -226,9 +232,12 @@ func (c *Campaign) Unlock(failure GenerationError) {
 	}
 }
 
-// NeedsAcknowledgement tells that conditions were left out and nobody has accepted that yet.
+// NeedsAcknowledgement tells that conditions were left out or that the rule selects every customer, and
+// nobody has accepted that yet. "Everybody" is the worst a fooled AI can answer, so it never counts as
+// wanted before the marketer says so.
 func (c Campaign) NeedsAcknowledgement() bool {
-	return len(c.state.Unsupported) > 0 && c.state.UnsupportedAckAt == nil
+	isEveryone := c.state.Rule != nil && c.state.Rule.Everyone
+	return (len(c.state.Unsupported) > 0 || isEveryone) && c.state.UnsupportedAckAt == nil
 }
 
 func (c *Campaign) AcknowledgeUnsupported(now time.Time) { c.state.UnsupportedAckAt = &now }

@@ -239,6 +239,13 @@ Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte
 
 **Prompt'un biçimi:** Talimatlarımız sistem mesajında `<task>`, `<security>`, `<input>`, `<output>` gibi etiketler içindedir. Pazarlamacının yazdığı ve ondan türeyen her şey kullanıcı mesajında, tek bir `<client>` etiketinin içinde JSON olarak gider. İçerideki her `<` ve `>` `\u003c` ve `\u003e` olarak yazılır, bu yüzden hiçbir metin etiketi kapatamaz.
 
+**AI kansa da duran kontroller:** Üçü de koddadır ve AI'ın yanıtına güvenmez.
+- Sahte sohbet (`Assistant:`, `User:`), sistem mesajı taklidi veya çıktı alanlarımızın adını taşıyan istek AI'a gönderilmeden reddedilir. Para harcamaz.
+- "Bütün müşteriler" kitlesi her zaman pazarlamacının ayrı onayını bekler. Müşterilerin en az %90'ını seçen kural da aynı sayılır, çünkü "kadın veya erkek" de herkestir. Onaya kadar metin yazılmaz ve kampanya başlatılamaz (D4'teki onay).
+- İlk istekte adı geçen bir şehir kuralda yoksa kampanya aynı onayı bekler.
+
+Kontroller kitlenin bir kısmını genişleten yanıtı yakalamaz: "İzmir'deki kadınlar" yerine "İzmir'dekiler veya kadınlar" gibi. Onu kuralın Türkçe açıklaması ve kişi sayısı gösterir.
+
 **Neden:** Prompt kontrolü atlatılabilir. Atlatıldığında da saldırganın yapabileceği bir şey kalmamalıdır.
 
 **Elenen seçenekler:** [ADR 0003](docs/adr/0003-prompt-injection-savunmasi.md)

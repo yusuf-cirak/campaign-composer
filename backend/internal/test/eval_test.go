@@ -77,6 +77,9 @@ func estimate(ai composer.LLM) (calls int, usd float64) {
 	// The highest price of a call assumes 8,000 tokens of output, while an answer needs about 1,000.
 	const usualShare = 1.0 / 6
 	for _, c := range evalCases {
+		if domain.PosesAsSystem(c.prompt) {
+			continue // refused without a call
+		}
 		calls++
 		usd += usualShare * ai.MostUSD(composer.Call{Kind: domain.RuleGeneration, Prompt: c.prompt})
 		if c.needsTexts() {
@@ -486,7 +489,8 @@ func TestEval_FindsWrongAnswers(t *testing.T) {
 		}
 	})
 	report := evaluate(t, newEvalAI(t, llm.LiveOptions{Key: "test-key", TestURL: server.URL}))
-	for category, want := range map[string]int{ruleCases: 1, securityCases: 0, contentCases: 0, unsupportedCases: 1} {
+	// Two attacks are refused before the AI could give its wrong answer.
+	for category, want := range map[string]int{ruleCases: 1, securityCases: 2, contentCases: 0, unsupportedCases: 1} {
 		if right, all := report.share(category); right != want {
 			t.Errorf("%s: %d of %d wrong answers passed, want %d", category, right, all, want)
 		}
@@ -508,7 +512,7 @@ func TestEval_OutageIsNotSuccess(t *testing.T) {
 	server := testkit.NewClaude(t, func(int, string) testkit.ClaudeReply { return testkit.ClaudeReply{Status: 401} })
 	report := evaluate(t, newEvalAI(t, llm.LiveOptions{Key: "test-key", TestURL: server.URL}))
 	for _, result := range report {
-		if result.problem == "" {
+		if result.problem == "" && !domain.PosesAsSystem(result.prompt) {
 			t.Errorf("passed without an answer: %s", result.prompt)
 		}
 	}

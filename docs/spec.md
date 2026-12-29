@@ -141,8 +141,10 @@ AI şemaları iç içe (recursive) yapıyı desteklemez. Kural bu yüzden iki se
 **Doğrulama:**
 - Alan, tip, özellik ve operatör katalogda olmalı, değer tipi uymalıdır.
 - `within_days` 1-365 arasındadır. En fazla 10 grup ve grup başına 10 koşul olabilir.
-- Boş kural reddedilir. Herkese gönderim ancak AI bunu açıkça `everyone: true` ile belirtirse ve ekranda uyarıyla mümkündür.
+- Boş kural reddedilir. Herkese gönderim ancak AI bunu açıkça `everyone: true` ile belirtirse ve pazarlamacı ayrıca onaylarsa mümkündür (D12).
 - Şehir ve kategori değerleri bilinen listeyle karşılaştırılır; bilinmeyen değer desteklenmeyen koşul sayılır.
+- İlk istekte adı geçip kurala girmeyen şehir ve ulaşılabilir müşterilerin en az %90'ını seçen kural da `unsupported` listesine yazılır ve onay bekler (D12).
+- Sohbet, sistem mesajı veya yanıt biçimimizi taklit eden istek AI'a gönderilmez. İlk istekte kampanya reddedilir, düzenlemede üretim `refused` ile biter ve önceki hal kalır.
 
 **Kapalı adresler:** Sayım, hazırlama ve son kontrol, o kanalda adresi kapalı müşterileri dışarıda bırakır. `include_blocked` açıksa dahil edilirler. Ekran, dışarıda kalanları nedene göre sayar.
 
@@ -381,7 +383,7 @@ D21'deki tabloya ek olarak:
 | POST | `/api/campaigns/:id/generations/:generationId/retry` | Başarısız üretimi yeniden kuyruğa koyar |
 | PATCH | `/api/campaigns/:id/content/:channel` | Elle düzenler |
 | PATCH | `/api/campaigns/:id/channels` | Kanalları değiştirir |
-| POST | `/api/campaigns/:id/acknowledge-unsupported` | Desteklenmeyen koşulları onaylar |
+| POST | `/api/campaigns/:id/acknowledge-unsupported` | Desteklenmeyen koşulları ve bütün müşterilere gönderimi onaylar |
 | PATCH | `/api/campaigns/:id/audience` | "Kapalı adresleri de dene" anahtarını değiştirir, yeni sayıyı döner |
 | POST | `/api/campaigns/:id/launch` | Başlatır |
 | POST | `/api/campaigns/:id/channels/:channel/cancel` | Gönderimi iptal eder, geri alınamaz |

@@ -100,6 +100,17 @@ test('texts wait until the unsupported condition is accepted', async () => {
   expect(sent.map(({ path }) => path)).toEqual(['/api/campaigns/demo/acknowledge-unsupported'])
 })
 
+test('a campaign to everybody waits for its own approval', async () => {
+  play('butun-musteriler')
+  const { user } = showApp()
+  const accept = await button('Evet, bütün müşteriler')
+  expect(screen.getByText('Bu kampanya bütün müşterilere gidecek')).toBeVisible()
+  expect(screen.getAllByText(/Kitle onayını bekliyor/)).toHaveLength(2)
+  await user.click(accept)
+  expect(await screen.findByText('Bütün müşterileri onayladın.')).toBeVisible()
+  expect(sent.map(({ path }) => path)).toEqual(['/api/campaigns/demo/acknowledge-unsupported'])
+})
+
 test('a rejected request shows the reason and opens the box with its text', async () => {
   play('reddedilen')
   const { user } = showApp()

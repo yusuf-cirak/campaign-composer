@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -118,6 +119,9 @@ type generation struct {
 const callTime = 105 * time.Second
 
 func (j *generation) run(ctx context.Context) error {
+	if j.posesAsSystem() {
+		return j.refuse(ctx)
+	}
 	failure, err := j.ensureAnswer(ctx)
 	if err != nil {
 		return err
@@ -131,6 +135,24 @@ func (j *generation) run(ctx context.Context) error {
 	if failure != "" {
 		return j.fail(ctx, failure)
 	}
+	return j.succeed(ctx)
+}
+
+func (j *generation) posesAsSystem() bool {
+	if j.row.Kind() == domain.RuleGeneration {
+		return domain.PosesAsSystem(j.campaign.State().Prompt)
+	}
+	return domain.PosesAsSystem(j.row.Instruction())
+}
+
+// refuse ends the work without a call. The AI cannot be fooled by a text that it never reads.
+func (j *generation) refuse(ctx context.Context) error {
+	j.log.Warn("request poses as the system", obs.Ctx(ctx))
+	if j.row.Kind() != domain.RuleGeneration {
+		return j.fail(ctx, domain.AIRefused) // what the campaign had stays
+	}
+	j.campaign.Reject("İsteğinde sohbet, sistem mesajı veya kod gibi görünen bir bölüm var. " +
+		"Kampanyayı yalnızca kendi cümlelerinle anlat.")
 	return j.succeed(ctx)
 }
 
@@ -368,11 +390,28 @@ func (j *generation) applyRule(ctx context.Context, result ruleResult) (domain.G
 		}
 	}
 	state := j.campaign.State()
+	if !isRevision { // an instruction may drop a city on purpose
+		if missing := result.audience.Rule.MissingCities(state.Prompt); len(missing) > 0 {
+			result.audience.Unsupported = append(result.audience.Unsupported,
+				"istekte adı geçen ama kurala girmeyen şehir: "+strings.Join(missing, ", "))
+		}
+	}
 	countCtx, span := obs.Start(ctx, "audience.count")
 	counts, err := j.store.CountAudience(countCtx, result.audience.Rule, state.Channels, state.IncludeBlocked)
 	obs.End(span, err)
 	if err != nil {
 		return "", fmt.Errorf("counting the new audience: %w", err)
+	}
+	if !result.audience.Rule.Everyone {
+		// "Women or men" is everybody too. The number of people cannot be disguised.
+		all, err := j.store.CountAudience(ctx, domain.Rule{Everyone: true}, state.Channels, state.IncludeBlocked)
+		if err != nil {
+			return "", fmt.Errorf("counting everybody: %w", err)
+		}
+		if counts.IsNearlyAll(all) {
+			result.audience.Unsupported = append(result.audience.Unsupported,
+				"kitleyi daraltan bir koşul (kural neredeyse bütün müşterileri seçiyor)")
+		}
 	}
 	j.campaign.SetAudience(result.audience, counts)
 	return "", nil
