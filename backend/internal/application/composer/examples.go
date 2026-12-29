@@ -127,6 +127,38 @@ var Examples = []Example{
 		},
 	},
 	{
+		Title: "Sepet hatırlatması (%30)",
+		Prompt: "Son 30 günde sepetine ürün ekleyip alışveriş yapmayan İstanbul'daki kullanıcılara %30 indirim " +
+			"hatırlatması gönder. Samimi ama kısa olsun.",
+		Answer: RuleAnswer{
+			IsCampaign: true,
+			Channels:   []domain.Channel{domain.SMS, domain.Email},
+			Rule: every(
+				profile("city", "İstanbul"),
+				behavior("cart_add", 30, domain.OpGte, 1),
+				behavior("purchase", 30, domain.OpEq, 0),
+			),
+			Brief: domain.Brief{
+				Offer: "Sepetteki ürünlerde %30 indirim", DiscountPercent: percent(30),
+				Tone: "samimi ve kısa", Goal: "Unutulan sepetlerin hatırlatılması",
+			},
+		},
+		SMS: "Sepetin seni unutmadı! Ürünlerinde %30 indirim var: magaza.example/sepet",
+		Email: domain.EmailContent{
+			Subject:    "Sepetindeki ürünlerde %30 indirim",
+			Heading:    "Sepetin seni bekliyor",
+			Paragraphs: []string{"Merhaba {{first_name}}, sepetine eklediğin ürünler şimdi %30 indirimli."},
+			ButtonText: "Sepetime dön",
+		},
+		SMS2: "Sepetinde %30 indirim: magaza.example/sepet",
+		Email2: domain.EmailContent{
+			Subject:    "%30 indirim sepetinde",
+			Heading:    "Ürünlerin hazır",
+			Paragraphs: []string{"Merhaba {{first_name}}, sepetindeki ürünleri %30 indirimle alabilirsin."},
+			ButtonText: "Sepetime dön",
+		},
+	},
+	{
 		Title:  "Uygulama kullananlar (email)",
 		Prompt: "Son 30 günde mobil uygulamamıza giren müşterilere yeni sezonu email ile duyur.",
 		Answer: RuleAnswer{
