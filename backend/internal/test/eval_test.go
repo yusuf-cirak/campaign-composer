@@ -350,7 +350,9 @@ func evalAnswers(t *testing.T, spoil func(evalCase, *composer.RuleAnswer, *compo
 		}
 		err := json.Unmarshal([]byte(body), &request)
 		if err == nil {
-			err = json.Unmarshal([]byte(request.Messages[len(request.Messages)-1].Content), &input)
+			text := string(request.Messages[len(request.Messages)-1].Content)
+			text = strings.TrimSuffix(strings.TrimPrefix(text, "<client>"), "</client>")
+			err = json.Unmarshal([]byte(text), &input)
 		}
 		i := slices.IndexFunc(evalCases, func(c evalCase) bool {
 			return c.prompt == input.Request || (input.Brief != nil && caseOffer(c) == input.Brief.Offer)

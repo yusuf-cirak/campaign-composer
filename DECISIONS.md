@@ -237,6 +237,8 @@ Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte
 ### D12. Prompt injection'a karşı katmanlı savunma
 **Karar:** Backend uzunluk ve biçimi kontrol eder, ilk AI çağrısı kampanya dışı istekleri reddeder. AI'ın veritabanına, araçlara ve kişisel veriye erişimi yoktur. Çıktı yalnızca izinli alanları ve izinli domain'leri içerebilir. Gönderim insan onayı ister.
 
+**Prompt'un biçimi:** Talimatlarımız sistem mesajında `<task>`, `<security>`, `<input>`, `<output>` gibi etiketler içindedir. Pazarlamacının yazdığı ve ondan türeyen her şey kullanıcı mesajında, tek bir `<client>` etiketinin içinde JSON olarak gider. İçerideki her `<` ve `>` `\u003c` ve `\u003e` olarak yazılır, bu yüzden hiçbir metin etiketi kapatamaz.
+
 **Neden:** Prompt kontrolü atlatılabilir. Atlatıldığında da saldırganın yapabileceği bir şey kalmamalıdır.
 
 **Elenen seçenekler:** [ADR 0003](docs/adr/0003-prompt-injection-savunmasi.md)
