@@ -36,9 +36,17 @@ function Layout() {
         >
           Kampanyalar
         </Link>
-        {meta ? (
-          <Badge variant="outline">{meta.mode === 'test' ? 'Test modu' : 'Canlı mod'}</Badge>
-        ) : null}
+        <div className="flex items-center gap-4">
+          <Link
+            to="/scenario"
+            className="inline-flex min-h-11 items-center underline-offset-4 hover:underline aria-[current=page]:underline"
+          >
+            Senaryo modu
+          </Link>
+          {meta ? (
+            <Badge variant="outline">{meta.mode === 'test' ? 'Test modu' : 'Canlı mod'}</Badge>
+          ) : null}
+        </div>
       </header>
       <main ref={main} tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
         <Outlet />

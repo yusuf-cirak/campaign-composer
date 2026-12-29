@@ -131,6 +131,9 @@ func commonOf(faults []Fault) []promise {
 	return catalog
 }
 
+// limits are those that a person can watch while they run out.
+var limits = map[string]time.Duration{promiseResumes: resumeLimit, promiseGoesOn: goOnLimit, promiseErrorShown: errorLimit}
+
 // promised lists what a run with these faults has to keep, still without a result.
 func promised(faults []Fault) []verdict {
 	list := []verdict{}
@@ -149,7 +152,9 @@ func promised(faults []Fault) []verdict {
 			if isEnded && (p == promiseResumes || p == promiseGoesOn) || len(faults) > 1 && p == promiseNeverStops {
 				continue
 			}
-			list = append(list, verdict{Promise: p, Fault: f.ID, proof: proof{Samples: []domain.DeliveryID{}}})
+			list = append(list, verdict{Promise: p, Fault: f.ID, proof: proof{
+				Samples: []domain.DeliveryID{}, LimitMS: limits[p].Milliseconds(),
+			}})
 		}
 	}
 	return list

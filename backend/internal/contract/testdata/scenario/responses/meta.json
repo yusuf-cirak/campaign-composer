@@ -1,0 +1,860 @@
+{
+  "is_docker_available": true,
+  "grafana_port": 3000,
+  "promises": [
+    "nobody_lost",
+    "no_second_message",
+    "numbers_match",
+    "consent_respected",
+    "completes_itself"
+  ],
+  "ai_promises": [
+    "campaign_ready",
+    "no_needless_paid_call"
+  ],
+  "faults": [
+    {
+      "kind": "rate_limited",
+      "title": "429, yavaşla",
+      "channels": [
+        "sms",
+        "email"
+      ],
+      "durations": [
+        30,
+        60,
+        300
+      ],
+      "promises": [
+        "nobody_failed",
+        "waits_as_asked"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": true
+    },
+    {
+      "kind": "unavailable",
+      "title": "503, hizmet yok",
+      "channels": [
+        "sms",
+        "email"
+      ],
+      "durations": [
+        30,
+        60,
+        300
+      ],
+      "promises": [
+        "nobody_failed",
+        "resumes"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": true
+    },
+    {
+      "kind": "server_error",
+      "title": "500, belirsiz hata",
+      "channels": [
+        "sms",
+        "email"
+      ],
+      "durations": [
+        30,
+        60,
+        300
+      ],
+      "promises": [
+        "nobody_failed",
+        "resumes"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": true
+    },
+    {
+      "kind": "unreachable",
+      "title": "Provider'a ulaşılamama",
+      "channels": [],
+      "durations": [
+        30,
+        60,
+        300
+      ],
+      "promises": [
+        "nobody_failed",
+        "resumes"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": true
+    },
+    {
+      "kind": "unauthorized",
+      "title": "401, anahtar reddi",
+      "channels": [
+        "sms",
+        "email"
+      ],
+      "durations": [
+        30,
+        60,
+        300
+      ],
+      "promises": [
+        "nobody_failed",
+        "waits_openly",
+        "resumes"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": true
+    },
+    {
+      "kind": "unclear_refusal",
+      "title": "Anlaşılmayan ret",
+      "channels": [
+        "sms",
+        "email"
+      ],
+      "durations": [
+        30,
+        60,
+        300
+      ],
+      "promises": [
+        "nobody_failed",
+        "waits_openly",
+        "resumes"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": true
+    },
+    {
+      "kind": "no_reply",
+      "title": "Alıp yanıt vermeme",
+      "channels": [
+        "sms",
+        "email"
+      ],
+      "durations": [
+        30,
+        60,
+        300
+      ],
+      "promises": [
+        "found_by_asking"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": false
+    },
+    {
+      "kind": "too_late",
+      "title": "Çok geç işleme",
+      "channels": [
+        "sms",
+        "email"
+      ],
+      "durations": [
+        30,
+        60,
+        300
+      ],
+      "promises": [
+        "at_most_three"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": false
+    },
+    {
+      "kind": "refused_people",
+      "title": "Bazı kişileri reddetme",
+      "channels": [
+        "sms",
+        "email"
+      ],
+      "durations": [],
+      "promises": [
+        "only_they_fail"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": false
+    },
+    {
+      "kind": "refused_campaign",
+      "title": "Kampanyayı reddetme",
+      "channels": [
+        "sms",
+        "email"
+      ],
+      "durations": [],
+      "promises": [
+        "only_this_channel_stops"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": true
+    },
+    {
+      "kind": "refused_text",
+      "title": "Metnin herkeste reddi",
+      "channels": [
+        "sms",
+        "email"
+      ],
+      "durations": [],
+      "promises": [
+        "only_this_channel_stops"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": false
+    },
+    {
+      "kind": "phone_off",
+      "title": "Telefon kapalı",
+      "channels": [
+        "sms"
+      ],
+      "durations": [],
+      "promises": [
+        "spaced_retries"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": false
+    },
+    {
+      "kind": "landline",
+      "title": "Sabit hat",
+      "channels": [
+        "sms"
+      ],
+      "durations": [],
+      "promises": [
+        "not_repeated"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": false
+    },
+    {
+      "kind": "stop",
+      "title": "STOP yanıtı",
+      "channels": [
+        "sms"
+      ],
+      "durations": [],
+      "promises": [
+        "consent_closes"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": false
+    },
+    {
+      "kind": "spam",
+      "title": "Spam şikâyeti",
+      "channels": [
+        "email"
+      ],
+      "durations": [],
+      "promises": [
+        "consent_closes"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": false
+    },
+    {
+      "kind": "unknown_error",
+      "title": "Tanınmayan hata",
+      "channels": [
+        "sms",
+        "email"
+      ],
+      "durations": [],
+      "promises": [
+        "waits_a_minute"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": false
+    },
+    {
+      "kind": "webhook_late",
+      "title": "Webhook geç geliyor",
+      "channels": [
+        "sms",
+        "email"
+      ],
+      "durations": [
+        30,
+        60,
+        300
+      ],
+      "promises": [
+        "counted_once"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": false
+    },
+    {
+      "kind": "webhook_duplicate",
+      "title": "Webhook çift geliyor",
+      "channels": [
+        "sms",
+        "email"
+      ],
+      "durations": [
+        30,
+        60,
+        300
+      ],
+      "promises": [
+        "counted_once"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": false
+    },
+    {
+      "kind": "webhook_shuffled",
+      "title": "Webhook sırasız geliyor",
+      "channels": [
+        "email"
+      ],
+      "durations": [
+        30,
+        60,
+        300
+      ],
+      "promises": [
+        "counted_once"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": false
+    },
+    {
+      "kind": "webhook_lost",
+      "title": "Webhook hiç gelmiyor",
+      "channels": [
+        "sms",
+        "email"
+      ],
+      "durations": [
+        30,
+        60,
+        300
+      ],
+      "promises": [
+        "results_found"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": false
+    },
+    {
+      "kind": "consent_closed",
+      "title": "İzin kapanması",
+      "channels": [
+        "sms",
+        "email"
+      ],
+      "durations": [],
+      "promises": [
+        "closing_stops_message"
+      ],
+      "is_death": false,
+      "is_of_ai": false,
+      "is_blocking": false
+    },
+    {
+      "kind": "worker_death",
+      "title": "worker ölümü",
+      "channels": [
+        "sms",
+        "email"
+      ],
+      "durations": [
+        30,
+        60,
+        300
+      ],
+      "promises": [
+        "goes_on"
+      ],
+      "is_death": true,
+      "is_of_ai": false,
+      "is_blocking": true
+    },
+    {
+      "kind": "api_death",
+      "title": "api ölümü",
+      "channels": [],
+      "durations": [
+        60,
+        300
+      ],
+      "promises": [
+        "missed_results_found",
+        "never_stops"
+      ],
+      "is_death": true,
+      "is_of_ai": false,
+      "is_blocking": false
+    },
+    {
+      "kind": "valkey_death",
+      "title": "Valkey ölümü",
+      "channels": [],
+      "durations": [
+        30,
+        60,
+        300
+      ],
+      "promises": [
+        "never_stops"
+      ],
+      "is_death": true,
+      "is_of_ai": false,
+      "is_blocking": false
+    },
+    {
+      "kind": "postgres_death",
+      "title": "Postgres ölümü",
+      "channels": [],
+      "durations": [
+        30,
+        60,
+        300
+      ],
+      "promises": [
+        "goes_on"
+      ],
+      "is_death": true,
+      "is_of_ai": false,
+      "is_blocking": true
+    },
+    {
+      "kind": "ai_error",
+      "title": "AI hatası",
+      "channels": [],
+      "durations": [],
+      "promises": [
+        "error_shown",
+        "retry_completes"
+      ],
+      "is_death": false,
+      "is_of_ai": true,
+      "is_blocking": false
+    },
+    {
+      "kind": "ai_silence",
+      "title": "AI yanıt vermiyor",
+      "channels": [],
+      "durations": [],
+      "promises": [
+        "error_shown",
+        "not_repeated_by_itself",
+        "retry_completes"
+      ],
+      "is_death": false,
+      "is_of_ai": true,
+      "is_blocking": false
+    },
+    {
+      "kind": "ai_broken",
+      "title": "AI bozuk yanıt",
+      "channels": [],
+      "durations": [],
+      "promises": [
+        "corrected_once"
+      ],
+      "is_death": false,
+      "is_of_ai": true,
+      "is_blocking": false
+    },
+    {
+      "kind": "ai_worker_death",
+      "title": "AI yazarken worker ölümü",
+      "channels": [],
+      "durations": [],
+      "promises": [
+        "writing_restarts"
+      ],
+      "is_death": true,
+      "is_of_ai": true,
+      "is_blocking": false
+    }
+  ],
+  "moments": [
+    "chosen",
+    "requested",
+    "accepted",
+    "answered",
+    "cancelling"
+  ],
+  "workers": 3,
+  "presets": [
+    {
+      "id": "ai_error",
+      "seconds": 5,
+      "faults": [
+        {
+          "id": "ai",
+          "kind": "ai_error",
+          "at": 0
+        }
+      ]
+    },
+    {
+      "id": "ai_broken",
+      "seconds": 5,
+      "faults": [
+        {
+          "id": "ai",
+          "kind": "ai_broken",
+          "at": 0
+        }
+      ]
+    },
+    {
+      "id": "ai_silence",
+      "seconds": 115,
+      "faults": [
+        {
+          "id": "ai",
+          "kind": "ai_silence",
+          "at": 0
+        }
+      ]
+    },
+    {
+      "id": "ai_worker_death",
+      "seconds": 151,
+      "faults": [
+        {
+          "id": "ai",
+          "kind": "ai_worker_death",
+          "at": 0
+        }
+      ]
+    },
+    {
+      "id": "lost_receipt",
+      "seconds": 133,
+      "faults": [
+        {
+          "id": "valkey",
+          "kind": "valkey_death",
+          "at": 0,
+          "seconds": 60
+        },
+        {
+          "id": "worker",
+          "kind": "worker_death",
+          "channel": "email",
+          "at": 10,
+          "seconds": 60,
+          "count": 1,
+          "moment": "answered"
+        }
+      ]
+    },
+    {
+      "id": "death_in_outage",
+      "seconds": 136,
+      "faults": [
+        {
+          "id": "outage",
+          "kind": "unavailable",
+          "channel": "sms",
+          "at": 5,
+          "seconds": 60
+        },
+        {
+          "id": "worker",
+          "kind": "worker_death",
+          "channel": "email",
+          "at": 10,
+          "seconds": 60,
+          "count": 2,
+          "moment": "accepted"
+        }
+      ]
+    },
+    {
+      "id": "missed_results",
+      "seconds": 303,
+      "faults": [
+        {
+          "id": "api",
+          "kind": "api_death",
+          "at": 5,
+          "seconds": 300
+        }
+      ]
+    },
+    {
+      "id": "all_down",
+      "seconds": 139,
+      "faults": [
+        {
+          "id": "postgres",
+          "kind": "postgres_death",
+          "at": 10,
+          "seconds": 60
+        },
+        {
+          "id": "worker",
+          "kind": "worker_death",
+          "at": 12,
+          "seconds": 60,
+          "count": 3
+        }
+      ]
+    },
+    {
+      "id": "interrupted_cancel",
+      "seconds": 87,
+      "faults": [
+        {
+          "id": "worker",
+          "kind": "worker_death",
+          "channel": "email",
+          "at": 10,
+          "seconds": 60,
+          "count": 1,
+          "moment": "cancelling"
+        }
+      ]
+    },
+    {
+      "id": "unsteady_provider",
+      "seconds": 212,
+      "faults": [
+        {
+          "id": "limit",
+          "kind": "rate_limited",
+          "channel": "sms",
+          "at": 5,
+          "seconds": 30
+        },
+        {
+          "id": "outage",
+          "kind": "unavailable",
+          "channel": "sms",
+          "at": 35,
+          "seconds": 30
+        },
+        {
+          "id": "error",
+          "kind": "server_error",
+          "channel": "sms",
+          "at": 95,
+          "seconds": 60
+        }
+      ]
+    },
+    {
+      "id": "bad_day",
+      "seconds": 160,
+      "faults": [
+        {
+          "id": "limit",
+          "kind": "rate_limited",
+          "channel": "sms",
+          "at": 5,
+          "seconds": 30
+        },
+        {
+          "id": "twice",
+          "kind": "webhook_duplicate",
+          "channel": "sms",
+          "at": 0,
+          "seconds": 60
+        },
+        {
+          "id": "shuffled",
+          "kind": "webhook_shuffled",
+          "channel": "email",
+          "at": 0,
+          "seconds": 60
+        },
+        {
+          "id": "worker",
+          "kind": "worker_death",
+          "channel": "email",
+          "at": 10,
+          "seconds": 60,
+          "count": 2,
+          "moment": "accepted"
+        },
+        {
+          "id": "valkey",
+          "kind": "valkey_death",
+          "at": 20,
+          "seconds": 60
+        }
+      ]
+    },
+    {
+      "id": "hard_recipients",
+      "seconds": 127,
+      "faults": [
+        {
+          "id": "off",
+          "kind": "phone_off",
+          "channel": "sms",
+          "at": 0
+        },
+        {
+          "id": "landline",
+          "kind": "landline",
+          "channel": "sms",
+          "at": 0
+        },
+        {
+          "id": "stop",
+          "kind": "stop",
+          "channel": "sms",
+          "at": 0
+        },
+        {
+          "id": "refused",
+          "kind": "refused_people",
+          "channel": "sms",
+          "at": 5
+        },
+        {
+          "id": "unknown",
+          "kind": "unknown_error",
+          "channel": "email",
+          "at": 0
+        },
+        {
+          "id": "spam",
+          "kind": "spam",
+          "channel": "email",
+          "at": 0
+        },
+        {
+          "id": "consent",
+          "kind": "consent_closed",
+          "channel": "email",
+          "at": 10
+        }
+      ]
+    },
+    {
+      "id": "closed_door",
+      "seconds": 218,
+      "faults": [
+        {
+          "id": "unreachable",
+          "kind": "unreachable",
+          "at": 5,
+          "seconds": 30
+        },
+        {
+          "id": "key",
+          "kind": "unauthorized",
+          "channel": "email",
+          "at": 35,
+          "seconds": 60
+        },
+        {
+          "id": "refusal",
+          "kind": "unclear_refusal",
+          "channel": "email",
+          "at": 95,
+          "seconds": 60
+        }
+      ]
+    },
+    {
+      "id": "silent_provider",
+      "seconds": 136,
+      "faults": [
+        {
+          "id": "silence",
+          "kind": "no_reply",
+          "channel": "sms",
+          "at": 5,
+          "seconds": 30
+        },
+        {
+          "id": "lost",
+          "kind": "webhook_lost",
+          "channel": "sms",
+          "at": 0,
+          "seconds": 300
+        },
+        {
+          "id": "late",
+          "kind": "webhook_late",
+          "channel": "email",
+          "at": 0,
+          "seconds": 60
+        }
+      ]
+    },
+    {
+      "id": "refused_campaign",
+      "seconds": 57,
+      "faults": [
+        {
+          "id": "refusal",
+          "kind": "refused_campaign",
+          "channel": "sms",
+          "at": 5
+        }
+      ]
+    },
+    {
+      "id": "refused_text",
+      "seconds": 39,
+      "faults": [
+        {
+          "id": "refusal",
+          "kind": "refused_text",
+          "channel": "email",
+          "at": 0
+        }
+      ]
+    },
+    {
+      "id": "valkey_death",
+      "seconds": 69,
+      "faults": [
+        {
+          "id": "valkey",
+          "kind": "valkey_death",
+          "at": 5,
+          "seconds": 60
+        }
+      ]
+    },
+    {
+      "id": "late_request",
+      "seconds": 75,
+      "faults": [
+        {
+          "id": "late",
+          "kind": "too_late",
+          "channel": "sms",
+          "at": 5,
+          "seconds": 30
+        }
+      ]
+    }
+  ]
+}

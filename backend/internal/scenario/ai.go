@@ -281,24 +281,24 @@ func (e *evidence) callsHit(f Fault) (list []aiCall) {
 	return list
 }
 
+// errorLimit is how long the application waits for the AI.
+const errorLimit = 105 * time.Second
+
 // errorShown: the person sees in time that the AI does not answer.
 func errorShown(e *evidence, f Fault) (p proof, reason string) {
-	const (
-		longest = 105 * time.Second
-		reading = 5 * time.Second // the application saves it, and the runner looks once a second
-	)
+	const reading = 5 * time.Second // the application saves it, and the runner looks once a second
 	hit := e.callsHit(f)
 	if len(hit) == 0 {
 		return p, untestedNoEffect
 	}
-	p.Checked, p.LimitMS = len(hit), longest.Milliseconds()
+	p.Checked, p.LimitMS = len(hit), errorLimit.Milliseconds()
 	if e.failedAt.IsZero() {
 		p.Broken++
 		return p, ""
 	}
 	took := e.failedAt.Sub(e.lastObstacle(hit[0].At, e.failedAt))
 	p.TookMS = took.Milliseconds()
-	if took > longest+reading {
+	if took > errorLimit+reading {
 		p.Broken++
 	}
 	// A call that was refused at once may be repeated for free, and only once.

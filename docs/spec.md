@@ -804,9 +804,9 @@ nginx `/api/scenario/` yolunu `runner`'a verir (`events` için buffering kapalı
 | Yöntem | Yol | İş |
 |---|---|---|
 | GET | `/api/scenario/meta` | Arızalar (adı, süreleri, ölüm mü, AI'ın mı, gönderimi durdurur mu), ölüm anları, `worker` sayısı, sözler, AI koşusunun sözleri, hazır senaryolar, Docker'ın kullanılabilirliği, başlamayı engelleyen neden, Grafana portu |
-| GET | `/api/scenario/runs` | Son 100 koşu |
-| POST | `/api/scenario/runs` | Hazır senaryonun kimliği (`preset`), kendi arızaları (`faults`) veya "hepsi" ile koşu başlatır. Koşunun kimliğini ekran üretir (UUIDv7); aynı kimlik ikinci koşu açmaz |
-| GET | `/api/scenario/runs/:id` | Tam durum: arızalar, servisler, sayılar, olaylar, sözler ve kanıt |
+| GET | `/api/scenario/runs` | Son 100 koşu. Seri tek satırdır, koşularını içinde taşır |
+| POST | `/api/scenario/runs` | Hazır senaryonun kimliği (`preset`), kendi arızaları (`faults`) veya bütün hazır senaryolar (`preset: "all"`) ile koşu başlatır. Koşunun kimliğini ekran üretir (UUIDv7); aynı kimlik ikinci koşu açmaz |
+| GET | `/api/scenario/runs/:id` | Tam durum: arızalar, servisler, sayılar, olaylar, sözler ve kanıt. Seride koşuların listesi ve süren koşunun tam durumu |
 | GET | `/api/scenario/runs/:id/events` | SSE: her bağlantıda ve her değişiklikte `state`, 15 saniyede bir `ping` |
 | POST | `/api/scenario/runs/:id/stop` | Durdurur |
 

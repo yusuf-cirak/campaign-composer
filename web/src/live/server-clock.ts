@@ -3,11 +3,12 @@ import { createContext, use, useEffect, useState } from 'react'
 /** Server time minus this computer's time, in milliseconds. A wrong local clock changes nothing. */
 export const ServerClock = createContext(0)
 
-/** Milliseconds left until an instant the server named, never below zero. Updates every second. */
-export function useTimeLeft(until: string): number {
+/** The server's time now, in milliseconds. Updates every second while `isRunning`. */
+export function useServerNow(isRunning = true): number {
   const offset = use(ServerClock)
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
+    if (!isRunning) return
     const tick = () => setNow(Date.now())
     tick()
     const timer = setInterval(tick, 1_000)
@@ -17,6 +18,9 @@ export function useTimeLeft(until: string): number {
       clearInterval(timer)
       document.removeEventListener('visibilitychange', tick)
     }
-  }, [])
-  return Math.max(0, Date.parse(until) - (now + offset))
+  }, [isRunning])
+  return now + offset
 }
+
+/** Milliseconds left until an instant the server named, never below zero. */
+export const useTimeLeft = (until: string) => Math.max(0, Date.parse(until) - useServerNow())

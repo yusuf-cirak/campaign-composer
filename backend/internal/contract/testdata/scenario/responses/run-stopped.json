@@ -1,0 +1,29 @@
+{
+  "id": "01990000-0000-7000-8000-000000000005",
+  "preset": "",
+  "status": "stopped",
+  "reason": "provider_restarted",
+  "started_at": "2026-03-04T09:29:57Z",
+  "ended_at": "2026-03-04T09:30:50Z",
+  "server_time": "2026-03-04T09:31:00Z",
+  "zero_at": "2026-03-04T09:30:00Z",
+  "campaign_id": null,
+  "numbers": null,
+  "faults": [
+    {
+      "id": "f1",
+      "kind": "api_death",
+      "at": 5,
+      "seconds": 60
+    }
+  ],
+  "services": [],
+  "events": [
+    {
+      "at": "2026-03-04T09:29:57Z",
+      "source": "runner",
+      "kind": "run_started"
+    }
+  ],
+  "promises": []
+}

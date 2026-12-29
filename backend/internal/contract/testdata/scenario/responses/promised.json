@@ -1,0 +1,2129 @@
+[
+  {
+    "faults": [
+      {
+        "id": "ai",
+        "kind": "ai_error",
+        "at": 0
+      }
+    ],
+    "promises": [
+      {
+        "promise": "campaign_ready",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_needless_paid_call",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "error_shown",
+        "fault": "ai",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 105000,
+        "samples": []
+      },
+      {
+        "promise": "retry_completes",
+        "fault": "ai",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "ai",
+        "kind": "ai_broken",
+        "at": 0
+      }
+    ],
+    "promises": [
+      {
+        "promise": "campaign_ready",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_needless_paid_call",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "corrected_once",
+        "fault": "ai",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "ai",
+        "kind": "ai_silence",
+        "at": 0
+      }
+    ],
+    "promises": [
+      {
+        "promise": "campaign_ready",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_needless_paid_call",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "error_shown",
+        "fault": "ai",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 105000,
+        "samples": []
+      },
+      {
+        "promise": "not_repeated_by_itself",
+        "fault": "ai",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "retry_completes",
+        "fault": "ai",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "ai",
+        "kind": "ai_worker_death",
+        "at": 0
+      }
+    ],
+    "promises": [
+      {
+        "promise": "campaign_ready",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_needless_paid_call",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "writing_restarts",
+        "fault": "ai",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "valkey",
+        "kind": "valkey_death",
+        "at": 0,
+        "seconds": 60
+      },
+      {
+        "id": "worker",
+        "kind": "worker_death",
+        "channel": "email",
+        "at": 10,
+        "seconds": 60,
+        "count": 1,
+        "moment": "answered"
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "half_batch_settled",
+        "fault": "worker",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "goes_on",
+        "fault": "worker",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 150000,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "outage",
+        "kind": "unavailable",
+        "channel": "sms",
+        "at": 5,
+        "seconds": 60
+      },
+      {
+        "id": "worker",
+        "kind": "worker_death",
+        "channel": "email",
+        "at": 10,
+        "seconds": 60,
+        "count": 2,
+        "moment": "accepted"
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "nobody_failed",
+        "fault": "outage",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "resumes",
+        "fault": "outage",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 100000,
+        "samples": []
+      },
+      {
+        "promise": "half_batch_settled",
+        "fault": "worker",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "goes_on",
+        "fault": "worker",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 150000,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "api",
+        "kind": "api_death",
+        "at": 5,
+        "seconds": 300
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "missed_results_found",
+        "fault": "api",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "never_stops",
+        "fault": "api",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "postgres",
+        "kind": "postgres_death",
+        "at": 10,
+        "seconds": 60
+      },
+      {
+        "id": "worker",
+        "kind": "worker_death",
+        "at": 12,
+        "seconds": 60,
+        "count": 3
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "goes_on",
+        "fault": "postgres",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 150000,
+        "samples": []
+      },
+      {
+        "promise": "goes_on",
+        "fault": "worker",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 150000,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "worker",
+        "kind": "worker_death",
+        "channel": "email",
+        "at": 10,
+        "seconds": 60,
+        "count": 1,
+        "moment": "cancelling"
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "cancel_stops_rest",
+        "fault": "worker",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "goes_on",
+        "fault": "worker",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 150000,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "limit",
+        "kind": "rate_limited",
+        "channel": "sms",
+        "at": 5,
+        "seconds": 30
+      },
+      {
+        "id": "outage",
+        "kind": "unavailable",
+        "channel": "sms",
+        "at": 35,
+        "seconds": 30
+      },
+      {
+        "id": "error",
+        "kind": "server_error",
+        "channel": "sms",
+        "at": 95,
+        "seconds": 60
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "nobody_failed",
+        "fault": "limit",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "waits_as_asked",
+        "fault": "limit",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "nobody_failed",
+        "fault": "outage",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "resumes",
+        "fault": "outage",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 100000,
+        "samples": []
+      },
+      {
+        "promise": "nobody_failed",
+        "fault": "error",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "resumes",
+        "fault": "error",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 100000,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "limit",
+        "kind": "rate_limited",
+        "channel": "sms",
+        "at": 5,
+        "seconds": 30
+      },
+      {
+        "id": "twice",
+        "kind": "webhook_duplicate",
+        "channel": "sms",
+        "at": 0,
+        "seconds": 60
+      },
+      {
+        "id": "shuffled",
+        "kind": "webhook_shuffled",
+        "channel": "email",
+        "at": 0,
+        "seconds": 60
+      },
+      {
+        "id": "worker",
+        "kind": "worker_death",
+        "channel": "email",
+        "at": 10,
+        "seconds": 60,
+        "count": 2,
+        "moment": "accepted"
+      },
+      {
+        "id": "valkey",
+        "kind": "valkey_death",
+        "at": 20,
+        "seconds": 60
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "nobody_failed",
+        "fault": "limit",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "waits_as_asked",
+        "fault": "limit",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "counted_once",
+        "fault": "twice",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "counted_once",
+        "fault": "shuffled",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "half_batch_settled",
+        "fault": "worker",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "goes_on",
+        "fault": "worker",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 150000,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "off",
+        "kind": "phone_off",
+        "channel": "sms",
+        "at": 0
+      },
+      {
+        "id": "landline",
+        "kind": "landline",
+        "channel": "sms",
+        "at": 0
+      },
+      {
+        "id": "stop",
+        "kind": "stop",
+        "channel": "sms",
+        "at": 0
+      },
+      {
+        "id": "refused",
+        "kind": "refused_people",
+        "channel": "sms",
+        "at": 5
+      },
+      {
+        "id": "unknown",
+        "kind": "unknown_error",
+        "channel": "email",
+        "at": 0
+      },
+      {
+        "id": "spam",
+        "kind": "spam",
+        "channel": "email",
+        "at": 0
+      },
+      {
+        "id": "consent",
+        "kind": "consent_closed",
+        "channel": "email",
+        "at": 10
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "spaced_retries",
+        "fault": "off",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "not_repeated",
+        "fault": "landline",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "consent_closes",
+        "fault": "stop",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "only_they_fail",
+        "fault": "refused",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "waits_a_minute",
+        "fault": "unknown",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "consent_closes",
+        "fault": "spam",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "closing_stops_message",
+        "fault": "consent",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "unreachable",
+        "kind": "unreachable",
+        "at": 5,
+        "seconds": 30
+      },
+      {
+        "id": "key",
+        "kind": "unauthorized",
+        "channel": "email",
+        "at": 35,
+        "seconds": 60
+      },
+      {
+        "id": "refusal",
+        "kind": "unclear_refusal",
+        "channel": "email",
+        "at": 95,
+        "seconds": 60
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "nobody_failed",
+        "fault": "unreachable",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "resumes",
+        "fault": "unreachable",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 100000,
+        "samples": []
+      },
+      {
+        "promise": "nobody_failed",
+        "fault": "key",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "waits_openly",
+        "fault": "key",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "resumes",
+        "fault": "key",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 100000,
+        "samples": []
+      },
+      {
+        "promise": "nobody_failed",
+        "fault": "refusal",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "waits_openly",
+        "fault": "refusal",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "resumes",
+        "fault": "refusal",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 100000,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "silence",
+        "kind": "no_reply",
+        "channel": "sms",
+        "at": 5,
+        "seconds": 30
+      },
+      {
+        "id": "lost",
+        "kind": "webhook_lost",
+        "channel": "sms",
+        "at": 0,
+        "seconds": 300
+      },
+      {
+        "id": "late",
+        "kind": "webhook_late",
+        "channel": "email",
+        "at": 0,
+        "seconds": 60
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "found_by_asking",
+        "fault": "silence",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "results_found",
+        "fault": "lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "counted_once",
+        "fault": "late",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "refusal",
+        "kind": "refused_campaign",
+        "channel": "sms",
+        "at": 5
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "only_this_channel_stops",
+        "fault": "refusal",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "refusal",
+        "kind": "refused_text",
+        "channel": "email",
+        "at": 0
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "only_this_channel_stops",
+        "fault": "refusal",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "valkey",
+        "kind": "valkey_death",
+        "at": 5,
+        "seconds": 60
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "never_stops",
+        "fault": "valkey",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "late",
+        "kind": "too_late",
+        "channel": "sms",
+        "at": 5,
+        "seconds": 30
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "at_most_three",
+        "fault": "late",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "worker",
+        "kind": "worker_death",
+        "at": 5,
+        "seconds": 60,
+        "count": 1
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "goes_on",
+        "fault": "worker",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 150000,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "outage",
+        "kind": "unavailable",
+        "channel": "sms",
+        "at": 5,
+        "seconds": 60
+      },
+      {
+        "id": "sms",
+        "kind": "refused_campaign",
+        "channel": "sms",
+        "at": 5
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "nobody_failed",
+        "fault": "outage",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "only_this_channel_stops",
+        "fault": "sms",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "outage",
+        "kind": "unavailable",
+        "channel": "sms",
+        "at": 5,
+        "seconds": 60
+      },
+      {
+        "id": "email",
+        "kind": "refused_text",
+        "channel": "email",
+        "at": 0
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "nobody_failed",
+        "fault": "outage",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "resumes",
+        "fault": "outage",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 100000,
+        "samples": []
+      },
+      {
+        "promise": "only_this_channel_stops",
+        "fault": "email",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "worker",
+        "kind": "worker_death",
+        "at": 5,
+        "seconds": 60,
+        "count": 1
+      },
+      {
+        "id": "sms",
+        "kind": "refused_campaign",
+        "channel": "sms",
+        "at": 5
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "goes_on",
+        "fault": "worker",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 150000,
+        "samples": []
+      },
+      {
+        "promise": "only_this_channel_stops",
+        "fault": "sms",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "worker",
+        "kind": "worker_death",
+        "at": 5,
+        "seconds": 60,
+        "count": 1
+      },
+      {
+        "id": "sms",
+        "kind": "refused_campaign",
+        "channel": "sms",
+        "at": 5
+      },
+      {
+        "id": "email",
+        "kind": "refused_text",
+        "channel": "email",
+        "at": 0
+      }
+    ],
+    "promises": [
+      {
+        "promise": "nobody_lost",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_second_message",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "numbers_match",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "consent_respected",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "completes_itself",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "only_this_channel_stops",
+        "fault": "sms",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "only_this_channel_stops",
+        "fault": "email",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      }
+    ]
+  },
+  {
+    "faults": [
+      {
+        "id": "ai",
+        "kind": "ai_error",
+        "at": 0
+      },
+      {
+        "id": "api",
+        "kind": "api_death",
+        "at": 0,
+        "seconds": 60
+      }
+    ],
+    "promises": [
+      {
+        "promise": "campaign_ready",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "no_needless_paid_call",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      },
+      {
+        "promise": "error_shown",
+        "fault": "ai",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "limit_ms": 105000,
+        "samples": []
+      },
+      {
+        "promise": "retry_completes",
+        "fault": "ai",
+        "result": "",
+        "checked": 0,
+        "broken": 0,
+        "undecided": 0,
+        "known": 0,
+        "samples": []
+      }
+    ]
+  }
+]

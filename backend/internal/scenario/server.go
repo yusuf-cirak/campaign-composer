@@ -182,8 +182,9 @@ func serve(ctx context.Context, addr string, handler http.Handler) error {
 	return nil
 }
 
-func (r *Runner) handleMeta(w http.ResponseWriter, request *http.Request) error {
-	answer := meta{GrafanaPort: r.cfg.GrafanaPort, Moments: moments, Workers: mostWorkers, Presets: presets}
+// offers is the part of the answer that never changes.
+func offers() meta {
+	answer := meta{Moments: moments, Workers: mostWorkers, Presets: presets}
 	for _, p := range catalog {
 		answer.Promises = append(answer.Promises, p.name)
 	}
@@ -204,7 +205,12 @@ func (r *Runner) handleMeta(w http.ResponseWriter, request *http.Request) error 
 			IsBlocking: s.blocks || s.kind == workerDeath || s.kind == postgresDeath,
 		})
 	}
-	answer.IsDockerAvailable = r.hasDocker(request.Context())
+	return answer
+}
+
+func (r *Runner) handleMeta(w http.ResponseWriter, request *http.Request) error {
+	answer := offers()
+	answer.GrafanaPort, answer.IsDockerAvailable = r.cfg.GrafanaPort, r.hasDocker(request.Context())
 	var known *domain.Error
 	if err := r.blocker(request.Context()); errors.As(err, &known) {
 		answer.Blocker = known.Code

@@ -1,0 +1,340 @@
+{
+  "id": "01990000-0000-7000-8000-000000000003",
+  "preset": "death_in_outage",
+  "status": "finished",
+  "result": "broken",
+  "started_at": "2026-03-04T09:29:57Z",
+  "ended_at": "2026-03-04T09:32:22.5Z",
+  "server_time": "2026-03-04T09:33:20Z",
+  "zero_at": "2026-03-04T09:30:00Z",
+  "campaign_id": "01990000-0000-7000-8000-000000000067",
+  "numbers": {
+    "read_at": "2026-03-04T09:32:21Z",
+    "channels": [
+      {
+        "channel": "sms",
+        "status": "completed",
+        "target": 3000,
+        "counts": {
+          "delivered": 2960,
+          "awaiting": 0,
+          "pending": 0,
+          "retry": 0,
+          "skipped": 40,
+          "failed": 0,
+          "unconfirmed": 0
+        },
+        "wait": null,
+        "cancel_reason": null
+      },
+      {
+        "channel": "email",
+        "status": "completed",
+        "target": 5000,
+        "counts": {
+          "delivered": 4950,
+          "awaiting": 0,
+          "pending": 0,
+          "retry": 0,
+          "skipped": 50,
+          "failed": 0,
+          "unconfirmed": 0
+        },
+        "wait": null,
+        "cancel_reason": null
+      }
+    ]
+  },
+  "faults": [
+    {
+      "id": "outage",
+      "kind": "unavailable",
+      "channel": "sms",
+      "at": 5,
+      "seconds": 60
+    },
+    {
+      "id": "worker",
+      "kind": "worker_death",
+      "channel": "email",
+      "at": 10,
+      "seconds": 60,
+      "count": 2,
+      "moment": "accepted"
+    }
+  ],
+  "services": [
+    {
+      "service": "api",
+      "id": "a1",
+      "is_running": true,
+      "is_healthy": true,
+      "started_at": "2026-03-04T09:20:00Z",
+      "died_at": null
+    },
+    {
+      "service": "postgres",
+      "id": "b1",
+      "is_running": true,
+      "is_healthy": true,
+      "started_at": "2026-03-04T09:20:00Z",
+      "died_at": null
+    },
+    {
+      "service": "valkey",
+      "id": "c1",
+      "is_running": true,
+      "is_healthy": true,
+      "started_at": "2026-03-04T09:20:00Z",
+      "died_at": null
+    },
+    {
+      "service": "worker",
+      "id": "d1",
+      "is_running": true,
+      "is_healthy": true,
+      "started_at": "2026-03-04T09:20:00Z",
+      "died_at": null
+    },
+    {
+      "service": "worker",
+      "id": "d2",
+      "is_running": true,
+      "is_healthy": true,
+      "started_at": "2026-03-04T09:20:00Z",
+      "died_at": null
+    },
+    {
+      "service": "worker",
+      "id": "d3",
+      "is_running": true,
+      "is_healthy": true,
+      "started_at": "2026-03-04T09:20:00Z",
+      "died_at": null
+    }
+  ],
+  "events": [
+    {
+      "at": "2026-03-04T09:29:57Z",
+      "source": "runner",
+      "kind": "run_started"
+    },
+    {
+      "at": "2026-03-04T09:29:59Z",
+      "source": "postgres",
+      "kind": "campaign_ready"
+    },
+    {
+      "at": "2026-03-04T09:30:00Z",
+      "source": "runner",
+      "kind": "launched"
+    },
+    {
+      "at": "2026-03-04T09:30:05Z",
+      "source": "provider",
+      "kind": "fault_started",
+      "channel": "sms",
+      "fault": "outage"
+    },
+    {
+      "at": "2026-03-04T09:30:05.4Z",
+      "source": "provider",
+      "kind": "first_effect",
+      "channel": "sms",
+      "fault": "outage"
+    },
+    {
+      "at": "2026-03-04T09:30:06Z",
+      "source": "postgres",
+      "kind": "channel_waits",
+      "channel": "sms",
+      "reason": "unavailable",
+      "until": "2026-03-04T09:31:06Z"
+    },
+    {
+      "at": "2026-03-04T09:30:14Z",
+      "source": "gate",
+      "kind": "service_died",
+      "service": "worker",
+      "container": "d1"
+    },
+    {
+      "at": "2026-03-04T09:30:14.2Z",
+      "source": "gate",
+      "kind": "service_died",
+      "service": "worker",
+      "container": "d2"
+    },
+    {
+      "at": "2026-03-04T09:30:15Z",
+      "source": "postgres",
+      "kind": "job_interrupted",
+      "job": 41
+    },
+    {
+      "at": "2026-03-04T09:31:05Z",
+      "source": "provider",
+      "kind": "fault_ended",
+      "channel": "sms",
+      "fault": "outage"
+    },
+    {
+      "at": "2026-03-04T09:31:14Z",
+      "source": "gate",
+      "kind": "container_started",
+      "service": "worker",
+      "container": "d1"
+    },
+    {
+      "at": "2026-03-04T09:31:17Z",
+      "source": "gate",
+      "kind": "service_ready",
+      "service": "worker",
+      "container": "d1"
+    },
+    {
+      "at": "2026-03-04T09:31:36Z",
+      "source": "postgres",
+      "kind": "job_rescued",
+      "job": 41
+    },
+    {
+      "at": "2026-03-04T09:31:37Z",
+      "source": "provider",
+      "kind": "resumed",
+      "channel": "email",
+      "fault": "worker"
+    },
+    {
+      "at": "2026-03-04T09:31:38Z",
+      "source": "provider",
+      "kind": "asked",
+      "channel": "email"
+    },
+    {
+      "at": "2026-03-04T09:31:41Z",
+      "source": "provider",
+      "kind": "resumed",
+      "channel": "sms",
+      "fault": "outage"
+    },
+    {
+      "at": "2026-03-04T09:32:08Z",
+      "source": "postgres",
+      "kind": "channel_ended",
+      "channel": "sms"
+    },
+    {
+      "at": "2026-03-04T09:32:21Z",
+      "source": "postgres",
+      "kind": "channel_ended",
+      "channel": "email"
+    },
+    {
+      "at": "2026-03-04T09:32:22Z",
+      "source": "runner",
+      "kind": "promises_checked"
+    },
+    {
+      "at": "2026-03-04T09:32:22.5Z",
+      "source": "runner",
+      "kind": "run_ended"
+    }
+  ],
+  "promises": [
+    {
+      "promise": "nobody_lost",
+      "result": "broken",
+      "checked": 7999,
+      "broken": 1,
+      "undecided": 0,
+      "known": 0,
+      "samples": [
+        "01990000-0000-7000-8000-0000000000c9"
+      ]
+    },
+    {
+      "promise": "no_second_message",
+      "result": "known_limit",
+      "checked": 7910,
+      "broken": 0,
+      "undecided": 0,
+      "known": 12,
+      "samples": []
+    },
+    {
+      "promise": "numbers_match",
+      "result": "kept",
+      "checked": 6,
+      "broken": 0,
+      "undecided": 0,
+      "known": 0,
+      "samples": []
+    },
+    {
+      "promise": "consent_respected",
+      "result": "untested",
+      "reason": "consents_not_read",
+      "checked": 0,
+      "broken": 0,
+      "undecided": 0,
+      "known": 0,
+      "samples": []
+    },
+    {
+      "promise": "completes_itself",
+      "result": "untested",
+      "reason": "no_evidence",
+      "checked": 0,
+      "broken": 0,
+      "undecided": 0,
+      "known": 0,
+      "samples": []
+    },
+    {
+      "promise": "nobody_failed",
+      "fault": "outage",
+      "result": "kept",
+      "checked": 3000,
+      "broken": 0,
+      "undecided": 0,
+      "known": 0,
+      "samples": []
+    },
+    {
+      "promise": "resumes",
+      "fault": "outage",
+      "result": "kept",
+      "checked": 1,
+      "broken": 0,
+      "undecided": 0,
+      "known": 0,
+      "took_ms": 36000,
+      "limit_ms": 100000,
+      "samples": []
+    },
+    {
+      "promise": "half_batch_settled",
+      "fault": "worker",
+      "result": "kept",
+      "checked": 100,
+      "broken": 0,
+      "undecided": 0,
+      "known": 0,
+      "samples": []
+    },
+    {
+      "promise": "goes_on",
+      "fault": "worker",
+      "result": "kept",
+      "checked": 2,
+      "broken": 0,
+      "undecided": 0,
+      "known": 0,
+      "took_ms": 32000,
+      "limit_ms": 150000,
+      "is_leader_dead": true,
+      "samples": []
+    }
+  ]
+}
