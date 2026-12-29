@@ -348,6 +348,30 @@ Her arızanın sözü [docs/spec.md §14](docs/spec.md) içindedir.
 
 İlk koşu imajları ve bağımlılıkları indirdiği için uzun sürer.
 
+## Kullanılan skill'ler
+
+Geliştirme oturumlarında kullanılan 40 skill [.claude/skills/](.claude/skills/) altındadır; Claude Code bunları proje açılınca kendisi bulur. Oturumlarda kullanılan sürümlerdir, `npx skills add <kaynak> --copy` ile kuruldular. `claude-api` ise Anthropic'in açık deposundaki sürümdür; oturumlarda Claude Code'un içindeki kopyası kullanıldı.
+
+| Kaynak | Skill'ler |
+|---|---|
+| [samber/cc-skills-golang](https://github.com/samber/cc-skills-golang) | `golang-code-style`, `golang-concurrency`, `golang-context`, `golang-database`, `golang-dependency-injection`, `golang-design-patterns`, `golang-error-handling`, `golang-how-to`, `golang-naming`, `golang-observability`, `golang-project-layout`, `golang-safety`, `golang-security`, `golang-structs-interfaces`, `golang-testing` |
+| [mattpocock/skills](https://github.com/mattpocock/skills) | `codebase-design`, `domain-modeling`, `grilling`, `prototype`, `research`, `wayfinder`, `writing-for-agents` |
+| [vercel-labs/agent-skills](https://github.com/vercel-labs/agent-skills) | `vercel-composition-patterns`, `vercel-react-best-practices`, `web-design-guidelines` |
+| [anthropics/skills](https://github.com/anthropics/skills) | `claude-api`, `frontend-design` |
+| [emilkowalski/skills](https://github.com/emilkowalski/skills) | `break-ui`, `emil-design-eng` |
+| [TanStack/router](https://github.com/TanStack/router) | `router-core`, `router-query` |
+| [GoogleChrome/modern-web-guidance](https://github.com/GoogleChrome/modern-web-guidance) | `modern-web-guidance` |
+| [Leonxlnx/taste-skill](https://github.com/Leonxlnx/taste-skill) | `design-taste-frontend` |
+| [nextlevelbuilder/ui-ux-pro-max-skill](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill) | `ui-ux-pro-max` |
+| [obra/superpowers](https://github.com/obra/superpowers) | `systematic-debugging` |
+| [pbakaus/impeccable](https://github.com/pbakaus/impeccable) | `impeccable` |
+| [shadcn-ui/ui](https://github.com/shadcn-ui/ui) | `shadcn` |
+| [uizze.sh](https://uizze.sh) | `ui-taste` |
+| [wshobson/agents](https://github.com/wshobson/agents) | `typescript-advanced-types` |
+| [yusuf-cirak/skills](https://github.com/yusuf-cirak/skills) | `backend-engineering` |
+
+`CLAUDE.md` içindeki `yusufcirak-skills:backend-engineering`, burada `backend-engineering` adıyla durur. Claude Code ile gelen `dataviz` ve `plugin-authoring` de kullanıldı; Anthropic'in açık deposunda (`anthropics/skills`) bulunmadıkları için kopyalanmadı.
+
 ## Bilinen sınırlar
 
 - **Eval gerçek modelle henüz çalıştırılmadı.** Prompt'ların gerçek doğruluğu ölçülmedi; testler sahte Claude sunucusu kullanır.

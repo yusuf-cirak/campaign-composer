@@ -7,3 +7,6 @@ __screenshots__/
 .playwright-mcp/
 .tanstack/
 .cache/
+# Only the skills are shared; settings and worktrees are personal.
+.claude/*
+!.claude/skills/
