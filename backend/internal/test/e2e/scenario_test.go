@@ -131,14 +131,18 @@ func (s *scenarios) follow(id string, look func(scenarioRun)) (last scenarioRun)
 	return last
 }
 
-func TestScenario_PromisesHoldInTheRealSetup(t *testing.T) {
+// Two workers die while the provider refuses SMS, and the runner dies as well.
+func TestOutage_DeadWorkersAndRunnerLoseNobody(t *testing.T) {
 	s := openScenarios(t)
-
-	t.Log("two workers die while the provider refuses SMS, and the runner dies as well")
+	const export = 5 * time.Second // longer than the runner takes to send its log to Grafana
 	id, began, isKilled := s.begin(`"preset":"death_in_outage"`), time.Now(), false
+	var proven time.Time
 	run := s.follow(id, func(now scenarioRun) {
 		// By now the proof that the worker died in its moment is stored. Without it nobody could tell any more.
-		if !isKilled && now.has("job_interrupted") {
+		if proven.IsZero() && now.has("job_interrupted") {
+			proven = time.Now()
+		}
+		if !isKilled && !proven.IsZero() && time.Since(proven) > export {
 			isKilled = true
 			restart(t, "runner")
 		}
@@ -151,10 +155,11 @@ func TestScenario_PromisesHoldInTheRealSetup(t *testing.T) {
 		t.Fatal("the run does not name its campaign")
 	}
 	checkPanels(t, id, *run.CampaignID)
+}
 
-	t.Log("the api dies, and the stream of the run goes on")
-	began = time.Now()
-	withoutAPI := 0
+func TestScenario_StreamGoesOnWithoutTheAPI(t *testing.T) {
+	s := openScenarios(t)
+	began, withoutAPI := time.Now(), 0
 	s.follow(s.begin(`"faults":[{"id":"api","kind":"api_death","at":5,"seconds":30}]`), func(now scenarioRun) {
 		for _, c := range now.Services {
 			if c.Service == "api" && !c.IsRunning {
@@ -166,8 +171,10 @@ func TestScenario_PromisesHoldInTheRealSetup(t *testing.T) {
 		t.Errorf("%d updates came while the api was dead", withoutAPI)
 	}
 	t.Logf("ended after %v", time.Since(began).Round(time.Second))
+}
 
-	t.Log("the AI answers with a broken rule")
+func TestScenario_BrokenAnswerOfTheAI(t *testing.T) {
+	s := openScenarios(t)
 	s.follow(s.begin(`"preset":"ai_broken"`), func(scenarioRun) {})
 }
 

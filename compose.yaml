@@ -17,6 +17,7 @@ services:
     build:
       context: .
       dockerfile: web/Dockerfile
+    image: smart-campaign-composer-web
     restart: unless-stopped
     ports: ["127.0.0.1:${WEB_PORT:-8080}:80"]
     healthcheck:

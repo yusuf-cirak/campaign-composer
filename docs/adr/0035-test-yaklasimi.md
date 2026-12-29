@@ -37,3 +37,8 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D62 ve D28.
 **Sonradan değişti:** Gerçek ayarla çökme artık `make test-e2e` içindeki senaryo koşusuyla sınanır (D62, [ADR 0036](0036-senaryo-modu.md)).
 
 **Denenmedi:** Linux ve macOS'ta Docker soketi; uygulamanın kendi testleri.
+
+**Sonradan değişti (29 Aralık 2026):** `make test` 287 saniye sürüyordu; uçtan uca testlerin süreleri toplamı 454 saniyeydi ve arka arkaya koşuyorlardı. Zamanın çoğu işlemciye değil sıraya gidiyordu: uçtan uca koşular tek ortamı bekliyor, uzun Go testleri 12'lik kuyruğa geç giriyordu. Uçtan uca testler dört ortama bölündü, Go testlerinin sınırı 24 oldu ve `make check` hepsini birlikte koşuyor.
+
+- **Uzun testleri kısaltmak veya silmek:** Seçilmedi. En uzun ikisi gerçek süreleri bekler (AI sessizliği 105 saniye, boş duran sistem 1 dakika); kısaltılırsa sınanan söz değişir.
+- **Uçtan uca koşuları tek ortamda aynı anda koşmak:** Seçilmedi. Koşu, süren başka kampanya varken başlamaz ve arızalar öbür testleri bozar.

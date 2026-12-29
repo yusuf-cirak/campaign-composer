@@ -21,7 +21,16 @@ Postgres, Valkey, worker ve sahte servis dışarıya açılmaz. Port doluysa `.e
 
 Windows'ta derleme `additional privileges requested` hatası verirse kabuk klasöre küçük harfle (`c:\`) girmiştir; `cd C:\...` ile büyük harfle gir.
 
-**Docker yetkisi:** `gate` servisi Docker soketini görür; bu, bilgisayarda tam yetki demektir. Yalnızca bu projedeki `api`, `worker`, Postgres ve Valkey'i kısa süre kapatıp açar, dışarıdan erişilemez. İstemiyorsan veya soket bağlanamıyorsa `.env` dosyasına `SCC_DOCKER_SOCKET=/dev/null` yaz; uygulamanın kalanı aynı çalışır.
+**Docker yetkisi:** `gate` servisi Docker soketini görür; bu, bilgisayarda tam yetki demektir. Yalnızca bu projedeki `api`, `worker`, Postgres ve Valkey'i kısa süre kapatıp açar, dışarıdan erişilemez. İstemiyorsan veya soket bağlanamıyorsa `.env` dosyasına `SCC_DOCKER_SOCKET=/dev/null` yaz; uygulamanın kalanı aynı çalışır, yalnızca servis öldüren arızalar kapanır.
+
+Soket bulunamadığı için servis öldüren arızalar kapalıysa yolu kendin ver:
+
+```sh
+# Windows (PowerShell)
+$env:SCC_DOCKER_SOCKET="//var/run/docker.sock"; docker compose up -d
+# Mac ve Linux
+SCC_DOCKER_SOCKET=/var/run/docker.sock docker compose up -d
+```
 
 ### Test modu ve canlı mod
 
@@ -47,6 +56,17 @@ Canlı modda örneğin: "Son 2 ayda ayakkabı alan ama bu hafta hiç gelmeyen An
 
 Gönderim kanal başına saniyede 100 kişidir. Sahte servis bilerek hata üretir. Telefonu kapalı kişiler 5, 10 ve 20 saniye sonra yeniden denenir. Sonucu kaybolan SMS'ler 5 dakika sonra sorulduğu için kampanyanın bitmesi birkaç dakika sürebilir.
 
+## Senaryo modu
+
+Üst menüdeki **Senaryo modu** sistemi gerçekten bozar ve verdiği sözleri tutup tutmadığını gösterir. Provider hatası, webhook sorunu, AI hatası veya `worker`, `api`, Valkey ve Postgres ölümü zaman çizgisine konur; koşu kendi kampanyasını başlatır, 3.000 SMS ve 5.000 email gönderir. AI arızalarında mesaj gönderilmez.
+
+- **Sonuç kanıta dayanır.** Her söz provider'ın kaydı, Postgres ve servis olayları karşılaştırılarak denetlenir: Tutuldu, Bozuldu, Denenmedi veya Bilinen sınır. Arıza etki etmediyse "Tutuldu" yazılmaz.
+- **Hepsini çalıştır** 18 hazır senaryoyu sırayla oynatır, yaklaşık 37 dakika sürer.
+- **Para harcanmaz,** canlı modda da. Mesajlar yalnızca sahte servise gider.
+- Koşu sürerken gönderilen başka kampanyalar da arızalardan etkilenir. Süren kampanya varken koşu başlamaz.
+
+Sonuç ekranındaki bağlantı aynı zaman aralığını Grafana'da açar; arızalar orada işaretlidir.
+
 ## Mimari
 
 ```mermaid
@@ -60,6 +80,12 @@ flowchart LR
   worker --> llm[LLM]
   worker --> mock[mock-provider]
   mock -->|imzalı webhook| api
+  web -->|senaryo modu| runner
+  runner -->|arıza planı| mock
+  runner -->|kampanya, sayılar| api
+  runner --> pg
+  runner -->|sabit listeden kapat, aç| gate
+  gate -->|Docker soketi| docker[Docker]
 ```
 
 - **AI SQL yazmaz.** AI yapılandırılmış bir kural döner. Backend kuralı izin verilen alanlarla doğrular, SQL'i kendisi kurar, değerleri parametre olarak verir. AI müşteri verisi görmez.
@@ -80,7 +106,8 @@ flowchart LR
 | Komut | Ne yapar |
 |---|---|
 | `make test` | Backend (race detector ile) ve arayüz testleri. Gerçek Postgres ve Valkey açar, bitince siler |
-| `make test-e2e` | Bütün servisleri ayrı bir Compose projesinde açar: çöken worker, canlı yayın, dashboard. Yaklaşık 5 dakika |
+| `make test-e2e` | Bütün servisleri dört ayrı Compose projesinde açar: üç senaryo koşusu, saat atlaması, canlı yayın, dashboard. Yaklaşık 4 dakika |
+| `make check` | Linter, `make test` ve `make test-e2e` birlikte. Yaklaşık 5 dakika, 7 GB bellek |
 | `make eval` | 40 Türkçe örneği gerçek modelle ölçer. **Para harcar:** önce tahmini yazar, onay bekler. Anahtar ister |
 | `make lint` | golangci-lint |
 
@@ -94,4 +121,6 @@ flowchart LR
 - **Aynı kişiye iki kampanya mesaj atabilir.** Kampanyalar arası tekrar kontrolü yoktur.
 - **Email'deki çıkış metni yalnızca metindir,** çıkış sayfası yoktur.
 - **Sahte servis durumunu bellekte tutar.** Yeniden açılırsa önceki mesajları hatırlamaz; sonucu bilinmeyen kişiler "Doğrulanamadı" olabilir.
+- **Senaryo koşusu sınırları bilerek kısaltır.** Sonucu gelmeyen mesaj normalde 5 dakika sonra sorulur, koşuda 20 saniye sonra.
+- **Senaryo modu tek bilgisayar içindir.** Docker'a erişen `gate` yüzünden üretim ortamına konmaz.
 - İleri tarihli gönderim, başlatılmış metni değiştirme ve HTTPS yoktur.

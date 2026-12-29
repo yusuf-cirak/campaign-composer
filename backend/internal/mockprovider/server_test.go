@@ -219,10 +219,10 @@ func TestSend_LimitsEachChannelPerSecond(t *testing.T) {
 		r, _ := f.call("POST", "/v1/"+channel+"/messages", batchOf(n, newBatch()))
 		return r
 	}
-	begin := time.Now()
 	if got := post("sms", 100).StatusCode; got != http.StatusAccepted {
 		t.Fatalf("first 100: %d", got)
 	}
+	begin := time.Now() // the window is open by now, however long the request took
 	first, second := post("sms", 1), post("sms", 1)
 	if first.StatusCode != http.StatusTooManyRequests || second.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("over the limit: %d, %d", first.StatusCode, second.StatusCode)

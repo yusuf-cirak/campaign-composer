@@ -616,10 +616,10 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 - **Ayrılık:** Her test, hazır bir şablon veritabanının kopyasını alır ve paralel koşar.
 - **Yarış:** Test satırı kilitler, iki işin de beklediğini Postgres'ten doğrular, sonra kilidi bırakır. Sabit süre beklemek yasaktır.
 - **Çökme:** Öldürme anını satır kilidi veya provider senaryosu belirler, koda test noktası konmaz. Süreç gerçekten öldürülür.
-- **Paralellik:** Aynı anda en fazla 12 test koşar. Gönderim gerçek saniyelik sıralar kullanır; daha fazlası bilgisayarı yavaşlatıp sıra kaçırtır. Kesin sıra bekleyen testler kaçan sıraları hesaba katar.
-- **Süreler** testte kısaltılır. Gerçek ayarla çökme `make test-e2e` içinde, ekranla aynı yoldan çalıştırılan üç senaryo koşusuyla sınanır: kesintide ölen `worker`, 30 saniyelik `api` ölümü, bozuk AI yanıtı. ✗ da "denenmedi" de testi düşürür. Hedef toplam süre en çok 12 dakikadır.
+- **Paralellik:** Aynı anda en fazla 24 test koşar (24 çekirdekte ölçüldü; daha küçük bilgisayarda `PARALLEL=12`). Gönderim gerçek saniyelik sıralar kullanır; fazlası bilgisayarı yavaşlatıp sıra kaçırtır. Kesin sıra bekleyen testler kaçan sıraları hesaba katar.
+- **Süreler** testte kısaltılır. Gerçek ayarla çökme `make test-e2e` içinde, ekranla aynı yoldan çalıştırılan üç senaryo koşusuyla sınanır: kesintide ölen `worker`, 30 saniyelik `api` ölümü, bozuk AI yanıtı. ✗ da "denenmedi" de testi düşürür. Uçtan uca testler dört gruba ayrılır ve her grup kendi Compose projesinde, aynı anda koşar. Adı hiçbir grupta geçmeyen test son grupta koşar, unutulamaz.
 - **Saat atlaması:** Sanal makinenin saati saniyelerce atlayabilir (Docker Desktop'ta 3 saniyeye kadar ölçüldü). `make test-e2e`, gönderim sürerken veritabanındaki sıra zamanlarını kaydırarak bunu üretir ve kimsenin mesajsız kalmadığını veya iki mesaj almadığını sınar. Makinenin saatine dokunulmaz.
-- **Uçtan uca** test ayrı komuttur: `make test-e2e`. `docker compose` ortamıyla HTTP ve SSE üzerinden konuşan Go testidir, tarayıcı kullanmaz. `make test` onu çalıştırmaz.
+- **Uçtan uca** test ayrı komuttur: `make test-e2e`. `docker compose` ortamıyla HTTP ve SSE üzerinden konuşan Go testidir, tarayıcı kullanmaz. `make test` onu çalıştırmaz. `make check` linter'ı, `make test`'i ve `make test-e2e`'yi birlikte koşar; hedef en çok 5 dakikadır.
 - **Ortak kontrol:** Gönderim yapan her testin sonunda sayaçlar, açık kanalın işi, kişi başına mesaj sayısı ve izinler denetlenir.
 - **Kanıt:** Beş kritik koruma bir kez bilerek bozulur ve testin düştüğü görülür. Kabul kriteri, onu kanıtlayan testin adıyla işaretlenir.
 
@@ -741,7 +741,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 - **Dört sonuç:** ✗ (bozuldu), "denenmedi", "bilinen sınır", ✓ (tutuldu). Koşunun sonucu bu sırada en kötüsüdür. Arıza etki etmediyse veya kanıt eksikse ✓ yazılmaz; kanıtlanmış ihlal her zaman ✗ olur.
 - **Ortak sözler:** Kimse kaybolmaz. Kimseye aynı kanaldan iki mesaj gitmez. Ekrandaki sayı provider'ın kaydıyla aynıdır. İzni son kontrolde kapalı olana mesaj gitmez. Kampanya kendiliğinden tamamlanır.
 - **Her arızanın kendi sözü** vardır; süreli olanlar: `worker` ölümünden sonra en geç 2,5 dakika, Postgres dönünce en geç 2,5 dakika, provider kesintisi bitince en geç 100 saniye. Valkey veya `api` tek başına ölünce gönderim hiç durmaz. Tam liste [spec §14](docs/spec.md)'tedir.
-- **"Hepsini çalıştır"** her arızayı en az bir kez deneyen 18 koşudur (tahminen 50-55 dakika).
+- **"Hepsini çalıştır"** her arızayı en az bir kez deneyen 18 koşudur (ölçüldü: 37 dakika).
 
 **Neden:** Dayanıklılık yalnızca testte veya belgede kalırsa onu deneyen kişi göremez. Yeşil işaret ancak arızanın etki ettiği de kanıtlanırsa anlam taşır.
 
