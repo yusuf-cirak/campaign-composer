@@ -133,11 +133,11 @@ En çok sonucu olan seçimler. Tamamı [DECISIONS.md](DECISIONS.md) içindedir.
 | AI SQL değil, JSON kuralı üretir | LLM çıktısı güvenilmeyen girdidir | AI'ın SQL yazması | D2 |
 | Kanal başına tek şablon, kişiselleştirme backend'de | AI kişisel veri görmez, maliyet kişi sayısıyla artmaz | Kişi başına AI çağrısı | D6, [ADR 0002](docs/adr/0002-kampanya-basina-tek-template.md) |
 | İşler River ile Postgres'te | Durum ve onu ilerleten iş aynı transaction'da yazılır | NATS, Temporal | D15, [ADR 0005](docs/adr/0005-river-secildi-nats-cikarildi.md), [ADR 0007](docs/adr/0007-temporal-kullanilmaz.md) |
-| Kanal başına tek gönderim zinciri | Sıra, limit ve bekleme tek yerden yönetilir | Kişi başına iş | D19, [ADR 0008](docs/adr/0008-kanal-basina-tek-zincir.md) |
+| Kanal başına tek gönderim zinciri | Sıra, limit ve bekleme tek yerden yönetilir | Kampanya başına ayrı zincir | D19, [ADR 0008](docs/adr/0008-kanal-basina-tek-zincir.md) |
 | Hız limiti Postgres'te tek satır | `worker` sayısı artsa da limit aşılmaz | Valkey'de limit | D20, [ADR 0009](docs/adr/0009-hiz-limiti-postgreste.md) |
-| Belirsiz sonuç önce sorulur | Körlemesine tekrar çift mesaj demektir | Hemen yeniden göndermek | D22, [ADR 0010](docs/adr/0010-retry-ve-belirsiz-sonuc.md) |
+| Belirsiz sonuç önce sorulur | Körlemesine tekrar çift mesaj demektir | Valkey kaydını tek koruma yapmak | D22, [ADR 0010](docs/adr/0010-retry-ve-belirsiz-sonuc.md) |
 | Önce kampanya kanalı kilitlenir | Kilitsiz denemede 500 kampanyanın 499'u açık kaldı | Kilitsiz kapanış, onarım işi | D55, [ADR 0028](docs/adr/0028-kilit-sirasi.md) |
-| Valkey yalnızca yardımcıdır | Valkey kapalıyken de gönderim sürer | Limiti veya gerçek kaydı orada tutmak | D41, [ADR 0016](docs/adr/0016-valkey-secildi.md) |
+| Valkey yalnızca yardımcıdır | Valkey kapalıyken de gönderim sürer | Dragonfly, Redis | D41, [ADR 0016](docs/adr/0016-valkey-secildi.md) |
 | Canlı ekran SSE ile, tek bağlantıdan | Kopunca kaldığı yerden sürer | Durumu API'den, metni akıştan almak | D26, D52, [ADR 0011](docs/adr/0011-canli-ekran-sse.md), [ADR 0025](docs/adr/0025-canli-veri.md) |
 | Senaryo modu gerçek süreci öldürür | Taklit edilen arıza gerçeğini kanıtlamaz | Koda "ölmüş gibi yap" dalı | D63-D67, [ADR 0036](docs/adr/0036-senaryo-modu.md) |
 
