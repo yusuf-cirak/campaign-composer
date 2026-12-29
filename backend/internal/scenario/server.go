@@ -35,6 +35,23 @@ type meta struct {
 	IsDockerAvailable bool   `json:"is_docker_available"`
 	Blocker           string `json:"blocker,omitzero"` // why no run can start now
 	GrafanaPort       int    `json:"grafana_port"`
+	// What the screen offers.
+	Promises   []string    `json:"promises"`    // of every run
+	AIPromises []string    `json:"ai_promises"` // instead of them, when the faults are the AI's
+	Faults     []faultMeta `json:"faults"`
+	Moments    []string    `json:"moments"` // of a worker's death
+	Workers    int         `json:"workers"` // as many can die
+	Presets    []Preset    `json:"presets"`
+}
+
+type faultMeta struct {
+	Kind      string           `json:"kind"`
+	Channels  []domain.Channel `json:"channels"`
+	Durations []int            `json:"durations"` // in seconds; empty when a number of people is hit
+	Promises  []string         `json:"promises"`
+	// IsDeath: it needs Docker.
+	IsDeath bool `json:"is_death"`
+	IsOfAI  bool `json:"is_of_ai"`
 }
 
 type summary struct {
@@ -55,13 +72,32 @@ type state struct {
 	WaitingFor string             `json:"waiting_for,omitzero"`
 	CampaignID *domain.CampaignID `json:"campaign_id"` // only for the browser that started the run
 	Numbers    *numbers           `json:"numbers"`
+	Faults     []Fault            `json:"faults"`
 	Services   []container        `json:"services"`
 	Events     []Event            `json:"events"`
 	Promises   []verdict          `json:"promises"`
 }
 
 type beginRequest struct {
-	ID RunID `json:"id"`
+	ID     RunID   `json:"id"`
+	Preset string  `json:"preset"`
+	Faults []Fault `json:"faults"`
+}
+
+// wish turns the request into a run. A preset brings its own faults.
+func (b beginRequest) wish() (start, error) {
+	if _, err := domain.ParseV7[runTag](b.ID.String()); err != nil {
+		return start{}, domain.ErrInvalidRequest
+	}
+	s := start{Run: b.ID, Preset: b.Preset, Faults: b.Faults}
+	if b.Preset != "" {
+		i := slices.IndexFunc(presets, func(p Preset) bool { return p.ID == b.Preset })
+		if i < 0 || len(b.Faults) > 0 {
+			return start{}, domain.ErrInvalidRequest
+		}
+		s.Faults = presets[i].Faults
+	}
+	return s, check(s.Faults)
 }
 
 func (r *Runner) handler() http.Handler {
@@ -133,11 +169,27 @@ func serve(ctx context.Context, addr string, handler http.Handler) error {
 }
 
 func (r *Runner) handleMeta(w http.ResponseWriter, request *http.Request) error {
-	answer := meta{GrafanaPort: r.cfg.GrafanaPort}
-	var gate gateStatus
-	if err := r.gate.call(request.Context(), http.MethodGet, "/status", nil, nil, &gate); err == nil {
-		answer.IsDockerAvailable = gate.IsDockerAvailable
+	answer := meta{GrafanaPort: r.cfg.GrafanaPort, Moments: moments, Workers: mostWorkers, Presets: presets}
+	for _, p := range catalog {
+		answer.Promises = append(answer.Promises, p.name)
 	}
+	for _, p := range aiCatalog {
+		answer.AIPromises = append(answer.AIPromises, p.name)
+	}
+	for _, s := range specs {
+		offered := []int{}
+		if s.lasts {
+			offered = durations
+		}
+		if s.kind == apiDeath {
+			offered = durations[1:] // half a minute is for the end-to-end test only
+		}
+		answer.Faults = append(answer.Faults, faultMeta{
+			Kind: s.kind, Channels: append([]domain.Channel{}, s.channels...), Durations: offered,
+			Promises: s.promises, IsDeath: s.service != "", IsOfAI: s.ofAI,
+		})
+	}
+	answer.IsDockerAvailable = r.hasDocker(request.Context())
 	var known *domain.Error
 	if err := r.blocker(request.Context()); errors.As(err, &known) {
 		answer.Blocker = known.Code
@@ -163,10 +215,11 @@ func (r *Runner) handleBegin(w http.ResponseWriter, request *http.Request) error
 	if err != nil || !hasOwner {
 		return domain.ErrInvalidRequest
 	}
-	if _, err := domain.ParseV7[runTag](body.ID.String()); err != nil {
-		return domain.ErrInvalidRequest
+	wish, err := body.wish()
+	if err != nil {
+		return err
 	}
-	started, err := r.begin(request.Context(), body.ID, owner)
+	started, err := r.begin(request.Context(), wish, owner)
 	if err != nil {
 		return err
 	}
@@ -282,10 +335,13 @@ func (r *run) state(reader domain.OwnerID) state {
 	s := state{
 		summary:    summary{ID: r.start.Run, Preset: r.start.Preset, Status: running, StartedAt: r.began},
 		ServerTime: time.Now(), WaitingFor: r.waitingFor, Numbers: r.numbers,
-		Services: []container{}, Events: slices.Clone(r.events), Promises: []verdict{},
+		Faults: append([]Fault{}, r.start.Faults...), Services: []container{}, Events: slices.Clone(r.events),
+		Promises: []verdict{},
 	}
 	if r.audit != nil {
 		s.Promises, s.Result = r.audit.Verdicts, worst(r.audit.Verdicts)
+	} else if r.end == nil {
+		s.Promises = promised(r.start.Faults)
 	}
 	if !r.zero.IsZero() {
 		s.ZeroAt = new(r.zero)

@@ -42,6 +42,7 @@ type hook struct {
 }
 
 type fixture struct {
+	client *http.Client
 	t      *testing.T
 	server *Server
 	url    string
@@ -77,7 +78,9 @@ func start(t *testing.T, change func(*config.MockProvider)) *fixture {
 	f.server = New(cfg, zap.NewNop())
 	server := httptest.NewServer(f.server)
 	f.url = server.URL
-	t.Cleanup(func() { f.server.Close(); server.Close(); receiver.Close() })
+	// A closing test server cuts the idle connections of the default client, also those of other tests.
+	f.client = &http.Client{Transport: &http.Transport{}}
+	t.Cleanup(func() { f.client.CloseIdleConnections(); f.server.Close(); server.Close(); receiver.Close() })
 	return f
 }
 
@@ -92,7 +95,7 @@ func (f *fixture) call(method, path string, body any) (*http.Response, string) {
 		f.t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer key")
-	response, err := http.DefaultClient.Do(request)
+	response, err := f.client.Do(request)
 	if err != nil {
 		f.t.Fatal(err)
 	}

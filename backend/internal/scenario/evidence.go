@@ -27,6 +27,50 @@ type evidence struct {
 	consents []consentChange
 	// consentGap is the longest time in which nobody read the consents.
 	consentGap time.Duration
+
+	faults      []Fault
+	facts       map[string]faultFacts // what the provider says about its faults
+	zero        time.Time
+	lastEnd     time.Time // of all faults
+	requests    []arrival // to the provider, in their order
+	questions   []question
+	waits       []waitSeen
+	blocked     []domain.DeliveryID // whose address the campaign closed
+	firstChecks []firstCheck
+	closings    []closing
+	deaths      []death
+	catches     []caught
+	unclear     []domain.BatchID // half batches that were unclear for a while
+	cancelledAt time.Time        // by a fault that cancels
+
+	// Of a run whose faults are the AI's.
+	calls     []aiCall
+	isWritten bool        // the texts are there
+	failedAt  time.Time   // the first error that a person sees
+	retriedAt []time.Time // by the runner, as a person would
+}
+
+// waitSeen is a channel that stood still and told why.
+type waitSeen struct {
+	Channel domain.Channel
+	Reason  string
+	At      time.Time
+}
+
+// firstCheck is when the application planned to ask about messages without a result, before the run brought
+// the question forward.
+type firstCheck struct {
+	Channel    domain.Channel `json:"channel"`
+	People     int64          `json:"people"`
+	ShortestMS int64          `json:"shortest_ms"`
+	LongestMS  int64          `json:"longest_ms"`
+}
+
+// closing is a consent that the run closed itself.
+type closing struct {
+	Fault    string            `json:"fault"`
+	Delivery domain.DeliveryID `json:"delivery"`
+	At       time.Time         `json:"at"`
 }
 
 type tally struct {
@@ -40,6 +84,8 @@ type person struct {
 	Channel domain.Channel
 	Status  domain.DeliveryStatus
 	Reason  string
+	// Attempts is how many acceptances we counted.
+	Attempts int
 }
 
 // record is one acceptance by the provider.
@@ -74,14 +120,34 @@ func (r *run) collect(ctx context.Context) (*evidence, error) {
 		return nil, err
 	}
 	slices.SortStableFunc(e.records, func(a, b record) int { return a.AcceptedAt.Compare(b.AcceptedAt) })
+	// The last look is up to a second old, and many questions may have been asked since then.
+	var provider providerStatus
+	if err := r.mock.call(ctx, http.MethodGet, "/admin/plan", nil, nil, &provider); err != nil {
+		return nil, err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.provider != nil && r.provider.Plan != nil {
-		for _, f := range r.provider.Plan.Faults {
-			e.refused = append(e.refused, f.RefusedPeople...)
+	if provider.Plan != nil {
+		for _, f := range provider.Plan.Faults {
+			e.facts[f.ID] = f
+			if f.Kind == refusedPeople {
+				e.refused = append(e.refused, f.People...)
+			}
 		}
+		e.requests, e.questions = provider.Plan.Requests, provider.Plan.Questions
 	}
 	e.consents, e.consentGap = slices.Clone(r.consents), r.consentGap
+	e.faults, e.zero, e.lastEnd = r.start.Faults, r.zero, r.overAt()
+	e.deaths, e.catches, e.unclear = slices.Clone(r.deaths), slices.Clone(r.catches), slices.Clone(r.unclear)
+	e.firstChecks, e.closings = slices.Clone(r.firstChecks), slices.Clone(r.closings)
+	for _, event := range r.events {
+		switch event.Kind {
+		case eventWaits:
+			e.waits = append(e.waits, waitSeen{Channel: event.Channel, Reason: event.Reason, At: event.At})
+		case eventCancelled:
+			e.cancelledAt = event.At
+		}
+	}
 	return e, nil
 }
 
@@ -203,7 +269,7 @@ func (d *database) evidence(ctx context.Context, id domain.CampaignID) (*evidenc
 	const patience = 15 * time.Second // thousands of rows, once
 	ctx, cancel := context.WithTimeout(ctx, patience)
 	defer cancel()
-	e := &evidence{tallies: map[tally]int64{}, counted: map[tally]int64{}}
+	e := &evidence{tallies: map[tally]int64{}, counted: map[tally]int64{}, facts: map[string]faultFacts{}}
 	count := func(into map[tally]int64) func(pgx.Rows) error {
 		return func(rows pgx.Rows) error {
 			var key tally
@@ -221,13 +287,19 @@ func (d *database) evidence(ctx context.Context, id domain.CampaignID) (*evidenc
 	batch.Queue("SELECT channel, status, reason, count FROM campaign_stats WHERE campaign_id = $1", id.String()).Query(count(e.tallies))
 	batch.Queue(`SELECT channel, status, reason, count(*) FROM deliveries WHERE campaign_id = $1
 		GROUP BY 1, 2, 3`, id.String()).Query(count(e.counted))
-	batch.Queue("SELECT id, channel, status, reason FROM deliveries WHERE campaign_id = $1", id.String()).
+	batch.Queue("SELECT id, channel, status, reason, attempts FROM deliveries WHERE campaign_id = $1", id.String()).
 		Query(func(rows pgx.Rows) error {
 			var p person
-			_, err := pgx.ForEachRow(rows, []any{&p.ID, &p.Channel, &p.Status, &p.Reason}, func() error {
+			_, err := pgx.ForEachRow(rows, []any{&p.ID, &p.Channel, &p.Status, &p.Reason, &p.Attempts}, func() error {
 				e.people = append(e.people, p)
 				return nil
 			})
+			return err
+		})
+	batch.Queue(`SELECT d.id FROM address_blocks b JOIN deliveries d USING (campaign_id, customer_id, channel)
+		WHERE b.campaign_id = $1 AND b.blocked_at IS NOT NULL`, id.String()).
+		Query(func(rows pgx.Rows) (err error) {
+			e.blocked, err = pgx.CollectRows(rows, pgx.RowTo[domain.DeliveryID])
 			return err
 		})
 	err := pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {

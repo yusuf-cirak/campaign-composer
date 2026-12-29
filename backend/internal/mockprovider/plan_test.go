@@ -72,7 +72,7 @@ func (f *fixture) sendAsync(channel string, r sendRequest) (answer <-chan int, l
 	request.Header.Set("Authorization", "Bearer key")
 	status := make(chan int, 1)
 	go func() {
-		response, err := http.DefaultClient.Do(request)
+		response, err := f.client.Do(request)
 		if err != nil {
 			status <- 0
 			return
@@ -128,6 +128,17 @@ func TestPlan_AnswersTakeTurnsAndEndByThemselves(t *testing.T) {
 	f.eventually("the plan to end", func() bool { return !f.state().Plan.IsRunning })
 	if got := f.sendStatus("sms", batchOf(1, newBatch())); got != http.StatusTooManyRequests {
 		t.Errorf("after the plan: %d, the random errors must be back", got)
+	}
+	var seen []string
+	for _, r := range f.state().Plan.Requests {
+		seen = append(seen, r.Channel+" "+r.Answer)
+		if (r.Answer == rateLimited) != (r.RetryAt != nil && r.RetryAt.After(r.At)) || r.BatchID == "" {
+			t.Errorf("%+v", r)
+		}
+	}
+	round := []string{"sms rate_limited", "sms unavailable", "sms server_error"}
+	if want := slices.Concat(round, round, []string{"email accepted", "sms accepted"}); !slices.Equal(seen, want) {
+		t.Errorf("the plan notes %v, want %v", seen, want)
 	}
 	one := f.fault("rate_limitedsms")
 	if one.Effects != 2 || one.FirstEffectAt == nil || one.StartedAt == nil {
@@ -344,7 +355,7 @@ func TestPlan_RefusesTenPeopleOnce(t *testing.T) {
 	if got := f.sendStatus("email", request); got != http.StatusAccepted {
 		t.Errorf("the next request: %d", got)
 	}
-	if got := f.fault("refused_peopleemail").RefusedPeople; len(got) != 10 || got[0] != request.To[0].Tags["delivery_id"] {
+	if got := f.fault("refused_peopleemail").People; len(got) != 10 || got[0] != request.To[0].Tags["delivery_id"] {
 		t.Errorf("refused %v", got)
 	}
 }
@@ -515,7 +526,7 @@ func TestPlan_UnreachableRefusesConnections(t *testing.T) {
 		t.Fatalf("%d", got)
 	}
 
-	http.DefaultClient.CloseIdleConnections()
+	f.client.CloseIdleConnections()
 	f.url = "http://" + cfg.AdminAddr
 	f.plan("p", time.Hour, running(unreachable, "", time.Second))
 	f.eventually("refused connections", func() bool { return !canConnect(cfg.HTTPAddr) })

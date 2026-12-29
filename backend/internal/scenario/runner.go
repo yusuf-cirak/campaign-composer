@@ -5,6 +5,7 @@ package scenario
 
 import (
 	"context"
+	"net/http"
 	"slices"
 	"sync"
 	"time"
@@ -21,6 +22,7 @@ const keptRuns = 100
 var (
 	errRunActive      = &domain.Error{Kind: domain.Conflict, Code: "run_active"}
 	errCampaignActive = &domain.Error{Kind: domain.Conflict, Code: "campaign_active"}
+	errNoDocker       = &domain.Error{Kind: domain.Conflict, Code: "docker_unavailable"}
 	errNotRunning     = &domain.Error{Kind: domain.Conflict, Code: "run_not_active"}
 )
 
@@ -120,11 +122,16 @@ func (r *Runner) blocker(ctx context.Context) error {
 	return nil
 }
 
+func (r *Runner) hasDocker(ctx context.Context) bool {
+	var now gateStatus
+	return r.gate.call(ctx, http.MethodGet, "/status", nil, nil, &now) == nil && now.IsDockerAvailable
+}
+
 // begin starts a run, or finds the one that an earlier request with the same ID started.
-func (r *Runner) begin(ctx context.Context, id RunID, owner domain.OwnerID) (*run, error) {
+func (r *Runner) begin(ctx context.Context, wish start, owner domain.OwnerID) (*run, error) {
 	r.starting.Lock()
 	defer r.starting.Unlock()
-	if known, err := r.find(id); err == nil {
+	if known, err := r.find(wish.Run); err == nil {
 		if !known.isOver() && known.visitor().IsZero() {
 			known.setOwner(owner)
 		}
@@ -133,12 +140,16 @@ func (r *Runner) begin(ctx context.Context, id RunID, owner domain.OwnerID) (*ru
 	if err := r.blocker(ctx); err != nil {
 		return nil, err
 	}
-	next := newRun(r, start{Run: id})
+	if slices.ContainsFunc(wish.Faults, func(f Fault) bool { return f.spec().service != "" }) && !r.hasDocker(ctx) {
+		return nil, errNoDocker
+	}
+	wish.Campaign = domain.CampaignID(domain.NewID[runTag]())
+	next := newRun(r, wish)
 	next.owner = owner
-	if err := next.write(entry{Start: &start{Run: id, Campaign: domain.CampaignID(domain.NewID[runTag]())}}); err != nil {
+	if err := next.write(entry{Start: &wish}); err != nil {
 		return nil, err
 	}
-	next.happened(ctx, Event{Source: "runner", Kind: "run_started"})
+	next.happened(ctx, Event{Source: sourceRunner, Kind: "run_started"})
 
 	r.mu.Lock()
 	r.runs = append([]*run{next}, r.runs...)

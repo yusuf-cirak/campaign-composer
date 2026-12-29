@@ -11,7 +11,6 @@ import (
 // soundEvidence is a run in which everything went well: a delivery, a retry after a phone that was off, a
 // landline, and somebody who was skipped because the consent was closed in time.
 func soundEvidence() *evidence {
-	const sms = domain.SMS
 	launch := time.Now().Add(-time.Minute)
 	batchAt := func(after time.Duration) (id domain.BatchID) {
 		id = domain.NewBatchID()
@@ -22,9 +21,9 @@ func soundEvidence() *evidence {
 		return id
 	}
 	people := []person{
-		{ID: newDelivery(), Channel: sms, Status: domain.Delivered},
-		{ID: newDelivery(), Channel: sms, Status: domain.Delivered},
-		{ID: newDelivery(), Channel: sms, Status: domain.Failed, Reason: string(domain.Landline)},
+		{ID: newDelivery(), Channel: sms, Status: domain.Delivered, Attempts: 1},
+		{ID: newDelivery(), Channel: sms, Status: domain.Delivered, Attempts: 2},
+		{ID: newDelivery(), Channel: sms, Status: domain.Failed, Reason: string(domain.Landline), Attempts: 1},
 		{ID: newDelivery(), Channel: sms, Status: domain.Skipped, Reason: string(domain.ConsentRevoked)},
 	}
 	accepted := func(p person, hash string, after time.Duration, status domain.ResultStatus, code string) record {
@@ -135,7 +134,7 @@ func TestJudge_BreaksOnlyThePromiseThatWasBroken(t *testing.T) {
 
 func TestJudge_NeverKeepsWithoutProof(t *testing.T) {
 	t.Parallel()
-	for name, list := range map[string][]verdict{"empty": judge(&evidence{}), "lost": nothingTested(endProviderRestarted)} {
+	for name, list := range map[string][]verdict{"empty": judge(&evidence{}), "lost": nothingTested(nil, endProviderRestarted)} {
 		if len(list) != len(catalog) {
 			t.Errorf("%s: %d promises", name, len(list))
 		}

@@ -1,6 +1,7 @@
 package mockprovider
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -8,6 +9,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 	"uuid"
 )
@@ -145,11 +147,24 @@ func (s *Server) sendPlanned(w http.ResponseWriter, r *http.Request, c *channel,
 		s.accept(c, old)
 	}
 	now := time.Now()
+	came := arrival{Channel: c.name, BatchID: request.To[0].Tags["batch_id"], At: now}
 	kind, refused := p.nextAnswer(c.name, request.To, now)
-	switch kind {
-	case rateLimited:
-		respond(w, scenarioResponse{Status: http.StatusTooManyRequests, RetryAfter: c.retryAfter(now)})
+	if kind == rateLimited || (kind == "" || kind == noReply || kind == tooLate) && !c.allow(len(request.To), now) {
+		wait := c.retryAfter(now)
+		came.Answer, came.RetryAt = rateLimited, new(retryTime(wait, now))
+		p.arrived(came)
+		respond(w, scenarioResponse{Status: http.StatusTooManyRequests, RetryAfter: wait})
 		return
+	}
+	came.Answer = cmp.Or(kind, answerAccepted)
+	held := (*fault)(nil)
+	if kind == "" {
+		if held = p.startHold(r.Context(), c.name, came.BatchID, now); held != nil {
+			came.Answer = answerHeld
+		}
+	}
+	p.arrived(came)
+	switch kind {
 	case unavailable:
 		respond(w, scenarioResponse{Status: http.StatusServiceUnavailable})
 		return
@@ -175,19 +190,15 @@ func (s *Server) sendPlanned(w http.ResponseWriter, r *http.Request, c *channel,
 		writeJSON(w, http.StatusBadRequest, body)
 		return
 	}
-	if !c.allow(len(request.To), now) {
-		respond(w, scenarioResponse{Status: http.StatusTooManyRequests, RetryAfter: c.retryAfter(now)})
-		return
-	}
 	switch kind {
 	case noReply:
-		s.accept(c, request)
+		s.acceptSilently(c, request)
 		s.leaveWaiting(r.Context())
 	case tooLate:
 		s.acceptLate(c, request, p, now)
 		s.leaveWaiting(r.Context())
 	}
-	if held := p.startHold(r.Context(), c.name, request.To[0].Tags["batch_id"], now); held != nil {
+	if held != nil {
 		s.hold(w, c, request, p, held)
 		return
 	}
@@ -195,10 +206,19 @@ func (s *Server) sendPlanned(w http.ResponseWriter, r *http.Request, c *channel,
 	writeAccepted(w)
 }
 
+// retryTime is the moment that a Retry-After header names.
+func retryTime(header string, now time.Time) time.Time {
+	if at, err := http.ParseTime(header); err == nil {
+		return at
+	}
+	seconds, _ := strconv.Atoi(header)
+	return now.Add(time.Duration(seconds) * time.Second)
+}
+
 // hold keeps the caller waiting before or after the acceptance.
 func (s *Server) hold(w http.ResponseWriter, c *channel, request sendRequest, p *plan, held *fault) {
 	if held.Kind == holdAfter {
-		s.accept(c, request)
+		s.acceptSilently(c, request)
 		p.waitHold(held)
 		writeAccepted(w)
 		return

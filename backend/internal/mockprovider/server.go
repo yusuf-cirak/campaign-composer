@@ -209,18 +209,27 @@ func (s *Server) send(w http.ResponseWriter, r *http.Request, c *channel) {
 }
 
 // accept records the people and reports their results later.
-func (s *Server) accept(c *channel, request sendRequest) {
+func (s *Server) accept(c *channel, request sendRequest) { s.acceptWith(c, request, false) }
+
+// acceptSilently is for a request that gets no answer: a result would tell the caller what became of it.
+func (s *Server) acceptSilently(c *channel, request sendRequest) { s.acceptWith(c, request, true) }
+
+func (s *Server) acceptWith(c *channel, request sendRequest, isSilent bool) {
 	now := time.Now()
 	p := s.currentPlan(now)
-	var planned [][]outcome
 	if p != nil {
-		planned = p.fates(c.name, request.To, now)
-	}
-	messages, fates := c.accept(request, planned, s.cfg.PersonErrors, now)
-	if p != nil {
-		s.reportLater(c, messages, fates, p.travel(c.name, s.cfg.WebhookDelay, now))
+		planned, isUnknown := p.fates(c.name, request.To, now)
+		messages, fates := c.accept(request, planned, s.cfg.PersonErrors, now)
+		delay := s.cfg.WebhookDelay
+		if isUnknown {
+			delay /= 10 // before the first delivery of the next batch, which would prove that the text is fine
+		}
+		way := p.travel(c.name, delay, now)
+		way.Drop = way.Drop || isSilent
+		s.reportLater(c, messages, fates, way)
 		return
 	}
+	messages, fates := c.accept(request, nil, s.cfg.PersonErrors, now)
 	s.reportLater(c, messages, fates, c.plan(s.cfg.WebhookFaults, s.cfg.WebhookDelay))
 }
 

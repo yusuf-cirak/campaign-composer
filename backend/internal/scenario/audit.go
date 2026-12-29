@@ -38,6 +38,7 @@ const (
 // verdict is the judgement on one promise, with its proof.
 type verdict struct {
 	Promise string `json:"promise"`
+	Fault   string `json:"fault,omitzero"` // empty for what every run promises
 	Result  string `json:"result"`
 	Reason  string `json:"reason,omitzero"` // why it is untested
 	proof
@@ -45,10 +46,16 @@ type verdict struct {
 
 // proof counts what was compared. A person is only a delivery id.
 type proof struct {
-	Checked   int                 `json:"checked"`
-	Broken    int                 `json:"broken"`
-	Undecided int                 `json:"undecided"` // may have happened before or after the last check
-	Samples   []domain.DeliveryID `json:"samples"`
+	Checked   int   `json:"checked"`
+	Broken    int   `json:"broken"`
+	Undecided int   `json:"undecided"` // may have happened before or after the last check
+	Known     int   `json:"known"`     // people within a known limit
+	TookMS    int64 `json:"took_ms,omitzero"`
+	LimitMS   int64 `json:"limit_ms,omitzero"`
+	PlannedMS int64 `json:"planned_ms,omitzero"` // what the application would have waited
+	// IsLeaderDead: one of the dead workers led River, which finds the lost jobs.
+	IsLeaderDead bool                `json:"is_leader_dead,omitzero"`
+	Samples      []domain.DeliveryID `json:"samples"`
 }
 
 // against notes a person who proves that the promise was broken.
@@ -78,32 +85,81 @@ var catalog = []promise{
 // judge never answers "kept" without proof: nothing checked means that nothing was tested. A violation
 // that was proven counts even when the rest of the evidence is missing.
 func judge(e *evidence) []verdict {
-	list := make([]verdict, len(catalog))
-	for i, p := range catalog {
-		found, reason := p.judge(e)
-		v := verdict{Promise: p.name, Result: kept, Reason: reason, proof: found}
-		if v.Reason == "" && v.Checked == 0 {
-			v.Reason = untestedNoEvidence
+	list := promised(e.faults)
+	for i := range list {
+		var found proof
+		var reason string
+		if v := &list[i]; v.Fault == "" {
+			common := commonOf(e.faults)
+			at := slices.IndexFunc(common, func(p promise) bool { return p.name == v.Promise })
+			found, reason = common[at].judge(e)
+		} else {
+			f := e.faults[slices.IndexFunc(e.faults, func(f Fault) bool { return f.ID == v.Fault })]
+			found, reason = faultJudges[v.Promise](e, f)
+			if f.spec().ofProvider && e.facts[f.ID].Effects == 0 {
+				reason = untestedNoEffect
+			}
 		}
-		switch {
-		case v.Broken > 0:
-			v.Result, v.Reason = broken, ""
-		case v.Reason != "":
-			v.Result = untested
+		list[i].conclude(found, reason)
+	}
+	return list
+}
+
+func (v *verdict) conclude(found proof, reason string) {
+	v.proof, v.Result, v.Reason = found, kept, reason
+	if v.Reason == "" && v.Checked == 0 {
+		v.Reason = untestedNoEvidence
+	}
+	switch {
+	case v.Broken > 0:
+		v.Result, v.Reason = broken, ""
+	case v.Reason != "":
+		v.Result = untested
+	case v.Known > 0:
+		v.Result = knownLimit
+	}
+	if v.Samples == nil {
+		v.Samples = []domain.DeliveryID{}
+	}
+}
+
+// commonOf are the promises that do not depend on a single fault.
+func commonOf(faults []Fault) []promise {
+	if isOfAI(faults) {
+		return aiCatalog
+	}
+	return catalog
+}
+
+// promised lists what a run with these faults has to keep, still without a result.
+func promised(faults []Fault) []verdict {
+	list := []verdict{}
+	for _, p := range commonOf(faults) {
+		list = append(list, verdict{Promise: p.name, proof: proof{Samples: []domain.DeliveryID{}}})
+	}
+	for _, f := range faults {
+		if isOfAI(faults) && !f.spec().ofAI {
+			continue // its promises are about the sending
 		}
-		if v.Samples == nil {
-			v.Samples = []domain.DeliveryID{}
+		for _, p := range f.spec().promises {
+			// A channel that a fault closes does not have to go on.
+			isEnded := !slices.ContainsFunc(domain.Channels[:], func(c domain.Channel) bool {
+				return (f.hits(c) || p == promiseGoesOn) && !isClosing(faults, c)
+			})
+			if isEnded && (p == promiseResumes || p == promiseGoesOn) || len(faults) > 1 && p == promiseNeverStops {
+				continue
+			}
+			list = append(list, verdict{Promise: p, Fault: f.ID, proof: proof{Samples: []domain.DeliveryID{}}})
 		}
-		list[i] = v
 	}
 	return list
 }
 
 // nothingTested is the judgement on a run whose evidence is gone.
-func nothingTested(reason string) []verdict {
-	list := make([]verdict, len(catalog))
-	for i, p := range catalog {
-		list[i] = verdict{Promise: p.name, Result: untested, Reason: reason, proof: proof{Samples: []domain.DeliveryID{}}}
+func nothingTested(faults []Fault, reason string) []verdict {
+	list := promised(faults)
+	for i := range list {
+		list[i].conclude(proof{}, reason)
 	}
 	return list
 }
@@ -128,11 +184,13 @@ func nobodyLost(e *evidence) (p proof, reason string) {
 	for _, r := range e.records {
 		records[r.Delivery] = append(records[r.Delivery], r)
 	}
+	late := e.lateDeliveries()
 	found := map[domain.Channel]int64{}
 	for _, d := range e.people {
 		p.Checked++
 		found[d.Channel]++
-		if !d.agrees(records[d.ID], slices.Contains(e.refused, d.ID)) {
+		isElsewhere := late[d.ID] || d.gaveUp() && e.has(d.Channel, promiseNobodyFailed) // another promise judges it
+		if !isElsewhere && !d.agrees(records[d.ID], slices.Contains(e.refused, d.ID)) {
 			p.against(d.ID)
 		}
 		delete(records, d.ID)
@@ -208,8 +266,11 @@ type addressKey struct {
 // noSecondMessage counts every acceptance after the first one, delivered or not. Only a phone that was off
 // makes a second one right.
 func noSecondMessage(e *evidence) (p proof, reason string) {
-	last := map[addressKey]record{}
+	last, late := map[addressKey]record{}, e.lateDeliveries()
 	for _, r := range e.records {
+		if late[r.Delivery] {
+			continue // atMostThree judges them
+		}
 		key := addressKey{r.Channel, r.AddressHash}
 		before, isSecond := last[key]
 		if isSecond && (!before.hasFailed() || before.ErrorCode != codeUnreachable) {

@@ -699,6 +699,9 @@ Süre sözleri son arıza bitince başlar. "Hiç durmaz" sözleri yalnızca arı
 - AI arızası ile gönderim arızası. AI arızası süreç ölümleriyle birleşebilir.
 - Aynı kanalda, kabulü engelleyen arıza sürerken 3. veya 4. ölüm anı.
 - Postgres kapalıyken, işi yapanı hedefleyen `worker` ölümü. Üçünü birden öldürmek serbesttir.
+- Aynı anda süren iki `worker` ölümü, AI yazarken `worker` ölümü ile başka bir `worker` ölümü, iki AI arızası.
+
+İzin verilmeyen seçim 422 ve şu kodlardan birini alır: `too_many_faults`, `unknown_fault`, `fault_not_on_channel`, `duration_not_allowed`, `start_not_allowed`, `moment_not_allowed`, `count_not_allowed`, `same_fault_twice`, `unreachable_with_answer`, `channel_closed_twice`, `webhook_lost_with_other`, `workers_killed_twice`, `moment_needs_acceptance`, `moment_needs_postgres`, `ai_faults_twice`, `ai_with_sending`.
 
 ### Koşular
 
@@ -744,7 +747,7 @@ Provider koşu sürerken yeniden başlarsa (açılış kimliği değişir) koşu
 | 4. Yanıt geldi, yazılmadı | Önce provider bekletir, sonra satır kilitlenir, sonra yanıt bırakılır | Satırlar `sending`, mesaj provider'da, kabul kaydı Valkey'de (açıksa) |
 
 - İptal sürerken ölüm 1. andaki kilidi kullanır. Kilidi Postgres en geç 5 saniyede keser; provider bekletmesi istemcinin 10 saniyesinden kısadır.
-- **İsabet:** River işi `running` kalmıştır, `attempted_by`'ın son elemanı ölen `worker`'dır ve tablodaki iz vardır.
+- **İsabet:** River işi `running` kalmıştır, `attempted_by`'ın son elemanı ölen `worker`'dır ve tablodaki iz vardır. 1. anda ayrıca `runner`'ın kilidini bekleyen bir bağlantı aranır. An bir dakikada yakalanamazsa kimse öldürülmez, söz "denenmedi" (`moment_missed`) olur.
 - Önce işi yapan ölür. İki `worker` seçildiyse ikincisi River lideridir; lider zaten işi yapansa kalan herhangi biri.
 
 ### Provider planı
@@ -755,12 +758,13 @@ Provider koşu sürerken yeniden başlarsa (açılış kimliği değişir) koşu
 - Aynı anda süren yanıt arızaları istek istek sırayla döner.
 - **Ulaşılamama:** Süreç ve `/admin` portu açık kalır, `/v1` bağlantıları reddedilir. İki kanal aynı porttadır, bu yüzden arıza kanal almaz ve ikisini birden keser. Webhook gitmez: SMS'in sonucu kaybolur, email'inki yeniden denenir.
 - **Bekletme:** Kabul edilmeden bekletilen istek yalnızca "bırak" ile kabul edilir. Bağlantı koparsa veya süre dolarsa kaydedilmez.
+- **Yanıtsız kabul** (alıp yanıt vermeme ve 3. anın bekletmesi) webhook da yollamaz; mesajı yalnızca sormak bulur.
 - **Çok geç işleme:** İstek yanıtsız kalır, aynı `delivery_id` yeniden gelince eskisi de kabul edilir; gelmezse arıza biterken kabul edilir.
-- **Bütün batch'i etkileyenler:** Tanınmayan hata, hiç arızası olmayan tek bir batch'e verilir; metnin reddi süresince herkese.
+- **Bütün batch'i etkileyenler:** Tanınmayan hata, hiç arızası olmayan tek bir batch'e verilir ve sonucu olağandan 10 kat erken gelir; metnin reddi süresince herkese.
 - **Bazı kişileri reddetme:** Bir istekte en fazla 10 kişi reddedilir, sonra biter.
 - **Geç webhook** olağan gecikmenin 15 katı sonra gelir (30 saniye).
 - Biten veya silinen planın durumu okunabilir kalır.
-- `GET /admin/plan` şunları verir: açılış kimliği, her arızanın başladığı ve bittiği an, ilk 429, 503 ve 500, sorulan sorular, bekleyen istek ve `batch_id`'si, yollanacak webhook sayısı.
+- `GET /admin/plan` şunları verir: açılış kimliği, her arızanın başladığı ve bittiği an, ilk 429, 503 ve 500, sorulan sorular, bekleyen istek ve `batch_id`'si, yollanacak webhook sayısı, her arızanın etkilediği istekler (`requests`) ve kişiler (`people`).
 
 ### Denetim
 
@@ -770,7 +774,7 @@ Provider koşu sürerken yeniden başlarsa (açılış kimliği değişir) koşu
 - **İzin:** İzin değiştirici açık kalır. `runner` değişen izinleri saniyede bir okuyup saklar; okuma 2 dakikadan uzun kesilirse söz "denenmedi" olur. Sınır `batch_id` içindeki saattir, 1 saniyelik commit payıyla (D66).
 - **Süre:** "Sürdü" anı, provider'ın o kanalda sonradan kabul ettiği ilk mesajdır; başka kampanyanın mesajı da sayılır. Kanalda gönderilecek kimse kalmadıysa "denenmedi" olur.
 - **İlk soru:** `runner`, sistemin yazdığı saati kanıt olarak saklar, sonra kendi `provider_sent` satırlarında `next_check_at`'i 20 saniyeye çeker. Kurala uymayan gerçek süre ✗ olur.
-- **AI çağrıları:** Tanık sahte AI'dır. Yazmaya başlanan veya askıda kalan çağrı "ücretli" sayılır, 529 sayılmaz.
+- **AI çağrıları:** Tanık sahte AI'dır. Her çağrı yanıtlanmadan önce koşu dosyasına yazılır. Yazmaya başlanan veya askıda kalan çağrı "ücretli" sayılır, 529 sayılmaz. AI koşusunda süreler kampanyanın açılışından başlar.
 - **Sonuç** `kept`, `known_limit`, `untested` veya `broken` olur. Hüküm temizlikten önce bir kez verilir ve koşu dosyasına yazılır.
 - Söz başına en fazla 20 örnek `delivery` kimliği ve toplam sayı saklanır.
 
@@ -799,14 +803,14 @@ nginx `/api/scenario/` yolunu `runner`'a verir (`events` için buffering kapalı
 
 | Yöntem | Yol | İş |
 |---|---|---|
-| GET | `/api/scenario/meta` | Arızalar, sözler, hazır senaryolar, Docker'ın kullanılabilirliği, başlamayı engelleyen neden, Grafana portu |
+| GET | `/api/scenario/meta` | Arızalar (süreleri, ölüm mü, AI'ın mı), ölüm anları, `worker` sayısı, sözler, AI koşusunun sözleri, hazır senaryolar, Docker'ın kullanılabilirliği, başlamayı engelleyen neden, Grafana portu |
 | GET | `/api/scenario/runs` | Son 100 koşu |
-| POST | `/api/scenario/runs` | Hazır senaryonun kimliği, kendi arızaları veya "hepsi" ile koşu başlatır. Koşunun kimliğini ekran üretir (UUIDv7); aynı kimlik ikinci koşu açmaz |
+| POST | `/api/scenario/runs` | Hazır senaryonun kimliği (`preset`), kendi arızaları (`faults`) veya "hepsi" ile koşu başlatır. Koşunun kimliğini ekran üretir (UUIDv7); aynı kimlik ikinci koşu açmaz |
 | GET | `/api/scenario/runs/:id` | Tam durum: arızalar, servisler, sayılar, olaylar, sözler ve kanıt |
 | GET | `/api/scenario/runs/:id/events` | SSE: her bağlantıda ve her değişiklikte `state`, 15 saniyede bir `ping` |
 | POST | `/api/scenario/runs/:id/stop` | Durdurur |
 
-- Başka koşu (`run_active`) veya kampanya (`campaign_active`) sürüyorsa 409, bitmiş koşuyu durdurmak 409 (`run_not_active`), izin verilmeyen arıza, süre veya birleşim 422 döner.
+- Başka koşu (`run_active`) veya kampanya (`campaign_active`) sürüyorsa 409, Docker'a erişim yokken süreç ölümü seçilmişse 409 (`docker_unavailable`), bitmiş koşuyu durdurmak 409 (`run_not_active`), izin verilmeyen arıza, süre veya birleşim 422 döner.
 - Bütün koşuları her tarayıcı görür; kampanya bağlantısı yalnızca koşuyu başlatan kimliğe döner.
 
 ### Olaylar

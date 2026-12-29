@@ -112,12 +112,47 @@ type providerStatus struct {
 	BootID          string `json:"boot_id"`
 	WaitingWebhooks int    `json:"waiting_webhooks"`
 	Plan            *struct {
-		ID              string `json:"id"`
-		WaitingRequests int    `json:"waiting_requests"`
-		Faults          []struct {
-			RefusedPeople []domain.DeliveryID `json:"refused_people"`
-		} `json:"faults"`
+		ID              string       `json:"id"`
+		WaitingRequests int          `json:"waiting_requests"`
+		Faults          []faultFacts `json:"faults"`
+		Requests        []arrival    `json:"requests"`
+		Questions       []question   `json:"questions"`
 	} `json:"plan"`
+}
+
+// faultFacts is what a fault of the provider really did.
+type faultFacts struct {
+	ID            string              `json:"id"`
+	Kind          string              `json:"kind"`
+	StartedAt     *time.Time          `json:"started_at"`
+	EndedAt       *time.Time          `json:"ended_at"`
+	FirstEffectAt *time.Time          `json:"first_effect_at"`
+	Effects       int                 `json:"effects"`
+	People        []domain.DeliveryID `json:"people"`
+	Batch         string              `json:"batch_id"` // of a held request
+	Hold          string              `json:"hold"`
+}
+
+const (
+	answerAccepted = "accepted"
+	answerHeld     = "held"
+)
+
+// arrival is a request to send that reached the provider.
+type arrival struct {
+	Channel domain.Channel `json:"channel"`
+	Batch   domain.BatchID `json:"batch_id"`
+	At      time.Time      `json:"at"`
+	Answer  string         `json:"answer"` // accepted, held or the kind of fault that answered
+	RetryAt *time.Time     `json:"retry_at"`
+}
+
+// question is the application asking what became of a batch.
+type question struct {
+	Channel domain.Channel `json:"channel"`
+	Batch   domain.BatchID `json:"batch_id"`
+	At      time.Time      `json:"at"`
+	Found   int            `json:"found"`
 }
 
 type gateStatus struct {

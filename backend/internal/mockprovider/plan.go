@@ -125,8 +125,7 @@ type fault struct {
 	faultRequest
 	firstEffect time.Time
 	effects     int
-	refused     []string // delivery ids, only of refusedPeople
-	people      int      // people it hit
+	hit         []string // delivery ids of the people it hit
 
 	// Only of a held request.
 	batch   string
@@ -179,6 +178,7 @@ type plan struct {
 	turns     map[string]int
 	people    map[string]*personFault // by channel and address
 	late      []*lateRequest
+	requests  []arrival
 	questions []question
 }
 
@@ -253,15 +253,14 @@ func (p *plan) nextAnswer(channel string, to []recipient, now time.Time) (kind s
 func (p *plan) refuse(f *fault, channel string, to []recipient) (positions []int) {
 	for i, person := range to {
 		key := channel + person.Address
-		if f.people == mostRefusedPeople {
+		if len(f.hit) == mostRefusedPeople {
 			break
 		}
 		if p.people[key] != nil {
 			continue
 		}
 		p.people[key] = &personFault{outcomes: []outcome{{delivered, ""}}}
-		f.people++
-		f.refused = append(f.refused, person.Tags["delivery_id"])
+		f.hit = append(f.hit, person.Tags["delivery_id"])
 		positions = append(positions, i)
 	}
 	return positions
@@ -359,14 +358,14 @@ func (p *plan) removeLate(is func(*lateRequest) bool) (taken []sendRequest) {
 	return taken
 }
 
-// fates decides what happens to the accepted people of one request.
-func (p *plan) fates(channel string, to []recipient, now time.Time) [][]outcome {
+// fates decides what happens to the accepted people of one request. isUnknown marks the batch of "unknown_error".
+func (p *plan) fates(channel string, to []recipient, now time.Time) (fates [][]outcome, isUnknown bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	fates := make([][]outcome, len(to))
+	fates = make([][]outcome, len(to))
 	if list := p.active(channel, now, refusedText); len(list) > 0 {
 		list[0].note(now)
-		return everybody(fates, map[string]string{"sms": "30007", "email": "5.7.1"}[channel])
+		return everybody(fates, map[string]string{"sms": "30007", "email": "5.7.1"}[channel]), false
 	}
 	isUntouched := !slices.ContainsFunc(to, func(r recipient) bool { return p.people[channel+r.Address] != nil })
 	for _, f := range p.active(channel, now, unknownError) {
@@ -377,16 +376,16 @@ func (p *plan) fates(channel string, to []recipient, now time.Time) [][]outcome 
 		for _, person := range to {
 			p.people[channel+person.Address] = &personFault{outcomes: []outcome{{delivered, ""}}}
 		}
-		return everybody(fates, map[string]string{"sms": "39999", "email": "5.9.9"}[channel])
+		return everybody(fates, map[string]string{"sms": "39999", "email": "5.9.9"}[channel]), true
 	}
 	shuffled := p.active(channel, now, webhookShuffled)
 	for i, person := range to {
-		fates[i] = p.fate(channel, person.Address, now)
+		fates[i] = p.fate(channel, person, now)
 		if len(shuffled) > 0 && len(fates[i]) == 1 && fates[i][0].status == delivered {
 			fates[i] = []outcome{{deferred, "4.2.1"}, {delivered, ""}} // one result has no order to lose
 		}
 	}
-	return fates
+	return fates, false
 }
 
 func everybody(fates [][]outcome, code string) [][]outcome {
@@ -396,8 +395,8 @@ func everybody(fates [][]outcome, code string) [][]outcome {
 	return fates
 }
 
-func (p *plan) fate(channel, address string, now time.Time) []outcome {
-	key := channel + address
+func (p *plan) fate(channel string, person recipient, now time.Time) []outcome {
+	key := channel + person.Address
 	if has := p.people[key]; has != nil {
 		if has.recovers {
 			return []outcome{{delivered, ""}}
@@ -406,12 +405,12 @@ func (p *plan) fate(channel, address string, now time.Time) []outcome {
 	}
 	for _, kind := range personFaults {
 		for _, f := range p.active(channel, now, kind.kind) {
-			if f.people == kind.people {
+			if len(f.hit) == kind.people {
 				continue
 			}
 			f.note(now)
-			p.people[key] = &personFault{outcomes: kind.outcomes, recovers: kind.kind == phoneOff && f.people%2 == 0}
-			f.people++
+			p.people[key] = &personFault{outcomes: kind.outcomes, recovers: kind.kind == phoneOff && len(f.hit)%2 == 0}
+			f.hit = append(f.hit, person.Tags["delivery_id"])
 			return kind.outcomes
 		}
 	}
@@ -445,11 +444,34 @@ func (p *plan) asked(channel, batch string, found int, now time.Time) {
 	p.questions = append(p.questions, question{Channel: channel, BatchID: batch, At: now, Found: found})
 }
 
+// arrival is a request to send that reached the provider while the plan ran.
+type arrival struct {
+	Channel string    `json:"channel"`
+	BatchID string    `json:"batch_id"`
+	At      time.Time `json:"at"`
+	// Answer is "accepted", "held" or the kind of fault that answered.
+	Answer string `json:"answer"`
+	// RetryAt is when the caller may come back after "rate_limited".
+	RetryAt *time.Time `json:"retry_at"`
+}
+
+const (
+	answerAccepted = "accepted"
+	answerHeld     = "held"
+)
+
+func (p *plan) arrived(a arrival) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.requests = append(p.requests, a)
+}
+
 type planStatus struct {
 	ID              string        `json:"id"`
 	EndsAt          time.Time     `json:"ends_at"`
 	IsRunning       bool          `json:"is_running"`
 	Faults          []faultStatus `json:"faults"`
+	Requests        []arrival     `json:"requests"`
 	Questions       []question    `json:"questions"`
 	WaitingRequests int           `json:"waiting_requests"` // held, or to be accepted late
 }
@@ -462,8 +484,8 @@ type faultStatus struct {
 	EndedAt       *time.Time `json:"ended_at"`
 	FirstEffectAt *time.Time `json:"first_effect_at"`
 	Effects       int        `json:"effects"`
-	RefusedPeople []string   `json:"refused_people"` // delivery ids
-	BatchID       string     `json:"batch_id"`       // of the held request
+	People        []string   `json:"people"`   // delivery ids of those it hit, if it hits people one by one
+	BatchID       string     `json:"batch_id"` // of the held request
 	Hold          string     `json:"hold"`
 }
 
@@ -472,7 +494,8 @@ func (p *plan) status(now time.Time) *planStatus {
 	defer p.mu.Unlock()
 	s := &planStatus{
 		ID: p.id, EndsAt: p.endsAt, IsRunning: p.isRunning(now), Faults: []faultStatus{},
-		Questions: append([]question{}, p.questions...), WaitingRequests: len(p.late),
+		Requests: append([]arrival{}, p.requests...), Questions: append([]question{}, p.questions...),
+		WaitingRequests: len(p.late),
 	}
 	// A deleted plan ends the faults that ran and never starts the others.
 	reached := now
@@ -482,7 +505,7 @@ func (p *plan) status(now time.Time) *planStatus {
 	for _, f := range p.faults {
 		one := faultStatus{
 			ID: f.ID, Channel: f.Channel, Kind: f.Kind, Effects: f.effects,
-			RefusedPeople: append([]string{}, f.refused...), BatchID: f.batch, Hold: f.hold,
+			People: append([]string{}, f.hit...), BatchID: f.batch, Hold: f.hold,
 		}
 		if !reached.Before(f.StartsAt) {
 			one.StartedAt = &f.StartsAt

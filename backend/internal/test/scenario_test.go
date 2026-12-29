@@ -53,6 +53,9 @@ type fakeGate struct {
 	URL   string
 	mu    sync.Mutex
 	asked []string
+	// isBlind: there is no Docker.
+	isBlind bool
+	died    time.Time // of the only Valkey, which is back a moment later
 }
 
 func startFakeGate(t testing.TB) *fakeGate {
@@ -62,10 +65,19 @@ func startFakeGate(t testing.TB) *fakeGate {
 		defer g.mu.Unlock()
 		if r.Method == http.MethodPost {
 			g.asked = append(g.asked, r.URL.Path)
+			if r.URL.Path == "/kill" {
+				g.died = time.Now()
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		_, _ = w.Write([]byte(`{"is_docker_available":true,"containers":[]}`))
+		containers := []fields{}
+		if !g.died.IsZero() {
+			isBack := time.Since(g.died) > time.Second
+			containers = append(containers, fields{"service": "valkey", "id": "v", "is_running": isBack, "is_healthy": isBack,
+				"started_at": g.died.Add(time.Second), "died_at": g.died})
+		}
+		_ = json.MarshalWrite(w, fields{"is_docker_available": !g.isBlind, "containers": containers})
 	}))
 	t.Cleanup(server.Close)
 	g.URL = server.URL
@@ -98,6 +110,7 @@ func newScenarioStack(t *testing.T, o stackOptions) *scenarioStack {
 		usual = llm.Mock{}
 	}
 	o.template, o.ai = testkit.Seeded, llm.Router{Usual: usual, Scenario: free}
+	o.retryWaits = []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second} // the runner knows the real ones
 	s := &scenarioStack{stack: newStack(t, o), gate: startFakeGate(t)}
 	for _, channel := range domain.Channels {
 		s.provider.scenario(channel, fields{"webhooks": fields{"delay_ms": 10}})
@@ -115,7 +128,7 @@ func (s *scenarioStack) shrink() {
 	testkit.Exec(s, s.db, `UPDATE customer_consents SET allowed = false WHERE (customer_id, channel) NOT IN (
 		SELECT customer_id, channel FROM (SELECT k.customer_id, k.channel, row_number() OVER (PARTITION BY k.channel ORDER BY k.customer_id) AS n
 			FROM customer_consents k WHERE k.allowed AND EXISTS (SELECT 1 FROM customer_behaviors b WHERE b.customer_id = k.customer_id
-				AND b.behavior_type = 'purchase' AND b.occurred_at > now() - interval '80 days')) few WHERE n <= 150)`)
+				AND b.behavior_type = 'purchase' AND b.occurred_at > now() - interval '80 days')) few WHERE n <= 250)`)
 }
 
 // startRunner runs it in this process until the end of the test.
@@ -169,7 +182,8 @@ type runState struct {
 	}
 	Events   []struct{ Source, Kind, Channel string }
 	Promises []struct {
-		Promise, Result, Reason    string
+		Promise, Fault, Result     string
+		Reason                     string
 		Checked, Broken, Undecided int
 		Samples                    []string
 	}
@@ -206,10 +220,10 @@ func (r runState) has(kind string) (n int) {
 	return n
 }
 
-func (s *scenarioStack) begin(v *visitor) string {
+func (s *scenarioStack) begin(v *visitor, faults ...fields) string {
 	s.Helper()
 	id := newKey()
-	s.at(v).post("/runs", "", fields{"id": id}, http.StatusOK)
+	s.at(v).post("/runs", "", fields{"id": id, "faults": append([]fields{}, faults...)}, http.StatusOK)
 	return id
 }
 
@@ -220,6 +234,11 @@ func (s *scenarioStack) run(v *visitor, id string) runState {
 
 func (s *scenarioStack) ended(v *visitor, id string, within time.Duration) (last runState) {
 	s.Helper()
+	s.Cleanup(func() {
+		if last.Status == "running" {
+			s.Logf("the run stands at %s", toJSON(s, last))
+		}
+	})
 	testkit.Eventually(s, within, "the run to end", func() bool {
 		last = s.run(v, id)
 		return last.Status != "running"
@@ -441,6 +460,198 @@ func TestScenario_LostPatienceBreaksPromises(t *testing.T) {
 		t.Errorf("the gate was asked %v, the plan is %s", s.gate.requests(), s.plan())
 	}
 	testkit.Eventually(t, testWait, "the cancelled campaign to end", func() bool { return s.visitorStatus(*got.CampaignID) == "completed" })
+}
+
+func faultOf(kind string, channel domain.Channel, at, seconds int) fields {
+	return fields{"id": kind + string(channel), "kind": kind, "channel": channel, "at": at, "seconds": seconds}
+}
+
+func TestScenario_FaultsKeepTheirPromises(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		faults []fields
+		events map[string]int
+		most   int // messages per person
+	}{
+		"people": {[]fields{
+			faultOf("phone_off", domain.SMS, 0, 0), faultOf("landline", domain.SMS, 0, 0), faultOf("stop", domain.SMS, 0, 0),
+			faultOf("refused_people", domain.SMS, 0, 0), faultOf("unknown_error", domain.Email, 0, 0),
+			faultOf("spam", domain.Email, 0, 0), faultOf("consent_closed", domain.Email, 5, 0),
+		}, map[string]int{"fault_started": 7, "first_effect": 6, "fault_ended": 0}, 4},
+		"answers": {[]fields{
+			faultOf("rate_limited", domain.SMS, 0, 30), faultOf("webhook_duplicate", domain.SMS, 0, 60),
+			faultOf("unavailable", domain.Email, 0, 30), faultOf("webhook_shuffled", domain.Email, 0, 60),
+		}, map[string]int{"fault_started": 4, "first_effect": 4, "resumed": 2}, 1},
+		"silence": {[]fields{
+			faultOf("no_reply", domain.SMS, 0, 30), faultOf("webhook_late", domain.SMS, 0, 60),
+			faultOf("unauthorized", domain.Email, 0, 30), faultOf("webhook_lost", domain.Email, 0, 300),
+		}, map[string]int{"fault_started": 4, "first_effect": 4, "resumed": 1, "asked": 2}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newScenarioStack(t, stackOptions{messagesPerPerson: tt.most})
+			s.shrink()
+			s.startRunner()
+			v := s.visitor()
+			id := s.begin(v, tt.faults...)
+			got := s.ended(v, id, 5*time.Minute)
+			got.keptAll(t)
+			for kind, want := range tt.events {
+				if n := got.has(kind); n != want {
+					t.Errorf("%d events %s, want %d", n, kind, want)
+				}
+			}
+			s.checkRunFile(id)
+		})
+	}
+}
+
+func TestScenario_FaultsOfTheAI(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		calls  int // that would have been paid for
+		events map[string]int
+	}{
+		"ai_error":   {2, map[string]int{"fault_started": 1, "ai_failed": 1, "retried": 1}},
+		"ai_silence": {3, map[string]int{"fault_started": 1, "ai_failed": 1, "retried": 1}},
+		"ai_broken":  {3, map[string]int{"fault_started": 1, "ai_failed": 0, "retried": 0}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newScenarioStack(t, stackOptions{})
+			s.startRunner()
+			v := s.visitor()
+			id := newKey()
+			s.at(v).post("/runs", "", fields{"id": id, "preset": name}, http.StatusOK)
+			got := s.ended(v, id, 3*time.Minute)
+			if got.Status != "finished" || got.Result != "kept" || got.Promises[1].Checked != tt.calls || got.has("run_ended") != 1 {
+				t.Errorf("%s", toJSON(t, got))
+			}
+			for kind, want := range tt.events {
+				if n := got.has(kind); n != want {
+					t.Errorf("%d events %s, want %d", n, kind, want)
+				}
+			}
+			if n := len(s.provider.requests()); n != 0 || s.visitorStatus(*got.CampaignID) != "ready" {
+				t.Errorf("%d requests to the provider", n)
+			}
+			// The campaign of the last run does not block the next one.
+			if meta := s.at(v).get("/meta", http.StatusOK); strings.Contains(meta, "blocker") {
+				t.Error(meta)
+			}
+		})
+	}
+}
+
+// Nobody serves the texts, so the moment never comes. The run goes on without the death and says why.
+func TestScenario_MissedMomentIsUntested(t *testing.T) {
+	t.Parallel()
+	s := newScenarioStack(t, stackOptions{})
+	s.shrink()
+	s.startRunner()
+	v := s.visitor()
+	s.pause(domain.SMS)
+	death := faultOf("worker_death", domain.SMS, 0, 30)
+	death["moment"], death["count"] = "requested", 1
+	id := s.begin(v, death)
+	testkit.Eventually(t, 2*time.Minute, "the runner to give up", func() bool {
+		raw, err := os.ReadFile(filepath.Join(s.settings.Dir, id+".jsonl"))
+		return err == nil && strings.Contains(string(raw), `"missed":"moment_missed"`)
+	})
+	s.stack.begin()
+	got := s.ended(v, id, 2*time.Minute)
+	for _, p := range got.Promises {
+		want := ""
+		if p.Fault != "" {
+			want = "moment_missed"
+		}
+		if p.Reason != want || (p.Result == "untested") != (want != "") {
+			t.Errorf("%s", toJSON(t, p))
+		}
+	}
+	if len(got.Promises) != 7 || got.Result != "untested" || len(s.gate.requests()) != 1 {
+		t.Errorf("%s, the gate was asked %v", got.Result, s.gate.requests())
+	}
+}
+
+func TestScenario_RefusesDeathsWithoutDocker(t *testing.T) {
+	t.Parallel()
+	s := newScenarioStack(t, stackOptions{noWorker: true})
+	s.gate.isBlind = true
+	s.startRunner()
+	runner := s.at(s.visitor())
+	body := fields{"id": newKey(), "faults": []fields{{"id": "a", "kind": "valkey_death", "at": 0, "seconds": 30}}}
+	if got := runner.post("/runs", "", body, http.StatusConflict); !strings.Contains(got, "docker_unavailable") {
+		t.Error(got)
+	}
+	if meta := runner.get("/meta", http.StatusOK); !strings.Contains(meta, `"is_docker_available":false`) {
+		t.Error(meta)
+	}
+}
+
+// The runner dies while it kills a service, before or after the gate did it. The next one looks at the time
+// of the last death and kills nobody twice.
+func TestScenario_KilledRunnerKillsOnce(t *testing.T) {
+	t.Parallel()
+	for name, isLate := range map[string]bool{"before the kill": false, "after the kill": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newScenarioStack(t, stackOptions{})
+			s.shrink()
+			v := s.visitor()
+			deaths := &killer{isLate: isLate}
+			s.settings.Gate = deaths.before(t, s.settings.Gate)
+			dead := make(chan struct{}, 10)
+			process := startSelf(t, "runner", runnerEnv+"="+toJSON(t, s.settings))
+			deaths.kill = func() { kill(process); dead <- struct{}{} }
+			s.waitForRunner()
+			id := s.begin(v, fields{"id": "v", "kind": "valkey_death", "at": 0, "seconds": 30})
+			for range 2 { // at the kill, and at the opening of all services in the end
+				select {
+				case <-dead:
+				case <-time.After(3 * time.Minute):
+					t.Fatal("the runner did not get there")
+				}
+				deaths.mu.Lock()
+				process = startSelf(t, "runner", runnerEnv+"="+toJSON(t, s.settings))
+				deaths.mu.Unlock()
+				s.waitForRunner()
+			}
+			got := s.ended(v, id, 3*time.Minute)
+			got.keptAll(t)
+			kills := slices.DeleteFunc(s.gate.requests(), func(path string) bool { return path != "/kill" })
+			if len(kills) != 1 || got.has("service_died") != 1 || got.has("service_ready") != 1 {
+				t.Errorf("%d kills: %s", len(kills), toJSON(t, got.Events))
+			}
+		})
+	}
+}
+
+func TestScenario_RefusesImpossibleFaults(t *testing.T) {
+	t.Parallel()
+	s := newScenarioStack(t, stackOptions{noWorker: true})
+	s.startRunner()
+	runner := s.at(s.visitor())
+	for name, tt := range map[string]struct {
+		body   fields
+		status int
+		code   string
+	}{
+		"combination": {fields{"faults": []fields{faultOf("unreachable", "", 0, 30), faultOf("unavailable", domain.SMS, 0, 30)}},
+			http.StatusUnprocessableEntity, "unreachable_with_answer"},
+		"duration":       {fields{"faults": []fields{faultOf("unavailable", domain.SMS, 0, 7)}}, http.StatusUnprocessableEntity, "duration_not_allowed"},
+		"unknown preset": {fields{"preset": "x"}, http.StatusBadRequest, "invalid_request"},
+		"preset and more": {fields{"preset": "refused_text", "faults": []fields{faultOf("spam", domain.Email, 0, 0)}},
+			http.StatusBadRequest, "invalid_request"},
+	} {
+		tt.body["id"] = newKey()
+		if body := runner.post("/runs", "", tt.body, tt.status); !strings.Contains(body, tt.code) {
+			t.Errorf("%s: %s", name, body)
+		}
+	}
+	if list := runner.get("/runs", http.StatusOK); list != "[]" {
+		t.Errorf("a refused run is stored: %s", list)
+	}
 }
 
 func (s *scenarioStack) plan() string {

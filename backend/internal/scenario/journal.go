@@ -42,14 +42,23 @@ type entry struct {
 	Numbers *numbers   `json:"numbers,omitzero"`
 	// Consents are the changes since the last reading.
 	Consents *consentReading `json:"consents,omitzero"`
-	Audit    *audit          `json:"audit,omitzero"`
-	End      *ending         `json:"end,omitzero"`
+	// Checks are times that the application planned and the run brought forward.
+	Checks   *checkReading `json:"checks,omitzero"`
+	Closings []closing     `json:"closings,omitzero"`
+	Deaths   []death       `json:"deaths,omitzero"`
+	Caught   *caught       `json:"caught,omitzero"`
+	// Unclear is a half batch that the application had to ask about.
+	Unclear *domain.BatchID `json:"unclear,omitzero"`
+	Call    *aiCall         `json:"call,omitzero"`
+	Audit   *audit          `json:"audit,omitzero"`
+	End     *ending         `json:"end,omitzero"`
 }
 
 type start struct {
 	Run      RunID             `json:"run"`
 	Campaign domain.CampaignID `json:"campaign"`
 	Preset   string            `json:"preset"`
+	Faults   []Fault           `json:"faults,omitzero"`
 }
 
 // audit is written before the cleaning up, which destroys the evidence.
