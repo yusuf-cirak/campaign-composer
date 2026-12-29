@@ -257,10 +257,10 @@ func (s *stack) dbURL() *url.URL {
 	return parsed
 }
 
-// hurry makes the next question due.
+// hurry makes the next question due. It locks the rows in the application's order, so the two never deadlock.
 func (s *stack) hurry() {
 	s.Helper()
-	testkit.Exec(s, s.db, "UPDATE deliveries SET next_check_at = now() WHERE status = 'unknown'")
+	testkit.Exec(s, s.db, "UPDATE deliveries SET next_check_at = now() WHERE id IN (SELECT id FROM deliveries WHERE status = 'unknown' ORDER BY id FOR NO KEY UPDATE)")
 	s.wake()
 }
 
