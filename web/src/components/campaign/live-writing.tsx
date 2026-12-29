@@ -29,7 +29,7 @@ export function channelBeingWritten(
 /** The only text announced to screen readers while the AI writes (D52). */
 export function milestone(campaign: Campaign, writing: ChannelName | null): string {
   if (campaign.status === 'generating') return 'İstek okunuyor.'
-  if (needsAcknowledgement(campaign)) return 'Kitle için onayın bekleniyor.'
+  if (needsAcknowledgement(campaign)) return 'Uygulanamayan koşul için onayın bekleniyor.'
   if (writing) {
     const restarted = campaign.generation?.restarted
       ? 'Yazım yarıda kaldı, baştan yazılıyor. '

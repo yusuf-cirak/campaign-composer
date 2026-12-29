@@ -202,17 +202,13 @@ func newScenarioStack(t *testing.T, o stackOptions) *scenarioStack {
 	return s
 }
 
-// shrink leaves so few people with consent that a run takes seconds. As many people outside the audience
-// keep theirs: a rule that selects everybody would wait for an approval.
-func (s *scenarioStack) shrink(people int) {
+// shrink leaves so few people with consent that a run takes seconds.
+func (s *scenarioStack) shrink() {
 	s.Helper()
-	const bought = `EXISTS (SELECT 1 FROM customer_behaviors b WHERE b.customer_id = k.customer_id
-		AND b.behavior_type = 'purchase' AND b.occurred_at > now() - interval '%d days')`
-	buys := fmt.Sprintf(bought, 80)
 	testkit.Exec(s, s.db, `UPDATE customer_consents SET allowed = false WHERE (customer_id, channel) NOT IN (
-		SELECT customer_id, channel FROM (SELECT k.customer_id, k.channel,
-				row_number() OVER (PARTITION BY k.channel, `+buys+` ORDER BY k.customer_id) AS n
-			FROM customer_consents k WHERE k.allowed AND (`+buys+` OR NOT `+fmt.Sprintf(bought, 100)+`)) few WHERE n <= $1)`, people)
+		SELECT customer_id, channel FROM (SELECT k.customer_id, k.channel, row_number() OVER (PARTITION BY k.channel ORDER BY k.customer_id) AS n
+			FROM customer_consents k WHERE k.allowed AND EXISTS (SELECT 1 FROM customer_behaviors b WHERE b.customer_id = k.customer_id
+				AND b.behavior_type = 'purchase' AND b.occurred_at > now() - interval '80 days')) few WHERE n <= 250)`)
 }
 
 // startRunner runs it in this process until the end of the test.
@@ -438,7 +434,7 @@ func TestScenario_RefusesForeignPages(t *testing.T) {
 func TestScenario_OneRunAtATime(t *testing.T) {
 	t.Parallel()
 	s := newScenarioStack(t, stackOptions{})
-	s.shrink(250)
+	s.shrink()
 	// The oldest of these has to make room.
 	for i := range 100 {
 		old := newKey()
@@ -520,7 +516,7 @@ func TestScenario_StopCleansUp(t *testing.T) {
 func TestScenario_LostPatienceBreaksPromises(t *testing.T) {
 	t.Parallel()
 	s := newScenarioStack(t, stackOptions{})
-	s.shrink(250)
+	s.shrink()
 	s.settings.Settle = 10
 	s.startRunner()
 	v := s.visitor()
@@ -575,7 +571,7 @@ func TestScenario_FaultsKeepTheirPromises(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := newScenarioStack(t, stackOptions{messagesPerPerson: tt.most})
-			s.shrink(250)
+			s.shrink()
 			s.startRunner()
 			v := s.visitor()
 			id := s.begin(v, tt.faults...)
@@ -605,7 +601,10 @@ func TestScenario_OldReadingsDoNotJudge(t *testing.T) {
 		t.Run(late, func(t *testing.T) {
 			t.Parallel()
 			s := newScenarioStack(t, stackOptions{})
-			s.shrink(50)
+			s.shrink()
+			testkit.Exec(t, s.db, `UPDATE customer_consents SET allowed = false WHERE allowed AND (customer_id, channel) NOT IN (
+				SELECT customer_id, channel FROM (SELECT customer_id, channel, row_number() OVER (PARTITION BY channel ORDER BY customer_id) AS n
+					FROM customer_consents WHERE allowed) few WHERE n <= 50)`)
 			if late == "provider" {
 				s.settings.Provider = latePlan(t, s.provider.URL)
 			} else {
@@ -709,7 +708,7 @@ func TestScenario_FaultsOfTheAI(t *testing.T) {
 func TestScenario_MissedMomentIsUntested(t *testing.T) {
 	t.Parallel()
 	s := newScenarioStack(t, stackOptions{})
-	s.shrink(250)
+	s.shrink()
 	s.startRunner()
 	v := s.visitor()
 	s.pause(domain.SMS)
@@ -759,7 +758,7 @@ func TestScenario_KilledRunnerKillsOnce(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := newScenarioStack(t, stackOptions{})
-			s.shrink(250)
+			s.shrink()
 			v := s.visitor()
 			deaths := &killer{isLate: isLate}
 			s.settings.Gate = deaths.before(t, s.settings.Gate)
@@ -873,7 +872,7 @@ func TestScenario_KilledRunnerFinishesTheRun(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := newScenarioStack(t, stackOptions{})
-			s.shrink(250)
+			s.shrink()
 			v := s.visitor()
 			deaths := &killer{isLate: isLate}
 			s.settings.API, s.settings.Provider = deaths.before(t, s.settings.API), deaths.before(t, s.settings.Provider)
@@ -1032,7 +1031,7 @@ func (s *scenarioStack) series(v *visitor, id string) seriesState {
 func TestScenario_AllPresetsInOneSeries(t *testing.T) {
 	t.Parallel()
 	s := newScenarioStack(t, stackOptions{})
-	s.shrink(250)
+	s.shrink()
 	s.gate.isBlind = true
 	stop := s.startRunner()
 	v := s.visitor()

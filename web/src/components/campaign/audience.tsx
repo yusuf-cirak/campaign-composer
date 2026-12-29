@@ -31,9 +31,7 @@ export function AudienceRule() {
       <p className="text-lg leading-snug font-medium text-pretty wrap-anywhere">
         {audience.description}
       </p>
-      {audience.everyone || audience.unsupported.length > 0 ? (
-        <NeedsApproval audience={audience} />
-      ) : null}
+      {audience.unsupported.length > 0 ? <Unsupported audience={audience} /> : null}
       {failed ? (
         <RetryNotice
           campaignId={campaign.id}
@@ -54,14 +52,13 @@ export function AudienceRule() {
   )
 }
 
-/** A left out condition, or a rule that selects everybody: both wait for the marketer's word (D4, D12). */
-function NeedsApproval({ audience }: { audience: NonNullable<Campaign['audience']> }) {
+function Unsupported({ audience }: { audience: NonNullable<Campaign['audience']> }) {
   const { campaign, showLive } = usePreparation()
   const withKey = useIntentKey()
   const acknowledge = useCampaignAction(
     campaign.id,
     () =>
-      withKey([audience.everyone, ...audience.unsupported].join('|'), (key) =>
+      withKey(audience.unsupported.join('|'), (key) =>
         // The marketer accepts this rule and this number of people, nothing else.
         sendChange(
           campaign,
@@ -74,29 +71,14 @@ function NeedsApproval({ audience }: { audience: NonNullable<Campaign['audience'
     },
   )
   return (
-    <Notice
-      tone="warning"
-      title={
-        audience.everyone
-          ? 'Bu kampanya bütün müşterilere gidecek'
-          : `Bu koşul uygulanamıyor: ${audience.unsupported.join(', ')}`
-      }
-    >
-      {audience.everyone && audience.unsupported.length > 0 ? (
-        <p>Uygulanmayan koşul: {audience.unsupported.join(', ')}.</p>
-      ) : null}
+    <Notice tone="warning" title={`Bu koşul uygulanamıyor: ${audience.unsupported.join(', ')}`}>
       {audience.unsupported_acknowledged ? (
-        <p>
-          {audience.everyone ? 'Bütün müşterileri onayladın.' : 'Bu koşul olmadan devam ediyorsun.'}
-        </p>
+        <p>Bu koşul olmadan devam ediyorsun.</p>
       ) : (
         <>
           <p>
-            {audience.everyone
-              ? 'İsteğin bu değilse onaylama, kitleyi değiştir. '
-              : 'Bu koşul kurala girmedi. '}
-            Devam edersen mesaj, yukarıdaki kurala uyan {formatNumber(audience.unique_recipients)}{' '}
-            kişinin hepsine gider.
+            Bu bilgi müşteri verisinde yok. Devam edersen mesaj, yukarıdaki kurala uyan{' '}
+            {formatNumber(audience.unique_recipients)} kişinin hepsine gider.
           </p>
           <ActionError error={acknowledge.error} />
           <Button
@@ -105,7 +87,7 @@ function NeedsApproval({ audience }: { audience: NonNullable<Campaign['audience'
             disabled={acknowledge.isPending || isRunning(campaign)}
             onClick={() => acknowledge.run()}
           >
-            {audience.everyone ? 'Evet, bütün müşteriler' : 'Bu koşul olmadan devam et'}
+            Bu koşul olmadan devam et
           </Button>
         </>
       )}

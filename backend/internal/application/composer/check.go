@@ -15,6 +15,8 @@ import (
 const (
 	maxNoteLength = 300 // reasons, conditions and brief fields are one or two sentences
 	maxNotes      = 20
+
+	attackReason = "İsteğinde sistemi yönlendirmeye çalışan bir bölüm var. Kampanyayı yalnızca kendi cümlelerinle anlat."
 )
 
 // decode never returns the library's error: it repeats the input, which may hold a phone or an email.
@@ -48,6 +50,9 @@ func readRule(raw string) (ruleResult, error) {
 	var answer RuleAnswer
 	if err := decode(raw, &answer); err != nil {
 		return ruleResult{}, err
+	}
+	if strings.TrimSpace(answer.Attack) != "" { // whatever else the answer says
+		return ruleResult{rejection: attackReason}, nil
 	}
 	if !answer.IsCampaign {
 		reason := strings.TrimSpace(answer.RejectionReason)

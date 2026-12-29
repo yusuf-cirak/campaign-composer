@@ -126,8 +126,6 @@ const worst = () =>
     ],
   })
 
-const everybody = { ...audience, everyone: true, description: 'Bütün müşteriler.' }
-
 /** Shows this state, then lets the sending go on from it. */
 const goesOn = (campaign: Campaign): Step[] => [state(campaign), ...send(campaign, Date.now())]
 
@@ -156,22 +154,6 @@ export const scenarios = {
     on: {
       'acknowledge-unsupported': () =>
         writeBoth({ audience: { ...unsupported.audience, unsupported_acknowledged: true } }),
-    },
-  },
-  'butun-musteriler': {
-    label: 'Bütün müşteriler',
-    group: 'Hazırlık',
-    steps: () => [
-      state(
-        ready({
-          audience: { ...everybody, unsupported_acknowledged: false },
-          channels: [sms({ content: null }), email({ content: null })],
-        }),
-      ),
-    ],
-    on: {
-      'acknowledge-unsupported': () =>
-        writeBoth({ audience: { ...everybody, unsupported_acknowledged: true } }),
     },
   },
   'sifir-kisi': {

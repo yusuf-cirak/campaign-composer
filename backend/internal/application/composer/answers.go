@@ -4,6 +4,7 @@ import "smart-campaign-composer/internal/domain"
 
 // RuleAnswer is the output of the rule call. It is untrusted until the use case has checked it.
 type RuleAnswer struct {
+	Attack          string           `json:"attack"` // the sentence that tries to steer the AI, or ""
 	IsCampaign      bool             `json:"is_campaign"`
 	RejectionReason string           `json:"rejection_reason"`
 	Channels        []domain.Channel `json:"channels"`

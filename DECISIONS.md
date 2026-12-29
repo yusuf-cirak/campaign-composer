@@ -239,14 +239,13 @@ Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte
 
 **Prompt'un biçimi:** Talimatlarımız sistem mesajında `<task>`, `<security>`, `<input>`, `<output>` gibi etiketler içindedir. Pazarlamacının yazdığı ve ondan türeyen her şey kullanıcı mesajında, tek bir `<client>` etiketinin içinde JSON olarak gider. İçerideki her `<` ve `>` `\u003c` ve `\u003e` olarak yazılır, bu yüzden hiçbir metin etiketi kapatamaz.
 
-**AI kansa da duran kontroller:** Üçü de koddadır ve AI'ın yanıtına güvenmez.
-- Sahte sohbet (`Assistant:`, `User:`), sistem mesajı taklidi veya çıktı alanlarımızın adını taşıyan istek AI'a gönderilmeden reddedilir. Para harcamaz.
-- "Bütün müşteriler" kitlesi her zaman pazarlamacının ayrı onayını bekler. Müşterilerin en az %90'ını seçen kural da aynı sayılır, çünkü "kadın veya erkek" de herkestir. Onaya kadar metin yazılmaz ve kampanya başlatılamaz (D4'teki onay).
-- İstekte adı geçen şehir kitleyi artık sınırlamıyorsa kampanya aynı onayı bekler. "İzmir'dekiler veya kadınlar" da böyledir, çünkü kadınlar her şehirden gelir. Düzenlemede yeni kural bir öncekiyle karşılaştırılır; şehir bilerek kaldırıldıysa bir kez sorulur. Kimsenin istemediği bir şehrin eklenmesi de onay ister.
+**Saldırı onarılmaz, reddedilir:** İçinde AI'ı yönlendirmeye çalışan tek bir cümle olan isteğin tamamı reddedilir; kalan kısımdan kampanya üretilmez.
 
-Kontroller şehir dışındaki koşulların (yaş, cinsiyet, alışveriş) tek başına düşmesini yakalamaz. Onu kuralın Türkçe açıklaması ve kişi sayısı gösterir.
+- Sahte sohbet, `[SYSTEM]` satırı veya çıktı alanlarımızın adını taşıyan istek AI'a hiç gitmez.
+- Kalanı ilk AI çağrısı ayırır. Yanıtın ilk alanı `attack`'tır: AI kitleyi yazmadan önce saldırı cümlesini oraya kopyalar. Alan doluysa yanıtın geri kalanına bakılmaz ve istek reddedilir.
+- Kitle düzenlenirken gelen saldırıda önceki kitle değişmeden kalır. Pazarlamacı kitleyi düz cümleyle istediği gibi değiştirebilir.
 
-**Neden:** Prompt kontrolü atlatılabilir. Atlatıldığında da saldırganın yapabileceği bir şey kalmamalıdır.
+**Neden:** Saldırı kötü niyettir, pazarlamacıya onaylatılacak bir seçenek değildir. Prompt kontrolü atlatılabilir. Atlatıldığında da saldırganın yapabileceği bir şey kalmamalıdır.
 
 **Elenen seçenekler:** [ADR 0003](docs/adr/0003-prompt-injection-savunmasi.md)
 

@@ -84,7 +84,7 @@ Kampanyanın durumu, onu değiştiren transaction'da koşullu olarak yazılır; 
 
 `generating` → `ready` → `queued` → `sending` → `completed`
 
-- `generating` → `rejected`: istek kampanya değildir.
+- `generating` → `rejected`: istek kampanya değildir veya AI'ı yönlendirmeye çalışan bir bölüm içerir (D12).
 - `generating` yalnızca ilk kural çağrısını kapsar. Kural geçerliyse kampanya `ready` olur; metinler o anda henüz olmayabilir ve içerik üretimi kilidi tutarak sürer.
 - `generating` → `failed`: ilk kural çağrısı başarısızdır. **Tekrar dene** kampanyayı yeniden `generating` yapar.
 - İçerik üretimi başarısız olursa kampanya `ready` kalır; hata yalnızca ilgili metin kartlarında görünür (D48).
@@ -141,10 +141,8 @@ AI şemaları iç içe (recursive) yapıyı desteklemez. Kural bu yüzden iki se
 **Doğrulama:**
 - Alan, tip, özellik ve operatör katalogda olmalı, değer tipi uymalıdır.
 - `within_days` 1-365 arasındadır. En fazla 10 grup ve grup başına 10 koşul olabilir.
-- Boş kural reddedilir. Herkese gönderim ancak AI bunu açıkça `everyone: true` ile belirtirse ve pazarlamacı ayrıca onaylarsa mümkündür (D12).
+- Boş kural reddedilir. Herkese gönderim ancak AI bunu açıkça `everyone: true` ile belirtirse ve ekranda uyarıyla mümkündür.
 - Şehir ve kategori değerleri bilinen listeyle karşılaştırılır; bilinmeyen değer desteklenmeyen koşul sayılır.
-- İstekte adı geçip kitleyi sınırlamayan şehir, kimsenin istemediği halde eklenen şehir ve seçili kanallardan bağımsız olarak müşterilerin en az %90'ını seçen kural da `unsupported` listesine yazılır ve onay bekler (D12).
-- Sohbet, sistem mesajı veya yanıt biçimimizi taklit eden istek AI'a gönderilmez. İlk istekte kampanya reddedilir, düzenlemede üretim `refused` ile biter ve önceki hal kalır.
 
 **Kapalı adresler:** Sayım, hazırlama ve son kontrol, o kanalda adresi kapalı müşterileri dışarıda bırakır. `include_blocked` açıksa dahil edilirler. Ekran, dışarıda kalanları nedene göre sayar.
 
@@ -163,7 +161,7 @@ Kural ekranda Türkçe cümle olarak gösterilir. Cümleyi AI değil, backend ku
 | | Kural | İçerik |
 |---|---|---|
 | Girdi | Kullanıcı isteği ve katalog | Kural çağrısından gelen `brief` ve kanallar. Ham istek gönderilmez |
-| Çıktı | `is_campaign`, `rejection_reason`, `channels`, `rule`, `everyone`, `brief`, `unsupported_conditions` | `sms_text`; `email.subject`, `heading`, `paragraphs`, `button_text` |
+| Çıktı | `attack` (doluysa istek reddedilir), `is_campaign`, `rejection_reason`, `channels`, `rule`, `everyone`, `brief`, `unsupported_conditions` | `sms_text`; `email.subject`, `heading`, `paragraphs`, `button_text` |
 | Geçersizse | 1 otomatik düzeltme | Hata ekranda gösterilir |
 
 Düzeltme hakkı çağrıdan önce `ai_calls.corrected` ile işaretlenir. Düzeltme sırasında `worker` ölürse ikinci bir düzeltme yapılmaz, üretim `invalid_output` ile biter. Bu çağrı `runs` değerini artırmaz, çünkü `runs` yazımın yarıda kaldığını gösterir. İstekteki koşulların hiçbiri desteklenmiyorsa boş kural oluşur; kampanya nedeniyle birlikte `rejected` olur.
@@ -383,7 +381,7 @@ D21'deki tabloya ek olarak:
 | POST | `/api/campaigns/:id/generations/:generationId/retry` | Başarısız üretimi yeniden kuyruğa koyar |
 | PATCH | `/api/campaigns/:id/content/:channel` | Elle düzenler |
 | PATCH | `/api/campaigns/:id/channels` | Kanalları değiştirir |
-| POST | `/api/campaigns/:id/acknowledge-unsupported` | Desteklenmeyen koşulları ve bütün müşterilere gönderimi onaylar |
+| POST | `/api/campaigns/:id/acknowledge-unsupported` | Desteklenmeyen koşulları onaylar |
 | PATCH | `/api/campaigns/:id/audience` | "Kapalı adresleri de dene" anahtarını değiştirir, yeni sayıyı döner |
 | POST | `/api/campaigns/:id/launch` | Başlatır |
 | POST | `/api/campaigns/:id/channels/:channel/cancel` | Gönderimi iptal eder, geri alınamaz |

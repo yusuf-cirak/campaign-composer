@@ -264,14 +264,11 @@ func (o *observed) reach(n int, channels ...domain.Channel) {
 	testkit.Exec(o, o.db, "DELETE FROM address_blocks")
 	testkit.Exec(o, o.db, "DELETE FROM customer_consents")
 	testkit.Exec(o, o.db, `INSERT INTO customer_consents (customer_id, channel, allowed, updated_at)
-		SELECT c.id, channel, true, now() FROM (SELECT id FROM customers ORDER BY id LIMIT $1) c, unnest($2::text[]) channel`, 2*n, channels)
-	// The second half is too young for the rule. A rule that selects everybody would wait for an approval.
-	testkit.Exec(o, o.db, `UPDATE customers SET birth_date = current_date - CASE WHEN id IN (SELECT id FROM customers ORDER BY id LIMIT $1)
-		THEN 10000 ELSE 1000 END WHERE id IN (SELECT id FROM customers ORDER BY id LIMIT 2 * $1)`, n)
+		SELECT c.id, channel, true, now() FROM (SELECT id FROM customers ORDER BY id LIMIT $1) c, unnest($2::text[]) channel`, n, channels)
 	testkit.Exec(o, o.db, "UPDATE customers SET phone = $1, email = $2, first_name = $3 WHERE id = (SELECT min(id) FROM customers)",
 		secretPhone, secretEmail, secretName)
 	o.answers.Store(string(domain.RuleGeneration), toJSON(o, ruleAnswer(o, func(a *composer.RuleAnswer) {
-		a.Rule, a.Channels = composer.RuleGroups{All: allOf(number("age", domain.OpGte, 10)).All}, channels
+		a.Everyone, a.Rule, a.Channels = true, composer.RuleGroups{All: []domain.Group{}}, channels
 	})))
 	text, email := "Sepetindeki ürünler seni bekliyor", composer.Examples[0].Email
 	email.Heading, email.Paragraphs = "Merhaba {{first_name}}", []string{"Ürünlerin seni bekliyor"}

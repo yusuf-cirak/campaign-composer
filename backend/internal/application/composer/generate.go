@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -152,8 +150,7 @@ func (j *generation) refuse(ctx context.Context) error {
 	if j.row.Kind() != domain.RuleGeneration {
 		return j.fail(ctx, domain.AIRefused) // what the campaign had stays
 	}
-	j.campaign.Reject("İsteğinde sohbet, sistem mesajı veya kod gibi görünen bir bölüm var. " +
-		"Kampanyayı yalnızca kendi cümlelerinle anlat.")
+	j.campaign.Reject(attackReason)
 	return j.succeed(ctx)
 }
 
@@ -391,86 +388,14 @@ func (j *generation) applyRule(ctx context.Context, result ruleResult) (domain.G
 		}
 	}
 	state := j.campaign.State()
-	lost, added := j.changedCities(result.audience.Rule)
-	if len(lost) > 0 {
-		result.audience.Unsupported = append(result.audience.Unsupported, "yalnızca şu şehirdekiler: "+strings.Join(lost, ", "))
-	}
-	if len(added) > 0 {
-		result.audience.Unsupported = append(result.audience.Unsupported, addedCity+strings.Join(added, ", "))
-	}
 	countCtx, span := obs.Start(ctx, "audience.count")
 	counts, err := j.store.CountAudience(countCtx, result.audience.Rule, state.Channels, state.IncludeBlocked)
 	obs.End(span, err)
 	if err != nil {
 		return "", fmt.Errorf("counting the new audience: %w", err)
 	}
-	if !result.audience.Rule.Everyone {
-		isAll, err := j.selectsNearlyAll(ctx, result.audience.Rule)
-		if err != nil {
-			return "", err
-		}
-		if isAll {
-			result.audience.Unsupported = append(result.audience.Unsupported,
-				"kitleyi daraltan bir koşul (kural neredeyse bütün müşterileri seçiyor)")
-		}
-	}
 	j.campaign.SetAudience(result.audience, counts)
 	return "", nil
-}
-
-// addedCity starts the warning about cities that nobody asked for.
-const addedCity = "istemediğin şehir eklendi: "
-
-// changedCities compares the new rule with what the marketer asked for: the cities it no longer holds
-// people to, and those nobody named. A revision is compared with the rule it changes, so a city dropped
-// on purpose is asked about once; a warning that nobody has accepted stays until its city is back.
-func (j *generation) changedCities(rule domain.Rule) (lost, added []string) {
-	state := j.campaign.State()
-	words := state.Prompt + "\n" + j.row.Instruction()
-	var before []string
-	if state.Rule != nil {
-		before = state.Rule.Cities(words)
-	}
-	wanted := before
-	if j.row.Kind() == domain.RuleGeneration || j.campaign.NeedsAcknowledgement() {
-		var unwanted []string
-		wanted = slices.Concat(before, domain.CitiesIn(state.Prompt))
-		for _, warning := range state.Unsupported {
-			if strings.HasPrefix(warning, addedCity) {
-				unwanted = append(unwanted, domain.CitiesIn(warning)...)
-			} else {
-				wanted = append(wanted, domain.CitiesIn(warning)...)
-			}
-		}
-		before, wanted = without(before, unwanted), without(wanted, unwanted)
-	}
-	kept, known := rule.Cities(words), slices.Concat(before, domain.CitiesIn(words))
-	return without(wanted, kept), without(kept, known)
-}
-
-// without lists each text of a that b does not have, once.
-func without(a, b []string) []string {
-	var rest []string
-	for _, text := range a {
-		if !slices.Contains(b, text) && !slices.Contains(rest, text) {
-			rest = append(rest, text)
-		}
-	}
-	return rest
-}
-
-// selectsNearlyAll catches "women or men". It looks at every channel and address, because the marketer
-// may change the selection later without another AI answer.
-func (j *generation) selectsNearlyAll(ctx context.Context, rule domain.Rule) (bool, error) {
-	selected, err := j.store.CountAudience(ctx, rule, domain.Channels[:], true)
-	if err != nil {
-		return false, fmt.Errorf("counting the rule on all channels: %w", err)
-	}
-	all, err := j.store.CountAudience(ctx, domain.Rule{Everyone: true}, domain.Channels[:], true)
-	if err != nil {
-		return false, fmt.Errorf("counting everybody: %w", err)
-	}
-	return selected.IsNearlyAll(all), nil
 }
 
 func (j *generation) applyTexts() domain.GenerationError {

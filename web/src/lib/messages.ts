@@ -55,6 +55,4 @@ const date = new Intl.DateTimeFormat('tr-TR', {
 export const formatDate = (iso: string) => date.format(new Date(iso))
 
 export const needsAcknowledgement = ({ audience }: Campaign) =>
-  !!audience &&
-  (audience.everyone || audience.unsupported.length > 0) &&
-  !audience.unsupported_acknowledged
+  !!audience && audience.unsupported.length > 0 && !audience.unsupported_acknowledged
