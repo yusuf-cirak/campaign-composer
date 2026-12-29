@@ -2,6 +2,29 @@
 
 Pazarlamacı isteğini doğal dilde yazar. AI bu istekten müşteri kitlesini, SMS'i ve email'i çıkarır; pazarlamacı kontrol edip başlatır. Mesajlar yalnızca projedeki sahte gönderim servisine gider ve sonuçlar ekranda canlı görünür.
 
+## Ne yapıldı
+
+Pazarlamacının tek cümlesinden teslim raporuna kadar bütün akış çalışır:
+
+1. **İstek:** Pazarlamacı ne istediğini yazar. AI önce kitle kuralını, sonra her kanalın metnini üretir; metin ekrana canlı akar.
+2. **Kontrol:** Pazarlamacı kitleyi ve metinleri üç adımda inceler, elle düzeltir veya AI'a talimat verir. Her kanalın gerçek kişi sayısını görür.
+3. **Gönderim:** Üç `worker` mesajları kanal başına saniyede en fazla 100 kişiyle yollar. İzin ve kural her gönderimden hemen önce yeniden kontrol edilir.
+4. **Takip:** Teslim, hata, tekrar ve belirsiz sonuçlar ekranda canlı görünür. Her kampanyanın hikâyesi Grafana'da tek sayfadadır.
+5. **Kanıt:** Senaryo modu sistemi gerçekten bozar ve verdiği sözleri denetler. 29 Aralık 2026'daki seride 18 hazır senaryonun 18'i "Tutuldu" ([sonuçlar](docs/issues/41-hepsini-calistir.md)).
+
+Tasarım önce tartışıldı, sonra kodlandı. Her adımın kaydı depodadır: araştırma ve sorular [docs/wayfinder/](docs/wayfinder/), kararlar [DECISIONS.md](DECISIONS.md), elenen seçenekler [docs/adr/](docs/adr/), işler [docs/issues/](docs/issues/).
+
+### Artifact'lar
+
+Tasarım sırasında hazırlanan etkileşimli sayfalar. Linkler özeldir: sahibi paylaşmadıkça başkasında açılmaz. Aynı kararların depodaki karşılığı son sütundadır.
+
+| Artifact | Ne gösterir | Depodaki karşılığı |
+|---|---|---|
+| [Kampanya akış haritası](https://claude.ai/artifact/7Gr5SEDdSDf6eRnaYsARyW) | Kampanyanın ve tek bir kişinin gönderim durumları, verilen kararlar, "Neyi neden seçmedik" listesi | [DECISIONS.md](DECISIONS.md), [docs/spec.md](docs/spec.md) |
+| [Görsel yön karşılaştırması](https://claude.ai/artifact/KSqKyjkYa6rvutoCVKRcJK) | Denenen görsel yönler. Seçilen: **Sayım** | D49, [ADR 0019](docs/adr/0019-gorsel-yon-sayim.md) |
+| [Hazırlık ekranı taslakları](https://claude.ai/artifact/DWNYxjddKg6VxA4eaAWh1S) | Masa, Odak ve Belge taslaklarından doğan son yerleşim. Seçilen: **Adım** | D50, [ADR 0023](docs/adr/0023-hazirlik-yerlesimi.md) |
+| [Canlı takip taslakları](https://claude.ai/artifact/AQGG2a9Z5Pzn7Jh3ASUyjX) | Hatlar, Tablo ve Sonuçlar taslakları. Seçilen: **Hatlar** | D51, [ADR 0024](docs/adr/0024-takip-yerlesimi.md) |
+
 ## Kurulum
 
 Gereken: Docker ve Compose v2. Komut satırı kısayolları için ayrıca `make` ve bir POSIX kabuğu (Windows'ta Git Bash). API anahtarı gerekmez.
@@ -100,6 +123,218 @@ flowchart LR
 - [docs/adr/](docs/adr/): elenen seçenekler ve ölçümler
 - [docs/spec.md](docs/spec.md): tablolar, durumlar, akışlar, API
 - [GLOSSARY.md](GLOSSARY.md): terimler
+
+## Tasarım seçimleri
+
+En çok sonucu olan seçimler. Tamamı [DECISIONS.md](DECISIONS.md) içindedir.
+
+| Seçim | Neden | Elenen | Kayıt |
+|---|---|---|---|
+| AI SQL değil, JSON kuralı üretir | LLM çıktısı güvenilmeyen girdidir | AI'ın SQL yazması | D2 |
+| Kanal başına tek şablon, kişiselleştirme backend'de | AI kişisel veri görmez, maliyet kişi sayısıyla artmaz | Kişi başına AI çağrısı | D6, [ADR 0002](docs/adr/0002-kampanya-basina-tek-template.md) |
+| İşler River ile Postgres'te | Durum ve onu ilerleten iş aynı transaction'da yazılır | NATS, Temporal | D15, [ADR 0005](docs/adr/0005-river-secildi-nats-cikarildi.md), [ADR 0007](docs/adr/0007-temporal-kullanilmaz.md) |
+| Kanal başına tek gönderim zinciri | Sıra, limit ve bekleme tek yerden yönetilir | Kişi başına iş | D19, [ADR 0008](docs/adr/0008-kanal-basina-tek-zincir.md) |
+| Hız limiti Postgres'te tek satır | `worker` sayısı artsa da limit aşılmaz | Valkey'de limit | D20, [ADR 0009](docs/adr/0009-hiz-limiti-postgreste.md) |
+| Belirsiz sonuç önce sorulur | Körlemesine tekrar çift mesaj demektir | Hemen yeniden göndermek | D22, [ADR 0010](docs/adr/0010-retry-ve-belirsiz-sonuc.md) |
+| Önce kampanya kanalı kilitlenir | Kilitsiz denemede 500 kampanyanın 499'u açık kaldı | Kilitsiz kapanış, onarım işi | D55, [ADR 0028](docs/adr/0028-kilit-sirasi.md) |
+| Valkey yalnızca yardımcıdır | Valkey kapalıyken de gönderim sürer | Limiti veya gerçek kaydı orada tutmak | D41, [ADR 0016](docs/adr/0016-valkey-secildi.md) |
+| Canlı ekran SSE ile, tek bağlantıdan | Kopunca kaldığı yerden sürer | Durumu API'den, metni akıştan almak | D26, D52, [ADR 0011](docs/adr/0011-canli-ekran-sse.md), [ADR 0025](docs/adr/0025-canli-veri.md) |
+| Senaryo modu gerçek süreci öldürür | Taklit edilen arıza gerçeğini kanıtlamaz | Koda "ölmüş gibi yap" dalı | D63-D67, [ADR 0036](docs/adr/0036-senaryo-modu.md) |
+
+## Senaryoları nasıl çözüyor
+
+Kod parçaları dosyalardan aynen alınmıştır, yalnızca ilgili satırlar gösterilir. Go yolları `backend/internal/` altındadır.
+
+### 1. AI yanlış veya zararlı bir kural döndürür
+
+Kural önce doğrulanır. Alan ve operatör adları yalnızca sabit tablolardan SQL'e girer, değerler parametre olur. Sayım, hazırlama ve son kontrol aynı fonksiyonu kullanır.
+
+```go
+operators = map[domain.Operator]string{
+	domain.OpEq: "=", domain.OpNeq: "<>", domain.OpGt: ">", domain.OpGte: ">=", domain.OpLt: "<", domain.OpLte: "<=",
+}
+```
+
+```go
+func (a *sqlArgs) add(value any) string {
+	*a = append(*a, value)
+	return "$" + strconv.Itoa(len(*a))
+}
+```
+
+Kod: [rule_sql.go](backend/internal/infrastructure/postgres/rule_sql.go), [rule.go](backend/internal/domain/rule.go) · Karar: D2, D12 · Test: `TestCreate_InvalidRuleGetsExactlyOneCorrection`, `TestAudience_EveryStepSelectsTheSamePeople`
+
+### 2. Başlatma sırasında süreç ölür
+
+Kampanyanın yeni durumu ve hazırlama işi aynı transaction'dadır: ya ikisi de yazılır ya hiçbiri. Aynı anda gelen 20 başlatma isteğinden yalnızca biri geçer.
+
+```go
+return db.changed(ctx,
+	func(tx *transaction) (bool, error) { return saveCampaign(ctx, tx, c) },
+	func(tx *transaction) (bool, error) {
+		return true, db.jobs.Insert(ctx, tx, river.PrepareArgs{CampaignID: c.ID()})
+	})
+```
+
+Kod: [campaigns.go](backend/internal/infrastructure/postgres/campaigns.go), [launch.go](backend/internal/application/campaign/launch.go) · Karar: D15, D40 · Test: `TestLaunch_TwentyRequestsLaunchOnce`, `TestPrepare_KilledHalfwayLeavesNothingAndStartsAgain`
+
+### 3. Kişi, kampanya başladıktan sonra iznini kapatır
+
+Her turda, istek çıkmadan hemen önce izin, adres ve kural yeniden okunur. Uymayan kişi hata sayılmaz, `skipped` olur.
+
+```go
+case !p.IsAllowed:
+	rows[i] = p.Delivery.Skipped(ConsentRevoked)
+case p.IsBlocked && !includeBlocked:
+	rows[i] = p.Delivery.Skipped(AddressBlocked)
+case !p.MatchesRule:
+	rows[i] = p.Delivery.Skipped(RuleMismatch)
+```
+
+Kod: [turn.go](backend/internal/domain/turn.go), [claim_batch.go](backend/internal/application/delivery/claim_batch.go) · Karar: D5 · Test: `TestSend_ConsentClosedAfterThePreparationStopsOneChannel`, `TestSend_LastCheckSkipsWhoeverChanged`
+
+### 4. Birçok `worker` aynı anda göndermek ister
+
+Bütün `worker`'lar kanalın tek satırından sıra alır. Limit satırda olduğu için `worker` sayısı sonucu değiştirmez. Sırasını 50 ms'den fazla kaçıran göndermez, yeni sıra alır.
+
+```go
+err := db.pool.QueryRow(ctx, `UPDATE channel_state
+	SET next_send_at = greatest(next_send_at, clock_timestamp()) + interval '1.05 seconds', turn_no = turn_no + 1
+	WHERE channel = $1 RETURNING next_send_at - interval '1.05 seconds' - clock_timestamp()`, channel).Scan(&wait)
+```
+
+Kod: [channel_state.go](backend/internal/infrastructure/postgres/channel_state.go), [send_turn.go](backend/internal/application/delivery/send_turn.go) · Karar: D19, D20 · Test: `TestSend_FiveThousandPeopleAndFiveWorkers`, `TestSend_LateWorkerGivesItsTurnUp`
+
+### 5. `worker` gönderirken ölür veya yanıt gelmez
+
+Kişiler istek çıkmadan önce `sending` yazılır; bu yüzden yarım kalan batch bulunabilir. Sonraki iş önce Valkey'deki kabul kaydına bakar. Kayıt yoksa bu "gitmedi" demek değildir, provider'a sorulur.
+
+```go
+outcome := domain.Outcome{Kind: domain.Unanswered}
+if isFound {
+	outcome = domain.Outcome{Kind: domain.Accepted, OperationID: operationID}
+}
+```
+
+Provider iki kez "bilmiyorum" derse mesaj en fazla iki kez daha gönderilir:
+
+```go
+if d.NotFoundAnswers++; d.NotFoundAnswers < questionsUntilLost {
+	d.NextCheckAt = new(now.Add(unknownFirstCheck))
+	return d
+}
+if d.AmbiguousAttempts++; d.AmbiguousAttempts > mostResends {
+	return d.Failed(UnknownOutcome)
+}
+```
+
+**Bilinen sınır:** Provider isteği iki sorgudan da sonra işlerse kişi birden fazla, en çok 3 mesaj alabilir.
+
+Kod: [recover.go](backend/internal/application/delivery/recover.go), [result.go](backend/internal/domain/result.go) · Karar: D22 · Test: `TestCrash_KilledSenderLosesNobody`, `TestUnclear_AcceptedWithoutAnAnswerIsFound`
+
+### 6. Provider çöker veya "yavaşla" der
+
+429 ve 503'te kimsenin hakkı yanmaz, yalnızca o kanal bekler. Belirsiz yanıtta tek hata kanalı durdurmaz; üst üste üçüncüsü durdurur. Bekleme her seferinde en fazla 60 saniyeye kadar ikiye katlanır ve rastgele sapma eklenir.
+
+```go
+Interruption: &Interruption{Reason: PausedUnavailable, FirstBackoff: unclearBackoff, Tolerated: 2},
+```
+
+```go
+c.state.Failures++
+if c.state.Failures <= why.Tolerated {
+	return 0, false
+}
+wait = retry.WithJitter(why.Backoff(c.state.Failures))
+```
+
+Kod: [turn.go](backend/internal/domain/turn.go), [send_chain.go](backend/internal/domain/send_chain.go), [retry.go](backend/internal/retry/retry.go) · Karar: D21 · Test: `TestErrors_OutageCostsNobodyAnAttempt`, `TestErrors_SeriesOfLostAnswersStopsTheChannel`
+
+### 7. Webhook sahte, çift, sırasız gelir veya hiç gelmez
+
+İmza sabit sürede karşılaştırılır, 5 dakikadan eski istek reddedilir:
+
+```go
+if err != nil || !hmac.Equal(given, mac.Sum(nil)) {
+	return ErrBadSignature
+}
+```
+
+Olayın kimliği tektir; aynı olay ikinci kez yazılmaz (`ON CONFLICT DO NOTHING`). Eski bir denemenin geç gelen hatası yeni denemeyi bozmaz:
+
+```go
+// A failure counts only for the attempt it belongs to, and only once.
+if d.isFinal() || d.Status == Pending || d.BatchID == nil || *d.BatchID != r.Batch {
+	return
+}
+```
+
+Webhook hiç gelmezse kontrol işi sonucu provider'a sorar.
+
+Kod: [webhook.go](backend/internal/infrastructure/provider/webhook.go), [webhook_events.go](backend/internal/infrastructure/postgres/webhook_events.go), [result.go](backend/internal/domain/result.go), [reconcile.go](backend/internal/application/delivery/reconcile.go) · Karar: D43 · Test: `TestResults_TwentyCopiesCountOnce`, `TestResults_CheckFindsWhatNoWebhookBrought`
+
+### 8. AI yazarken `worker` ölür veya AI hata verir
+
+Yeniden başlayan iş önce kayıtlı yanıta bakar, böylece ödenmiş yanıt atılmaz. AI yalnızca çağrıyı hiç başlatmadıysa kendiliğinden bir kez daha aranır; başlamış çağrının parası ödenmiş olabilir.
+
+```go
+if j.row.RawResponse() != nil {
+	obs.Count(ctx, obs.Recovered, 1, "by", "stored_answer")
+	return "", nil
+}
+```
+
+```go
+answer, err := j.attempt(ctx, call, onText)
+var refused *LLMError
+if !errors.As(err, &refused) || !refused.IsTemporary {
+	return answer, err
+}
+```
+
+Kod: [generate.go](backend/internal/application/composer/generate.go) · Karar: D11, D27, D29 · Test: `TestCrash_StoredAnswerIsUsedAgain`, `TestCrash_WhileTheAIWritesCostsOneMoreCall`, `TestBudget_ParallelCampaignsStopAtTheLimit`
+
+### 9. Bütün bunların doğru olduğunu kim söylüyor?
+
+Senaryo modu. Hazır senaryo, hangi arızanın ne zaman ve ne kadar süreceğini söyleyen bir listedir:
+
+```go
+{"all_down", 139, []Fault{
+	{ID: "postgres", Kind: postgresDeath, At: 10, Seconds: minute},
+	{ID: "worker", Kind: workerDeath, At: 12, Seconds: minute, Count: 3},
+}},
+```
+
+Servisleri yalnızca `gate` öldürebilir, o da sabit listeden:
+
+```go
+services  = []string{"api", "postgres", "valkey", workerService}
+durations = []time.Duration{30 * time.Second, time.Minute, 5 * time.Minute}
+```
+
+Tanık uygulama değil, provider'ın kaydıdır. "Kimse gereksiz ikinci mesaj almadı" sözü her kabulü tek tek inceler:
+
+```go
+before, isSecond := last[key]
+if isSecond && (!before.hasFailed() || before.ErrorCode != codeUnreachable) {
+	p.against(r.Delivery)
+}
+```
+
+Kod: [presets.go](backend/internal/scenario/presets.go), [gate.go](backend/internal/gate/gate.go), [audit.go](backend/internal/scenario/audit.go), [fault_promises.go](backend/internal/scenario/fault_promises.go) · Karar: D63-D67 · Test: `TestScenario_FaultsKeepTheirPromises`, `TestScenario_OldReadingsDoNotJudge`
+
+Hangi hazır senaryo hangi sorunu dener:
+
+| Sorun | Hazır senaryo |
+|---|---|
+| `worker` ölümü | `lost_receipt`, `death_in_outage`, `interrupted_cancel`, `all_down`, `bad_day` |
+| Provider hatası ve sessizliği | `unsteady_provider`, `closed_door`, `silent_provider`, `late_request` |
+| Reddedilen kişi, metin ve kampanya | `hard_recipients`, `refused_text`, `refused_campaign` |
+| Webhook sorunları | `missed_results`, `silent_provider`, `bad_day` |
+| Valkey veya Postgres ölümü | `valkey_death`, `lost_receipt`, `all_down`, `bad_day` |
+| AI hataları | `ai_error`, `ai_broken`, `ai_silence`, `ai_worker_death` |
+
+Her arızanın sözü [docs/spec.md §14](docs/spec.md) içindedir.
 
 ## Testler
 
