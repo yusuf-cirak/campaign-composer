@@ -28,9 +28,9 @@ Bu komutlar case'in şartıdır; adları ve davranışları korunur.
 
 ## Teslim edilecekler
 
-- `README.md`: kurulum ve kısa mimari özeti
+- `README.md`: projeyi hiç bilmeyen birine anlatım, kurulum, mimari özeti ve bilinen sınırlar
 - `DECISIONS.md`: önemli kararlar ve nedenleri
-- `ai-sessions/`: Claude session export'ları. Commit'ten önce email, yerel dosya yolu ve anahtar için tara. İstenen format henüz bilinmiyor, kullanıcıya sor
+- `ai-sessions/`: Claude Code'un ham `.jsonl` oturum kayıtları, dizini [ai-sessions/README.md](ai-sessions/README.md). Son değişikliklerden sonra kayıtları yenile. Commit'ten önce email, yerel kullanıcı adı ve anahtarı maskele; konuşmayı kısaltma
 
 ## Değişmez kurallar
 

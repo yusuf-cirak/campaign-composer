@@ -1,12 +1,114 @@
 # Smart Campaign Composer: Kararlar
 
-Bu dosya geçerli son kararları ve kısa nedenlerini içerir. Elenen seçenekler, neden seçilmedikleri ve ölçümler [docs/adr/](docs/adr/) altındadır; ilgili madde kendi dosyasına bağlantı verir.
+Bu dosya geçerli son kararları ve kısa nedenlerini içerir. Projeyi ilk kez görüyorsan önce [README](README.md)'nin "Nasıl çalışır" bölümünü oku; terimler [GLOSSARY.md](GLOSSARY.md) dosyasındadır.
 
-**Hedef:** Uygulamaya hazır bir spec ve sıralı iş listesi. Kodlama ayrı oturumlarda yapılır.
+**Bir madde nasıl okunur:** **Karar** ne yaptığımızı, **Neden** gerekçesini, **Bilinen sınır** bedelini söyler. **Elenen seçenekler** bağlantısı, değerlendirilen alternatifleri ve varsa ölçümleri anlatan [ADR](docs/adr/) dosyasına gider.
 
-**Öncelik:** Sistemin yalnızca çalışması değil, güvenli ve güvenilir olması. Gereksiz retry ve gereksiz AI çağrısı maliyettir.
+**Öncelik:** Önce güvenli, sonra güvenilir, sonra çalışan. Gereksiz retry ve gereksiz AI çağrısı maliyettir.
 
-Terimler [GLOSSARY.md](GLOSSARY.md) dosyasındadır.
+**Görsel anlatım:** [Kampanya akış haritası](https://claude.ai/artifact/7Gr5SEDdSDf6eRnaYsARyW) kampanyanın ve tek bir kişinin geçtiği durumları adım adım oynatır, elenen seçenekleri tek listede gösterir. Ekran taslaklarının bağlantıları D49, D50 ve D51'dedir.
+
+## Bütün kararlar
+
+**Kitle**
+
+- [D1](#d1-davranışlar-olay-başına-tek-satır-ve-jsonb-olarak-tutulur): Davranışlar olay başına tek satır ve JSONB olarak tutulur
+- [D2](#d2-ai-sql-üretmez-json-kuralı-üretir): AI SQL üretmez, JSON kuralı üretir
+- [D3](#d3-kitle-sayısı-başlatmadan-önce-gösterilir): Kitle sayısı başlatmadan önce gösterilir
+- [D4](#d4-desteklenmeyen-koşullar-gösterilir-ve-onaylatılır): Desteklenmeyen koşullar gösterilir ve onaylatılır
+- [D5](#d5-i̇zin-ve-kural-her-denemeden-hemen-önce-yeniden-kontrol-edilir): İzin ve kural her denemeden hemen önce yeniden kontrol edilir
+
+**İçerik**
+
+- [D6](#d6-ai-kampanya-başına-çalışır-kullanıcı-başına-çalışmaz): AI kampanya başına çalışır, kullanıcı başına çalışmaz
+- [D7](#d7-sms-metninde-ve-email-konusunda-kişiye-özel-değişken-yoktur): SMS metninde ve email konusunda kişiye özel değişken yoktur
+- [D36](#d36-her-mesaja-sabit-bir-ret-metni-eklenir): Her mesaja sabit bir ret metni eklenir
+- [D8](#d8-pazarlamacı-çıktıyı-ekranda-düzeltir): Pazarlamacı çıktıyı ekranda düzeltir
+
+**AI**
+
+- [D37](#d37-test-modu-ve-canlı-mod): Test modu ve canlı mod
+- [D9](#d9-ai-iki-adımda-çalışır): AI iki adımda çalışır
+- [D10](#d10-hatalı-içerik-otomatik-olarak-aia-geri-gönderilmez): Hatalı içerik otomatik olarak AI'a geri gönderilmez
+- [D11](#d11-gereksiz-ai-çağrısı-yapılmaz): Gereksiz AI çağrısı yapılmaz
+- [D40](#d40-tekrarı-satırın-kendi-durumu-önler): Tekrarı satırın kendi durumu önler
+- [D12](#d12-prompt-injectiona-karşı-katmanlı-savunma): Prompt injection'a karşı katmanlı savunma
+- [D29](#d29-model-ayardan-seçilir-günlük-harcama-tavanı-vardır): Model ayardan seçilir, günlük harcama tavanı vardır
+- [D35](#d35-bütün-llmler-bifrost-üzerinden-tek-formatta-çağrılır): Bütün LLM'ler Bifrost üzerinden tek formatta çağrılır
+- [D30](#d30-email-gövdesini-ai-yapılandırılmış-alanlar-olarak-üretir): Email gövdesini AI yapılandırılmış alanlar olarak üretir
+
+**Gönderim**
+
+- [D13](#d13-kişi-izin-verdiği-her-seçili-kanaldan-bir-mesaj-alır): Kişi, izin verdiği her seçili kanaldan bir mesaj alır
+- [D14](#d14-sms-ve-email-ayrı-yönetilir): SMS ve email ayrı yönetilir
+- [D15](#d15-arka-plan-işleri-river-ile-postgreste-çalışır): Arka plan işleri River ile Postgres'te çalışır
+- [D16](#d16-kişi-kaydı-deliveries-tablosudur-nats-kullanılmaz): Kişi kaydı `deliveries` tablosudur, NATS kullanılmaz
+- [D39](#d39-temporal-kullanılmaz): Temporal kullanılmaz
+- [D17](#d17-kişi-bazlı-kayıt-tutulur-ekran-sayaçlardan-beslenir): Kişi bazlı kayıt tutulur, ekran sayaçlardan beslenir
+- [D18](#d18-kişileri-hazırlama-işi-tekrar-çalışabilir): Kişileri hazırlama işi tekrar çalışabilir
+- [D19](#d19-kanal-başına-tek-gönderim-zinciri-vardır-her-turda-tek-kampanya-gider): Kanal başına tek gönderim zinciri vardır, her turda tek kampanya gider
+- [D55](#d55-gönderim-sırasında-önce-kampanya-kanalı-kilitlenir): Gönderim sırasında önce kampanya kanalı kilitlenir
+- [D20](#d20-kanal-başına-saniyede-en-fazla-100-mesaj-worker-sayısından-bağımsızdır): Kanal başına saniyede en fazla 100 mesaj, worker sayısından bağımsızdır
+- [D21](#d21-hatalar-sınıflarına-göre-ele-alınır): Hatalar sınıflarına göre ele alınır
+- [D22](#d22-belirsiz-sonuç-önce-providera-sorulur-bulunamazsa-tekrar-gönderilir): Belirsiz sonuç önce provider'a sorulur, bulunamazsa tekrar gönderilir
+- [D42](#d42-mock-provider-twilioyu-örnek-alır): Mock provider Twilio'yu örnek alır
+- [D59](#d59-provider-sözleşmesi-tek-biçimdir-mock-kendi-tiplerini-yazar): Provider sözleşmesi tek biçimdir, mock kendi tiplerini yazar
+- [D43](#d43-sonuç-webhook-ile-gelir-gelmezse-kontrol-işi-sorar): Sonuç webhook ile gelir, gelmezse kontrol işi sorar
+- [D44](#d44-kampanyanın-bir-kanalı-iptal-edilebilir): Kampanyanın bir kanalı iptal edilebilir
+- [D45](#d45-kalıcı-hata-veren-adres-kapatılır): Kalıcı hata veren adres kapatılır
+- [D41](#d41-yardımcı-bellek-valkeydir): Yardımcı bellek Valkey'dir
+
+**Güvenlik**
+
+- [D23](#d23-login-yoktur-anonim-kimlik-vardır): Login yoktur, anonim kimlik vardır
+
+**Teslim**
+
+- [D24](#d24-teslim-edilecekler): Teslim edilecekler
+- [D25](#d25-seed-10000-müşteri-ve-hazır-kitleler-içerir): Seed 10.000 müşteri ve hazır kitleler içerir
+
+**Canlı takip**
+
+- [D26](#d26-ekrana-akış-sse-ile-yapılır): Ekrana akış SSE ile yapılır
+- [D27](#d27-ai-üretimi-river-işidir-canlı-metin-valkeyden-akar): AI üretimi River işidir, canlı metin Valkey'den akar
+
+**Arayüz**
+
+- [D46](#d46-pazarlamacının-arayüzü-iki-sayfadır): Pazarlamacının arayüzü iki sayfadır
+- [D47](#d47-arayüz-hazır-template-üzerine-kurulmaz): Arayüz hazır template üzerine kurulmaz
+- [D48](#d48-hazırlık-ekranı-üretim-bitene-kadar-bekler): Hazırlık ekranı üretim bitene kadar bekler
+- [D49](#d49-görsel-yön-sayımdır-yalnızca-açık-tema-vardır): Görsel yön "Sayım"dır, yalnızca açık tema vardır
+- [D50](#d50-hazırlık-önce-canlı-yazılır-sonra-üç-adımda-kontrol-edilir): Hazırlık önce canlı yazılır, sonra üç adımda kontrol edilir
+- [D51](#d51-takip-ekranında-her-kanalın-kendi-kartı-vardır): Takip ekranında her kanalın kendi kartı vardır
+- [D52](#d52-canlı-veri-tek-bağlantıdan-gelir-bağlantı-her-açılışta-kendine-yeter): Canlı veri tek bağlantıdan gelir, bağlantı her açılışta kendine yeter
+- [D60](#d60-api-sözleşmesi-spectedir-iki-taraf-aynı-örnekleri-okur): API sözleşmesi spec'tedir, iki taraf aynı örnekleri okur
+- [D53](#d53-arayüz-az-kütüphane-kullanır): Arayüz az kütüphane kullanır
+
+**Test**
+
+- [D28](#d28-testler-mock-llm-eval-gerçek-claude-kullanır): Testler mock LLM, eval gerçek Claude kullanır
+
+**Platform**
+
+- [D31](#d31-servisler): Servisler
+- [D38](#d38-kod-tek-projedir-clean-architecture-kullanır): Kod tek projedir, clean architecture kullanır
+- [D62](#d62-testler-yalnızca-docker-ister-yarış-ve-çökme-gerçekten-üretilir): Testler yalnızca Docker ister, yarış ve çökme gerçekten üretilir
+- [D54](#d54-yazılan-her-tablonun-domainde-bir-modeli-vardır-geçiş-kuralı-yalnızca-go-kodundadır): Yazılan her tablonun `domain`'de bir modeli vardır, geçiş kuralı yalnızca Go kodundadır
+- [D56](#d56-veritabanı-çelişkili-kaydı-kabul-etmez-sql-elle-yazılır): Veritabanı çelişkili kaydı kabul etmez, SQL elle yazılır
+- [D57](#d57-gonun-kendi-araçları-öncelikli-kurulum-elle-yapılır): Go'nun kendi araçları öncelikli, kurulum elle yapılır
+- [D58](#d58-beklenen-hata-tiplidir-bir-kez-loglanır-ve-kişisel-veri-taşımaz): Beklenen hata tiplidir, bir kez loglanır ve kişisel veri taşımaz
+- [D61](#d61-bir-kampanyaya-ne-olduğu-kampanya-kimliğiyle-tek-ekrandan-görülür): Bir kampanyaya ne olduğu, kampanya kimliğiyle tek ekrandan görülür
+- [D32](#d32-migration-ve-seed-go-kodundan-servis-açılırken-çalışır): Migration ve seed Go kodundan, servis açılırken çalışır
+- [D33](#d33-gözlemlenebilirlik-tek-containerdır-grafanaotel-lgtm): Gözlemlenebilirlik tek container'dır: `grafana/otel-lgtm`
+- [D34](#d34-health-checkler): Health check'ler
+
+**Senaryo modu**
+
+- [D63](#d63-senaryo-modu-gerçek-sistemi-bozar-ve-sözlerini-kanıtla-denetler): Senaryo modu gerçek sistemi bozar ve sözlerini kanıtla denetler
+- [D64](#d64-koşuyu-runner-yönetir-containerları-yalnızca-gate-öldürür): Koşuyu `runner` yönetir, container'ları yalnızca `gate` öldürür
+- [D65](#d65-arıza-gerçekten-üretilir-uygulama-koduna-ölmüş-gibi-yap-dalı-girmez): Arıza gerçekten üretilir, uygulama koduna "ölmüş gibi yap" dalı girmez
+- [D66](#d66-tanık-providerın-kaydıdır-denetim-de-denetlenir): Tanık provider'ın kaydıdır, denetim de denetlenir
+- [D67](#d67-koşu-kendi-dosyasında-durur-ekranı-zaman-çizgisidir): Koşu kendi dosyasında durur, ekranı zaman çizgisidir
 
 ## Kitle
 
@@ -59,7 +161,7 @@ Terimler [GLOSSARY.md](GLOSSARY.md) dosyasındadır.
 **Elenen seçenekler:** [ADR 0002](docs/adr/0002-kampanya-basina-tek-template.md)
 
 ### D7. SMS metninde ve email konusunda kişiye özel değişken yoktur
-**Karar:** `{{first_name}}` gibi değişkenler yalnızca email gövdesinde desteklenir. SMS en fazla 160, email konusu en fazla 80 karakterdir. Aşılırsa kampanya başlatılamaz. Limit AI'a kural olarak verilir, bağlayıcı kontrolü backend yapar.
+**Karar:** `{{first_name}}` gibi değişkenler yalnızca email gövdesinde desteklenir. SMS en fazla 160, email konusu en fazla 80 karakterdir. Aşılırsa kampanya başlatılamaz. Bugün desteklenen değişkenler `{{first_name}}` ve `{{last_name}}`'dir; başka bir değişken başlatmayı engeller. Limit AI'a kural olarak verilir, bağlayıcı kontrolü backend yapar.
 
 **Neden:** Ad ve soyad bu alanlarda gerekli değildir. Çıkarılınca uzunluk herkes için aynı olur ve onay anında kesin bilinir. Uzun konu mobil cihazda kesilebilir, bu yüzden uyarmak yerine engellenir.
 
@@ -85,6 +187,10 @@ Terimler [GLOSSARY.md](GLOSSARY.md) dosyasındadır.
 **Karar:** `.env` dosyasında `AI_API_KEY` varsa canlı mod, yoksa test modu çalışır. Arayüz modu sürekli gösterir. Test modunda mock LLM yalnızca hazır örnek istekleri ve kart başına 2 örnek talimatı yanıtlar. Senaryo koşusunun sabit metni de kabul edilir, örneklerde görünmez (D65). Başka metni API hiçbir kayıt açmadan reddeder; ekran yazılanı korur, bunu açıklar ve örnekleri gösterir. İki modda da mesajlar yalnızca mock provider'a gider.
 
 **Neden:** Uygulama key olmadan da denenebilmelidir. Mock LLM'in rastgele kural üretmesi gerçek AI hatası sanılabilir.
+
+**Anahtarın adı:** Case `ANTHROPIC_API_KEY` der. Uygulama birden çok provider'ı desteklediği için (D29) tek ve provider'dan bağımsız bir ad kullanır: `AI_API_KEY`. Anahtarın kime ait olduğunu `SCC_AI_PROVIDER` söyler, varsayılanı `anthropic`'tir. Claude anahtarı için yalnızca `AI_API_KEY` doldurulur.
+
+**Case'in örnek isteği** hazır örneklerden biridir; anahtar olmadan da aynen yapıştırılıp denenebilir.
 
 **Örneklerin tek kaynağı Go kodudur.** Mock LLM, testler ve ekran aynı listeyi kullanır; ekran onu `GET /api/meta` ile alır. Örneğe tıklamak yalnızca kutuyu doldurur, çünkü canlı modda göndermek para harcar.
 
@@ -232,6 +338,8 @@ Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte
 - 10'ar kişilik 10 kampanya, 1 yerine yaklaşık 10 saniye sürer.
 - Aynı kanalda paralel gönderim yoktur. Provider yaklaşık 1 saniyeden yavaşsa hız düşer; 3 saniyede yaklaşık 33 mesaj/sn (hesap).
 - Worker çökerse o kanal, iş kurtarılana kadar çoğunlukla 60-95 saniye durur. Üç worker birden ölürse en geç 2,5 dakikada sürer (en uzun 119,7 saniye ölçüldü, hesaplanan üst sınır yaklaşık 125 saniye).
+
+**Artifact:** [Kampanya akış haritası](https://claude.ai/artifact/7Gr5SEDdSDf6eRnaYsARyW), "Tek bir kişinin gönderim durumu" bölümü.
 
 **Elenen seçenekler:** [ADR 0008](docs/adr/0008-kanal-basina-tek-zincir.md)
 
@@ -397,7 +505,7 @@ Nedeni tanınmayan toplu hatada iptal etmez; kanal durur ve dakikada bir denenir
 ## Teslim
 
 ### D24. Teslim edilecekler
-`docker compose up` (seed ve mock provider dahil), `make test`, `README.md`, `DECISIONS.md`, `ai-sessions/`.
+`docker compose up` (seed ve mock provider dahil), `make test`, `README.md`, `DECISIONS.md`, `CLAUDE.md` ve `ai-sessions/`. Oturumlar Claude Code'un ham JSONL kayıtlarıdır; yalnızca kişisel email, kullanıcı adı ve jeton maskelenir.
 
 ### D25. Seed 10.000 müşteri ve hazır kitleler içerir
 **Karar:** Sabit rastgelelik anahtarıyla her kurulumda aynı müşteriler oluşur. Tarihler kurulum anına göre hesaplanır. Davranış verisi, katalogdaki değerleri kullanan örnek prompt'ların şu büyüklükte kitleler seçeceği şekilde üretilir:
@@ -488,6 +596,8 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Ayrıntı:** [Görsel yön ve tema](docs/wayfinder/frontend/issues/02-gorsel-yon.md)
 
+**Artifact:** [Görsel yön karşılaştırması](https://claude.ai/artifact/KSqKyjkYa6rvutoCVKRcJK). Üç yönü aynı örnek gönderimle yan yana gösterir: Sayım (seçilen), İki hat ve Mesajın kendisi.
+
 **Elenen seçenekler:** [ADR 0019](docs/adr/0019-gorsel-yon-sayim.md)
 
 ### D50. Hazırlık önce canlı yazılır, sonra üç adımda kontrol edilir
@@ -501,6 +611,8 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Neden:** Metnin yazılışı canlı görünmelidir; yalnızca adımlar olsaydı pazarlamacı 1. adımdayken metinler görünmeden yazılırdı. Sıralı akış tek AI çağrısıyla olur. Onay penceresi kalır, çünkü **Kontrole geç** ve **Gönderimi başlat** aynı yerdedir; çift tıklama gönderimi başlatmamalıdır.
 
+**Artifact:** [Hazırlık ekranı taslakları](https://claude.ai/artifact/DWNYxjddKg6VxA4eaAWh1S). Masa, Odak ve Belge taslaklarından doğan, seçilen **Adım** yerleşimini tıklanabilir gösterir.
+
 **Elenen seçenekler:** [ADR 0023](docs/adr/0023-hazirlik-yerlesimi.md)
 
 ### D51. Takip ekranında her kanalın kendi kartı vardır
@@ -513,6 +625,8 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 - **Bağlantı koparsa** son sayılar saatleriyle kalır ve gönderimin bu ekrandan bağımsız sürdüğü yazılır.
 
 **Neden:** Kanallar ayrı iptal edilir ve ayrı biter (D14, D44). Kararı verirken gereken sayılar aynı kartta olur. Kanal satırı olmasaydı telefonda SMS sürerken iptal edilen email, kaydırılmadan görülmezdi.
+
+**Artifact:** [Canlı takip taslakları](https://claude.ai/artifact/AQGG2a9Z5Pzn7Jh3ASUyjX). Hatlar (seçilen), Tablo ve Sonuçlar yerleşimlerini aynı kampanyanın farklı durumlarında gösterir. **Durdur** düğmesi taslaktan sonra tek **İptal et** oldu (D44).
 
 **Elenen seçenekler:** [ADR 0024](docs/adr/0024-takip-yerlesimi.md)
 
@@ -548,6 +662,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 ### D53. Arayüz az kütüphane kullanır
 **Karar:**
+- **Framework:** React ve TypeScript, Vite ile. Yönlendirme TanStack Router, sunucu verisi TanStack Query.
 - **Bileşenler:** shadcn, Base UI tabanıyla. İkonlar `lucide-react`.
 - **Dış shadcn kayıtları** (affectUI, beUI, OrbUI gibi) paket olarak bağlanmaz. Tek bir parça şu şartlarla kopyalanabilir: shadcn'de karşılığı yoktur, MIT lisanslıdır, yeni paket getirmez, renkleri bizim temamızdan alır ve azaltılmış hareketi destekler. Kopyalamadan önce kodu okunur.
 - **Formlar:** React'in kendi state'i. Elle düzeltme, yazılan metni ve başladığı metni tutar; çakışma metinler karşılaştırılarak bulunur.
@@ -556,7 +671,9 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 - **Test:** Vitest, jsdom ve Testing Library. `make test` içinde, `node` container'ında çalışır. Playwright ve gerçek tarayıcı kullanılmaz. Kaldığı yerden devam Go testiyle sınanır (D62).
 - **Eklenmeyenler:** Grafik, hareket, form ve state kütüphanesi.
 
-**Neden:** İki sayfa ve üç küçük form vardır. Çubuk düz HTML, hareketler CSS'tir. TypeScript tipi çalışırken denetlemez; adı değişen bir alan ekranda sessizce 0 görünebilirdi.
+**Neden React:** Case sayfası Vue.js yazar, başvuru e-postası seçimi serbest bırakır. Kullandığımız shadcn ve Base UI, React bileşenleridir; ekranlar bunların üzerine kuruldu.
+
+**Neden az kütüphane:** İki sayfa ve üç küçük form vardır. Çubuk düz HTML, hareketler CSS'tir. TypeScript tipi çalışırken denetlemez; adı değişen bir alan ekranda sessizce 0 görünebilirdi.
 
 **Bilinen sınır:** jsdom sayfayı çizmez. Taşma, ekrana sığma, kaydırma, yazı tipi ve azaltılmış hareket otomatik sınanmaz; ekran değişince gözle kontrol edilir. jsdom'da `EventSource` yoktur, testte `eventsource` paketi kullanılır.
 
@@ -732,6 +849,8 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 **Karar:** `/livez` yalnızca sürecin ayakta olduğunu söyler. `/readyz` Postgres'i şart koşar. Valkey ve Claude kontrol edilmez.
 
 **Neden:** `/livez` veritabanına baksaydı bir DB kesintisi bütün servisleri yeniden başlatırdı. Claude veya Valkey kesintisi, süren kampanyaların gönderimini ve izlenmesini engellememelidir.
+
+**Nereden bakılır:** Üçü de Docker ağının içindeki `9090` portundadır, web adresinden açılmaz. Komutlar [README](README.md)'dedir.
 
 ## Senaryo modu
 

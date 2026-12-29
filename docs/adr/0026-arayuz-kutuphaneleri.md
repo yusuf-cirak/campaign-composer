@@ -4,6 +4,7 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D53. Boyutlar 26 Aralık 202
 
 ## Elenen kütüphaneler
 
+- **Vue.js:** Case sayfasında yazar, başvuru e-postası seçimi serbest bırakır. Kullandığımız shadcn ve Base UI, React içindir. Vue ile bu bileşenlerin yerine başka bir set gerekirdi.
 - **Radix tabanı:** shadcn Temmuz 2026'dan beri [yeni projelerde Base UI kurar](https://ui.shadcn.com/docs/changelog/2026-07-base-ui-default). Radix desteklenir, ama sıfırdan başlayan projede üstünlüğü yoktur.
 - **TanStack Form (16,6 KB), React Hook Form (13,3 KB):** Çok alanlı formlarda değer katar. Bizdeki zorluk, canlı güncelleme gelirken yazılan metni korumaktır.
 - **OpenAPI'den tip üretmek:** Backend'in şema üretmesi gerekir, bu seçilmedi. `openapi-typescript` 7.13.0, TypeScript 7'yi desteklemez (`^5.x` ister).

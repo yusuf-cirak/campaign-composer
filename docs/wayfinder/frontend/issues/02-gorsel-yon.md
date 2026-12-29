@@ -14,7 +14,7 @@ Uygulama nasıl görünecek ve hangi temaları destekleyecek?
 
 ## Answer
 
-Kural D49'da, elenen yönler ve yazı tipleri [ADR 0019](../../../adr/0019-gorsel-yon-sayim.md) içindedir. Karşılaştırma sayfası (yalnızca kullanıcı açabilir): https://claude.ai/artifact/KSqKyjkYa6rvutoCVKRcJK. Sayfada ana düğme petroldür; sonradan koyu yazı rengine çevrildi.
+Kural D49'da, elenen yönler ve yazı tipleri [ADR 0019](../../../adr/0019-gorsel-yon-sayim.md) içindedir. Karşılaştırma sayfası: https://claude.ai/artifact/KSqKyjkYa6rvutoCVKRcJK. Sayfada ana düğme petroldür; sonradan koyu yazı rengine çevrildi.
 
 ### Renkler
 

@@ -1,29 +1,86 @@
 # Smart Campaign Composer
 
-Pazarlamacı isteğini doğal dilde yazar. AI bu istekten müşteri kitlesini, SMS'i ve email'i çıkarır; pazarlamacı kontrol edip başlatır. Mesajlar yalnızca projedeki sahte gönderim servisine gider ve sonuçlar ekranda canlı görünür.
+Pazarlamacının tek cümleyle anlattığı kampanyayı hazırlayan, onaylatan, gönderen ve canlı izleten uygulama.
 
-## Ne yapıldı
+**Sorun:** Bir SMS veya email kampanyası için hedef kitleyi tanımlamak, her kanala metin yazmak ve karakter sınırlarına uymak gerekir. Gönderim başlayınca da izinler değişir, gönderim servisi hata verir, süreçler çöker.
 
-Pazarlamacının tek cümlesinden teslim raporuna kadar bütün akış çalışır:
+**Çözüm:** Pazarlamacı yalnızca ne istediğini yazar:
 
-1. **İstek:** Pazarlamacı ne istediğini yazar. AI önce kitle kuralını, sonra her kanalın metnini üretir; metin ekrana canlı akar.
+> Son 30 günde sepetine ürün ekleyip alışveriş yapmayan İstanbul'daki kullanıcılara %30 indirim hatırlatması gönder. Samimi ama kısa olsun.
+
+AI bundan kitleyi, SMS'i ve email'i çıkarır. Pazarlamacı kontrol edip başlatır, sonuçlar ekranda canlı görünür. Gerçek kimseye mesaj gitmez: müşteriler uydurmadır, gönderim projedeki sahte servise yapılır.
+
+**Teknolojiler:** Go, React, Postgres, Valkey. AI için Claude; API anahtarı olmadan da hazır örneklerle uçtan uca çalışır.
+
+## Nereden başlamalı
+
+| Amacın | Bak |
+|---|---|
+| Çalıştırıp denemek | [Kurulum](#kurulum), [Denenecek istekler](#denenecek-istekler) |
+| Nasıl çalıştığını anlamak | [Nasıl çalışır](#nasıl-çalışır), [Mimari](#mimari) |
+| Neden böyle yapıldığını görmek | [Tasarım seçimleri](#tasarım-seçimleri), [DECISIONS.md](DECISIONS.md), [docs/adr/](docs/adr/) |
+| Hata durumlarını kodla görmek | [Senaryoları nasıl çözüyor](#senaryoları-nasıl-çözüyor) |
+| Eksikleri bilmek | [Bilinen sınırlar](#bilinen-sınırlar) |
+| Bir terimin anlamı | [GLOSSARY.md](GLOSSARY.md) |
+| Tablolar, API ve akış ayrıntısı | [docs/spec.md](docs/spec.md) |
+| Projeyi AI ile geliştirmek | [CLAUDE.md](CLAUDE.md) |
+| AI ile nasıl çalışıldığı | [ai-sessions/](ai-sessions/README.md), [docs/wayfinder/](docs/wayfinder/) |
+
+## Nasıl çalışır
+
+1. **İstek:** AI önce kitle kuralını, sonra her kanalın metnini üretir; metin ekrana canlı akar. Kuralı backend doğrular ve SQL'i kendisi kurar.
 2. **Kontrol:** Pazarlamacı kitleyi ve metinleri üç adımda inceler, elle düzeltir veya AI'a talimat verir. Her kanalın gerçek kişi sayısını görür.
 3. **Gönderim:** Üç `worker` mesajları kanal başına saniyede en fazla 100 kişiyle yollar. İzin ve kural her gönderimden hemen önce yeniden kontrol edilir.
 4. **Takip:** Teslim, hata, tekrar ve belirsiz sonuçlar ekranda canlı görünür. Her kampanyanın hikâyesi Grafana'da tek sayfadadır.
 5. **Kanıt:** Senaryo modu sistemi gerçekten bozar ve verdiği sözleri denetler. 29 Aralık 2026'daki seride 18 hazır senaryonun 18'i "Tutuldu" ([sonuçlar](docs/issues/41-hepsini-calistir.md)).
 
-Tasarım önce tartışıldı, sonra kodlandı. Her adımın kaydı depodadır: araştırma ve sorular [docs/wayfinder/](docs/wayfinder/), kararlar [DECISIONS.md](DECISIONS.md), elenen seçenekler [docs/adr/](docs/adr/), işler [docs/issues/](docs/issues/).
+Kampanyanın geçtiği durumlar:
+
+```mermaid
+stateDiagram-v2
+  direction LR
+  [*] --> generating: istek yazıldı
+  generating --> ready: kural geçerli
+  generating --> rejected: kampanya değil
+  generating --> failed: AI başarısız
+  failed --> generating: tekrar dene
+  ready --> queued: pazarlamacı başlattı
+  queued --> sending: alıcılar hazır
+  queued --> failed: hazırlama başarısız (kesin)
+  sending --> completed: herkesin sonucu belli
+```
+
+Tek bir kişinin mesajının geçtiği başlıca durumlar:
+
+```mermaid
+stateDiagram-v2
+  direction LR
+  [*] --> pending: alıcı hazırlandı
+  pending --> skipped: izin yok, kurala uymuyor veya iptal
+  pending --> sending: istek yola çıkıyor
+  sending --> provider_sent: servis kabul etti
+  sending --> unknown: yanıt gelmedi
+  sending --> pending: servis meşgul (429, 503)
+  unknown --> provider_sent: soruldu, gitmiş
+  unknown --> pending: soruldu, gitmemiş
+  provider_sent --> delivered: ulaştı
+  provider_sent --> pending: telefon kapalı, tekrar
+  provider_sent --> failed: kalıcı hata
+  provider_sent --> unconfirmed: sonuç hiç gelmedi
+```
+
+"Kabul" teslim demek değildir: `provider_sent` yalnızca servisin mesajı aldığını söyler. Aynı akışın adım adım oynatılan hali: [Kampanya akış haritası](https://claude.ai/artifact/7Gr5SEDdSDf6eRnaYsARyW).
 
 ### Artifact'lar
 
-Tasarım sırasında hazırlanan etkileşimli sayfalar. Linkler özeldir: sahibi paylaşmadıkça başkasında açılmaz. Aynı kararların depodaki karşılığı son sütundadır.
+Tasarım sırasında hazırlanan etkileşimli sayfalar. Kararın yazılı hali son sütundadır; link açılmazsa oradan okunabilir.
 
-| Artifact | Ne gösterir | Depodaki karşılığı |
-|---|---|---|
-| [Kampanya akış haritası](https://claude.ai/artifact/7Gr5SEDdSDf6eRnaYsARyW) | Kampanyanın ve tek bir kişinin gönderim durumları, verilen kararlar, "Neyi neden seçmedik" listesi | [DECISIONS.md](DECISIONS.md), [docs/spec.md](docs/spec.md) |
-| [Görsel yön karşılaştırması](https://claude.ai/artifact/KSqKyjkYa6rvutoCVKRcJK) | Denenen görsel yönler. Seçilen: **Sayım** | D49, [ADR 0019](docs/adr/0019-gorsel-yon-sayim.md) |
-| [Hazırlık ekranı taslakları](https://claude.ai/artifact/DWNYxjddKg6VxA4eaAWh1S) | Masa, Odak ve Belge taslaklarından doğan son yerleşim. Seçilen: **Adım** | D50, [ADR 0023](docs/adr/0023-hazirlik-yerlesimi.md) |
-| [Canlı takip taslakları](https://claude.ai/artifact/AQGG2a9Z5Pzn7Jh3ASUyjX) | Hatlar, Tablo ve Sonuçlar taslakları. Seçilen: **Hatlar** | D51, [ADR 0024](docs/adr/0024-takip-yerlesimi.md) |
+| Artifact | Ne gösterir | Verilen karar | Kayıt |
+|---|---|---|---|
+| [Kampanya akış haritası](https://claude.ai/artifact/7Gr5SEDdSDf6eRnaYsARyW) | Kampanyanın ve tek bir kişinin durumları, verilen kararlar, "Neyi neden seçmedik" listesi | Bütün akış | [DECISIONS.md](DECISIONS.md), [docs/adr/](docs/adr/) |
+| [Görsel yön karşılaştırması](https://claude.ai/artifact/KSqKyjkYa6rvutoCVKRcJK) | Aynı gönderimin üç görsel yönü: Sayım, İki hat, Mesajın kendisi | **Sayım:** kitledeki her kişinin hesabını veren çubuk; hem hazırlıkta hem takipte işe yarayan tek yön | [D49](DECISIONS.md#d49-görsel-yön-sayımdır-yalnızca-açık-tema-vardır), [ADR 0019](docs/adr/0019-gorsel-yon-sayim.md) |
+| [Hazırlık ekranı taslakları](https://claude.ai/artifact/DWNYxjddKg6VxA4eaAWh1S) | Masa, Odak ve Belge taslaklarından doğan son yerleşim | **Adım:** metin canlı yazılır, sonra üç adımda kontrol edilir; tek sayfada email ekrana sığmıyordu | [D50](DECISIONS.md#d50-hazırlık-önce-canlı-yazılır-sonra-üç-adımda-kontrol-edilir), [ADR 0023](docs/adr/0023-hazirlik-yerlesimi.md) |
+| [Canlı takip taslakları](https://claude.ai/artifact/AQGG2a9Z5Pzn7Jh3ASUyjX) | Hatlar, Tablo ve Sonuçlar yerleşimleri | **Hatlar:** her kanalın kendi kartı; kanallar ayrı iptal edilir ve ayrı biter | [D51](DECISIONS.md#d51-takip-ekranında-her-kanalın-kendi-kartı-vardır), [ADR 0024](docs/adr/0024-takip-yerlesimi.md) |
 
 ## Kurulum
 
@@ -42,6 +99,14 @@ docker compose up
 
 Postgres, Valkey, worker ve sahte servis dışarıya açılmaz. Port doluysa `.env` içinde `WEB_PORT` ve `GRAFANA_PORT` değiştirilir. Her şeyi verisiyle silmek için: `docker compose down -v`.
 
+**Sağlık ve metrikler:** `api`, `worker`, `mock-provider`, `runner` ve `gate` şu üç adresi kendi içlerinde `9090` portunda sunar. Web adresinden bilerek açılmazlar.
+
+```sh
+docker compose exec api wget -qO- http://127.0.0.1:9090/metrics      # Prometheus biçimi, adlar scc_ ile başlar
+docker compose exec api wget -S -qO- http://127.0.0.1:9090/readyz    # 200: hazır, 503: Postgres'e ulaşamıyor
+docker compose exec api wget -S -qO- http://127.0.0.1:9090/livez     # 200: süreç ayakta
+```
+
 Windows'ta derleme `additional privileges requested` hatası verirse kabuk klasöre küçük harfle (`c:\`) girmiştir; `cd C:\...` ile büyük harfle gir.
 
 **Docker yetkisi:** `gate` servisi Docker soketini görür; bu, bilgisayarda tam yetki demektir. Yalnızca bu projedeki `api`, `worker`, Postgres ve Valkey'i kısa süre kapatıp açar, dışarıdan erişilemez. İstemiyorsan veya soket bağlanamıyorsa `.env` dosyasına `SCC_DOCKER_SOCKET=/dev/null` yaz; uygulamanın kalanı aynı çalışır, yalnızca servis öldüren arızalar kapanır.
@@ -59,7 +124,7 @@ SCC_DOCKER_SOCKET=/var/run/docker.sock docker compose up -d
 
 Anahtar yoksa uygulama **test modunda** açılır: yalnızca hazır örnekler çalışır, yanıtlar önceden yazılmıştır, para harcanmaz. Kitle sayıları ve gönderim yine gerçektir.
 
-Serbest metin için `.env.example` dosyasını `.env` adıyla kopyala, `AI_API_KEY` alanına Anthropic anahtarını yaz ve `docker compose up` komutunu yeniden çalıştır. Günlük AI harcaması 5 $ olunca çağrılar durur (`SCC_AI_DAILY_BUDGET_USD`). Bütün ayarlar `.env.example` içinde açıklanır.
+Serbest metin için `.env.example` dosyasını `.env` adıyla kopyala, `AI_API_KEY` alanına Anthropic anahtarını yaz ve `docker compose up` komutunu yeniden çalıştır. Ad `ANTHROPIC_API_KEY` değildir, çünkü uygulama OpenAI, Qwen Cloud ve OpenRouter ile de çalışır; anahtarın sahibini `SCC_AI_PROVIDER` söyler ([D29](DECISIONS.md#d29-model-ayardan-seçilir-günlük-harcama-tavanı-vardır), [D37](DECISIONS.md#d37-test-modu-ve-canlı-mod)). Günlük AI harcaması 5 $ olunca çağrılar durur (`SCC_AI_DAILY_BUDGET_USD`). Bütün ayarlar `.env.example` içinde açıklanır.
 
 ## Denenecek istekler
 
@@ -67,6 +132,7 @@ Serbest metin için `.env.example` dosyasını `.env` adıyla kopyala, `AI_API_K
 
 | Örnek | Ne gösterir |
 |---|---|
+| Sepet hatırlatması (%30) | Case'in kendi örnek isteği |
 | Terk edilen sepet | İki kanal, davranış ve şehir koşulu |
 | Dolu sepetler (SMS) | Tek kanal, tutar toplamı |
 | Uygulama kullananlar (email) | Tek kanal, ziyaret koşulu |
@@ -126,20 +192,23 @@ flowchart LR
 
 ## Tasarım seçimleri
 
-En çok sonucu olan seçimler. Tamamı [DECISIONS.md](DECISIONS.md) içindedir.
+En çok sonucu olan seçimler. Tamamı [DECISIONS.md](DECISIONS.md) içindedir, elenen seçeneklerin ayrıntısı ADR'lardadır.
 
 | Seçim | Neden | Elenen | Kayıt |
 |---|---|---|---|
-| AI SQL değil, JSON kuralı üretir | LLM çıktısı güvenilmeyen girdidir | AI'ın SQL yazması | D2 |
-| Kanal başına tek şablon, kişiselleştirme backend'de | AI kişisel veri görmez, maliyet kişi sayısıyla artmaz | Kişi başına AI çağrısı | D6, [ADR 0002](docs/adr/0002-kampanya-basina-tek-template.md) |
-| İşler River ile Postgres'te | Durum ve onu ilerleten iş aynı transaction'da yazılır | NATS, Temporal | D15, [ADR 0005](docs/adr/0005-river-secildi-nats-cikarildi.md), [ADR 0007](docs/adr/0007-temporal-kullanilmaz.md) |
-| Kanal başına tek gönderim zinciri | Sıra, limit ve bekleme tek yerden yönetilir | Kampanya başına ayrı zincir | D19, [ADR 0008](docs/adr/0008-kanal-basina-tek-zincir.md) |
-| Hız limiti Postgres'te tek satır | `worker` sayısı artsa da limit aşılmaz | Valkey'de limit | D20, [ADR 0009](docs/adr/0009-hiz-limiti-postgreste.md) |
-| Belirsiz sonuç önce sorulur | Körlemesine tekrar çift mesaj demektir | Valkey kaydını tek koruma yapmak | D22, [ADR 0010](docs/adr/0010-retry-ve-belirsiz-sonuc.md) |
-| Önce kampanya kanalı kilitlenir | Kilitsiz denemede 500 kampanyanın 499'u açık kaldı | Kilitsiz kapanış, onarım işi | D55, [ADR 0028](docs/adr/0028-kilit-sirasi.md) |
-| Valkey yalnızca yardımcıdır | Valkey kapalıyken de gönderim sürer | Dragonfly, Redis | D41, [ADR 0016](docs/adr/0016-valkey-secildi.md) |
-| Canlı ekran SSE ile, tek bağlantıdan | Kopunca kaldığı yerden sürer | Durumu API'den, metni akıştan almak | D26, D52, [ADR 0011](docs/adr/0011-canli-ekran-sse.md), [ADR 0025](docs/adr/0025-canli-veri.md) |
-| Senaryo modu gerçek süreci öldürür | Taklit edilen arıza gerçeğini kanıtlamaz | Koda "ölmüş gibi yap" dalı | D63-D67, [ADR 0036](docs/adr/0036-senaryo-modu.md) |
+| AI SQL değil, JSON kuralı üretir | LLM çıktısı güvenilmeyen girdidir | AI'ın SQL yazması | [D2](DECISIONS.md#d2-ai-sql-üretmez-json-kuralı-üretir) |
+| Kanal başına tek şablon, kişiselleştirme backend'de | AI kişisel veri görmez, maliyet kişi sayısıyla artmaz | Kişi başına AI çağrısı | [D6](DECISIONS.md#d6-ai-kampanya-başına-çalışır-kullanıcı-başına-çalışmaz), [ADR 0002](docs/adr/0002-kampanya-basina-tek-template.md) |
+| İşler River ile Postgres'te | Durum ve onu ilerleten iş aynı transaction'da yazılır | NATS, Temporal | [D15](DECISIONS.md#d15-arka-plan-işleri-river-ile-postgreste-çalışır), [ADR 0005](docs/adr/0005-river-secildi-nats-cikarildi.md), [ADR 0007](docs/adr/0007-temporal-kullanilmaz.md) |
+| Kanal başına tek gönderim zinciri | Sıra, limit ve bekleme tek yerden yönetilir | Kampanya başına ayrı zincir | [D19](DECISIONS.md#d19-kanal-başına-tek-gönderim-zinciri-vardır-her-turda-tek-kampanya-gider), [ADR 0008](docs/adr/0008-kanal-basina-tek-zincir.md) |
+| Hız limiti Postgres'te tek satır | `worker` sayısı artsa da limit aşılmaz | Valkey'de limit | [D20](DECISIONS.md#d20-kanal-başına-saniyede-en-fazla-100-mesaj-worker-sayısından-bağımsızdır), [ADR 0009](docs/adr/0009-hiz-limiti-postgreste.md) |
+| Belirsiz sonuç önce sorulur | Körlemesine tekrar çift mesaj demektir | Valkey kaydını tek koruma yapmak | [D22](DECISIONS.md#d22-belirsiz-sonuç-önce-providera-sorulur-bulunamazsa-tekrar-gönderilir), [ADR 0010](docs/adr/0010-retry-ve-belirsiz-sonuc.md) |
+| Önce kampanya kanalı kilitlenir | Kilitsiz denemede 500 kampanyanın 499'u açık kaldı | Kilitsiz kapanış, onarım işi | [D55](DECISIONS.md#d55-gönderim-sırasında-önce-kampanya-kanalı-kilitlenir), [ADR 0028](docs/adr/0028-kilit-sirasi.md) |
+| Valkey yalnızca yardımcıdır | Valkey kapalıyken de gönderim sürer | Dragonfly, Redis | [D41](DECISIONS.md#d41-yardımcı-bellek-valkeydir), [ADR 0016](docs/adr/0016-valkey-secildi.md) |
+| Canlı ekran SSE ile, tek bağlantıdan | Kopunca kaldığı yerden sürer | Durumu API'den, metni akıştan almak | [D26](DECISIONS.md#d26-ekrana-akış-sse-ile-yapılır), [D52](DECISIONS.md#d52-canlı-veri-tek-bağlantıdan-gelir-bağlantı-her-açılışta-kendine-yeter), [ADR 0011](docs/adr/0011-canli-ekran-sse.md), [ADR 0025](docs/adr/0025-canli-veri.md) |
+| Tek anahtar adı, dört AI sağlayıcısı | Sağlayıcı değişince iş kodu değişmez | Sağlayıcıya özel ad ve kod | [D29](DECISIONS.md#d29-model-ayardan-seçilir-günlük-harcama-tavanı-vardır), [D35](DECISIONS.md#d35-bütün-llmler-bifrost-üzerinden-tek-formatta-çağrılır), [ADR 0004](docs/adr/0004-llm-katmani-bifrost.md) |
+| Kişiye özel değişken yalnızca email gövdesinde | SMS ve konu uzunluğu herkes için aynı, onayda kesin bilinir | SMS'te ve konuda değişken | [D7](DECISIONS.md#d7-sms-metninde-ve-email-konusunda-kişiye-özel-değişken-yoktur) |
+| Arayüz React ve shadcn ile | shadcn ve Base UI React bileşenleridir | Case sayfasındaki Vue.js | [D53](DECISIONS.md#d53-arayüz-az-kütüphane-kullanır), [ADR 0026](docs/adr/0026-arayuz-kutuphaneleri.md) |
+| Senaryo modu gerçek süreci öldürür | Taklit edilen arıza gerçeğini kanıtlamaz | Koda "ölmüş gibi yap" dalı | [D63](DECISIONS.md#d63-senaryo-modu-gerçek-sistemi-bozar-ve-sözlerini-kanıtla-denetler)-D67, [ADR 0036](docs/adr/0036-senaryo-modu.md) |
 
 ## Senaryoları nasıl çözüyor
 
@@ -162,7 +231,7 @@ func (a *sqlArgs) add(value any) string {
 }
 ```
 
-Kod: [rule_sql.go](backend/internal/infrastructure/postgres/rule_sql.go), [rule.go](backend/internal/domain/rule.go) · Karar: D2, D12 · Test: `TestCreate_InvalidRuleGetsExactlyOneCorrection`, `TestAudience_EveryStepSelectsTheSamePeople`
+Kod: [rule_sql.go](backend/internal/infrastructure/postgres/rule_sql.go), [rule.go](backend/internal/domain/rule.go) · Karar: [D2](DECISIONS.md#d2-ai-sql-üretmez-json-kuralı-üretir), [D12](DECISIONS.md#d12-prompt-injectiona-karşı-katmanlı-savunma) · Test: `TestCreate_InvalidRuleGetsExactlyOneCorrection`, `TestAudience_EveryStepSelectsTheSamePeople`
 
 ### 2. Başlatma sırasında süreç ölür
 
@@ -176,7 +245,7 @@ return db.changed(ctx,
 	})
 ```
 
-Kod: [campaigns.go](backend/internal/infrastructure/postgres/campaigns.go), [launch.go](backend/internal/application/campaign/launch.go) · Karar: D15, D40 · Test: `TestLaunch_TwentyRequestsLaunchOnce`, `TestPrepare_KilledHalfwayLeavesNothingAndStartsAgain`
+Kod: [campaigns.go](backend/internal/infrastructure/postgres/campaigns.go), [launch.go](backend/internal/application/campaign/launch.go) · Karar: [D15](DECISIONS.md#d15-arka-plan-işleri-river-ile-postgreste-çalışır), [D40](DECISIONS.md#d40-tekrarı-satırın-kendi-durumu-önler) · Test: `TestLaunch_TwentyRequestsLaunchOnce`, `TestPrepare_KilledHalfwayLeavesNothingAndStartsAgain`
 
 ### 3. Kişi, kampanya başladıktan sonra iznini kapatır
 
@@ -191,7 +260,7 @@ case !p.MatchesRule:
 	rows[i] = p.Delivery.Skipped(RuleMismatch)
 ```
 
-Kod: [turn.go](backend/internal/domain/turn.go), [claim_batch.go](backend/internal/application/delivery/claim_batch.go) · Karar: D5 · Test: `TestSend_ConsentClosedAfterThePreparationStopsOneChannel`, `TestSend_LastCheckSkipsWhoeverChanged`
+Kod: [turn.go](backend/internal/domain/turn.go), [claim_batch.go](backend/internal/application/delivery/claim_batch.go) · Karar: [D5](DECISIONS.md#d5-i̇zin-ve-kural-her-denemeden-hemen-önce-yeniden-kontrol-edilir) · Test: `TestSend_ConsentClosedAfterThePreparationStopsOneChannel`, `TestSend_LastCheckSkipsWhoeverChanged`
 
 ### 4. Birçok `worker` aynı anda göndermek ister
 
@@ -203,7 +272,7 @@ err := db.pool.QueryRow(ctx, `UPDATE channel_state
 	WHERE channel = $1 RETURNING next_send_at - interval '1.05 seconds' - clock_timestamp()`, channel).Scan(&wait)
 ```
 
-Kod: [channel_state.go](backend/internal/infrastructure/postgres/channel_state.go), [send_turn.go](backend/internal/application/delivery/send_turn.go) · Karar: D19, D20 · Test: `TestSend_FiveThousandPeopleAndFiveWorkers`, `TestSend_LateWorkerGivesItsTurnUp`
+Kod: [channel_state.go](backend/internal/infrastructure/postgres/channel_state.go), [send_turn.go](backend/internal/application/delivery/send_turn.go) · Karar: [D19](DECISIONS.md#d19-kanal-başına-tek-gönderim-zinciri-vardır-her-turda-tek-kampanya-gider), [D20](DECISIONS.md#d20-kanal-başına-saniyede-en-fazla-100-mesaj-worker-sayısından-bağımsızdır) · Test: `TestSend_FiveThousandPeopleAndFiveWorkers`, `TestSend_LateWorkerGivesItsTurnUp`
 
 ### 5. `worker` gönderirken ölür veya yanıt gelmez
 
@@ -230,7 +299,7 @@ if d.AmbiguousAttempts++; d.AmbiguousAttempts > mostResends {
 
 **Bilinen sınır:** Provider isteği iki sorgudan da sonra işlerse kişi birden fazla, en çok 3 mesaj alabilir.
 
-Kod: [recover.go](backend/internal/application/delivery/recover.go), [result.go](backend/internal/domain/result.go) · Karar: D22 · Test: `TestCrash_KilledSenderLosesNobody`, `TestUnclear_AcceptedWithoutAnAnswerIsFound`
+Kod: [recover.go](backend/internal/application/delivery/recover.go), [result.go](backend/internal/domain/result.go) · Karar: [D22](DECISIONS.md#d22-belirsiz-sonuç-önce-providera-sorulur-bulunamazsa-tekrar-gönderilir) · Test: `TestCrash_KilledSenderLosesNobody`, `TestUnclear_AcceptedWithoutAnAnswerIsFound`
 
 ### 6. Provider çöker veya "yavaşla" der
 
@@ -248,7 +317,7 @@ if c.state.Failures <= why.Tolerated {
 wait = retry.WithJitter(why.Backoff(c.state.Failures))
 ```
 
-Kod: [turn.go](backend/internal/domain/turn.go), [send_chain.go](backend/internal/domain/send_chain.go), [retry.go](backend/internal/retry/retry.go) · Karar: D21 · Test: `TestErrors_OutageCostsNobodyAnAttempt`, `TestErrors_SeriesOfLostAnswersStopsTheChannel`
+Kod: [turn.go](backend/internal/domain/turn.go), [send_chain.go](backend/internal/domain/send_chain.go), [retry.go](backend/internal/retry/retry.go) · Karar: [D21](DECISIONS.md#d21-hatalar-sınıflarına-göre-ele-alınır) · Test: `TestErrors_OutageCostsNobodyAnAttempt`, `TestErrors_SeriesOfLostAnswersStopsTheChannel`
 
 ### 7. Webhook sahte, çift, sırasız gelir veya hiç gelmez
 
@@ -271,7 +340,7 @@ if d.isFinal() || d.Status == Pending || d.BatchID == nil || *d.BatchID != r.Bat
 
 Webhook hiç gelmezse kontrol işi sonucu provider'a sorar.
 
-Kod: [webhook.go](backend/internal/infrastructure/provider/webhook.go), [webhook_events.go](backend/internal/infrastructure/postgres/webhook_events.go), [result.go](backend/internal/domain/result.go), [reconcile.go](backend/internal/application/delivery/reconcile.go) · Karar: D43 · Test: `TestResults_TwentyCopiesCountOnce`, `TestResults_CheckFindsWhatNoWebhookBrought`
+Kod: [webhook.go](backend/internal/infrastructure/provider/webhook.go), [webhook_events.go](backend/internal/infrastructure/postgres/webhook_events.go), [result.go](backend/internal/domain/result.go), [reconcile.go](backend/internal/application/delivery/reconcile.go) · Karar: [D43](DECISIONS.md#d43-sonuç-webhook-ile-gelir-gelmezse-kontrol-işi-sorar) · Test: `TestResults_TwentyCopiesCountOnce`, `TestResults_CheckFindsWhatNoWebhookBrought`
 
 ### 8. AI yazarken `worker` ölür veya AI hata verir
 
@@ -292,7 +361,7 @@ if !errors.As(err, &refused) || !refused.IsTemporary {
 }
 ```
 
-Kod: [generate.go](backend/internal/application/composer/generate.go) · Karar: D11, D27, D29 · Test: `TestCrash_StoredAnswerIsUsedAgain`, `TestCrash_WhileTheAIWritesCostsOneMoreCall`, `TestBudget_ParallelCampaignsStopAtTheLimit`
+Kod: [generate.go](backend/internal/application/composer/generate.go) · Karar: [D11](DECISIONS.md#d11-gereksiz-ai-çağrısı-yapılmaz), [D27](DECISIONS.md#d27-ai-üretimi-river-işidir-canlı-metin-valkeyden-akar), [D29](DECISIONS.md#d29-model-ayardan-seçilir-günlük-harcama-tavanı-vardır) · Test: `TestCrash_StoredAnswerIsUsedAgain`, `TestCrash_WhileTheAIWritesCostsOneMoreCall`, `TestBudget_ParallelCampaignsStopAtTheLimit`
 
 ### 9. Bütün bunların doğru olduğunu kim söylüyor?
 
@@ -321,7 +390,7 @@ if isSecond && (!before.hasFailed() || before.ErrorCode != codeUnreachable) {
 }
 ```
 
-Kod: [presets.go](backend/internal/scenario/presets.go), [gate.go](backend/internal/gate/gate.go), [audit.go](backend/internal/scenario/audit.go), [fault_promises.go](backend/internal/scenario/fault_promises.go) · Karar: D63-D67 · Test: `TestScenario_FaultsKeepTheirPromises`, `TestScenario_OldReadingsDoNotJudge`
+Kod: [presets.go](backend/internal/scenario/presets.go), [gate.go](backend/internal/gate/gate.go), [audit.go](backend/internal/scenario/audit.go), [fault_promises.go](backend/internal/scenario/fault_promises.go) · Karar: [D63](DECISIONS.md#d63-senaryo-modu-gerçek-sistemi-bozar-ve-sözlerini-kanıtla-denetler)-D67 · Test: `TestScenario_FaultsKeepTheirPromises`, `TestScenario_OldReadingsDoNotJudge`
 
 Hangi hazır senaryo hangi sorunu dener:
 
@@ -379,6 +448,8 @@ Projenin 20 oturumunun ham kayıtları [ai-sessions/](ai-sessions/README.md) alt
 ## Bilinen sınırlar
 
 - **Eval gerçek modelle henüz çalıştırılmadı.** Prompt'ların gerçek doğruluğu ölçülmedi; testler sahte Claude sunucusu kullanır.
+- **Anahtar olmadan yalnızca hazır örnekler çalışır.** Eşleşme birebirdir; tek harfi değişen istek reddedilir ve nedeni ekranda yazar.
+- **`{{first_name}}` ve `{{last_name}}` yalnızca email gövdesinde çalışır.** SMS'te ve email konusunda bilerek yoktur ([D7](DECISIONS.md#d7-sms-metninde-ve-email-konusunda-kişiye-özel-değişken-yoktur)). Başka değişken henüz yoktur.
 - **Giriş yoktur.** Kampanyalar tarayıcıdaki bir cookie'ye bağlıdır; cookie silinirse kampanyalara ulaşılamaz.
 - **Tek `api` kopyası çalışır.** Worker sayısı artırılabilir.
 - **Aynı kişiye iki kampanya mesaj atabilir.** Kampanyalar arası tekrar kontrolü yoktur.

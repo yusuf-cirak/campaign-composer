@@ -12,7 +12,7 @@ Birbirinden gerçekten farklı 2-3 atılabilir taslak hazırlanır ve kullanıc�
 
 ## Answer
 
-Kural D50'de, elenen yerleşimler [ADR 0023](../../../adr/0023-hazirlik-yerlesimi.md) içindedir. Seçilen taslak (yalnızca kullanıcı açabilir): https://claude.ai/artifact/DWNYxjddKg6VxA4eaAWh1S, **Adım**.
+Kural D50'de, elenen yerleşimler [ADR 0023](../../../adr/0023-hazirlik-yerlesimi.md) içindedir. Seçilen taslak: https://claude.ai/artifact/DWNYxjddKg6VxA4eaAWh1S, **Adım**.
 
 - **`/`:** Üstte istek kutusu, kısa başlıklı örnekler ve **Kampanyayı hazırla**; altında geçmiş kampanyalar.
 - **Canlı yazım:** Kitle, SMS ve email yan yana, sırayla dolar. Bitince ekran değişmez, **Kitleyi kontrol et** adımlara götürür. Desteklenmeyen koşulun onayı burada da istenir.
@@ -26,7 +26,7 @@ Taslakta denenmeyenler: 409 çakışması, talimatın başarısız olması, herk
 
 ## Comments
 
-Taslaklar (yalnızca kullanıcı açabilir): https://claude.ai/artifact/DWNYxjddKg6VxA4eaAWh1S.
+Taslaklar: https://claude.ai/artifact/DWNYxjddKg6VxA4eaAWh1S.
 
 - **A, Masa:** Kitle üstte tam genişlikte, SMS ve email altında yan yana. Başlat ve nedeni hep görünen alt çubuktadır.
 - **B, Odak:** Solda bölüm listesi ve durumları, sağda yalnızca seçilen bölüm.

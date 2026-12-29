@@ -397,7 +397,7 @@ D21'deki tabloya ek olarak:
 - Değiştiren isteklerde `Origin`, isteğin `Host` değeriyle aynı değilse 403 döner. `Origin` yoksa istek kabul edilir; tarayıcı `POST` ve `PATCH`'te onu hep yollar. nginx `Host` başlığını port dahil olduğu gibi geçirir.
 - Bütün başarılı istekler 200 döner.
 - İstek metni en fazla 2.000, talimat en fazla 500 karakterdir (Unicode). Boş veya uzun metin 400, 64 KB'tan büyük gövde 413 alır.
-- `/livez`, `/readyz` ve `/metrics` web adresinden değil, servislerin kendi yerel portlarından açılır. Adresler README'de yazar.
+- `/livez`, `/readyz` ve `/metrics` web adresinden değil, servislerin kendi yerel portlarından açılır. Komutlar README'dedir.
 
 ### `GET /api/campaigns/:id`
 

@@ -12,7 +12,7 @@ Blocked by: 05
 
 ## Answer
 
-Kural D51'de, elenen yerleşimler [ADR 0024](../../../adr/0024-takip-yerlesimi.md) içindedir. Seçilen taslak (yalnızca kullanıcı açabilir): https://claude.ai/artifact/AQGG2a9Z5Pzn7Jh3ASUyjX, **Hatlar**.
+Kural D51'de, elenen yerleşimler [ADR 0024](../../../adr/0024-takip-yerlesimi.md) içindedir. Seçilen taslak: https://claude.ai/artifact/AQGG2a9Z5Pzn7Jh3ASUyjX, **Hatlar**.
 
 - **Telefon:** Üstteki yapışkan kanal satırı iki kanalın durumunu hep gösterir ve kartına indirir. 360 ve 320 px genişlikte denendi.
 - **429 beklemesi:** Kartta kalan saniye ve "kendiliğinden sürer, kimse atlanmaz" yazar.
