@@ -242,7 +242,7 @@ Yazma optimistic concurrency ile yapılır: kampanya okunur, kontroller bellekte
 **AI kansa da duran kontroller:** Üçü de koddadır ve AI'ın yanıtına güvenmez.
 - Sahte sohbet (`Assistant:`, `User:`), sistem mesajı taklidi veya çıktı alanlarımızın adını taşıyan istek AI'a gönderilmeden reddedilir. Para harcamaz.
 - "Bütün müşteriler" kitlesi her zaman pazarlamacının ayrı onayını bekler. Müşterilerin en az %90'ını seçen kural da aynı sayılır, çünkü "kadın veya erkek" de herkestir. Onaya kadar metin yazılmaz ve kampanya başlatılamaz (D4'teki onay).
-- İstekte adı geçen şehir kitleyi artık sınırlamıyorsa kampanya aynı onayı bekler. "İzmir'dekiler veya kadınlar" da böyledir, çünkü kadınlar her şehirden gelir. Düzenlemede yeni kural bir öncekiyle karşılaştırılır; şehir bilerek kaldırıldıysa bir kez sorulur.
+- İstekte adı geçen şehir kitleyi artık sınırlamıyorsa kampanya aynı onayı bekler. "İzmir'dekiler veya kadınlar" da böyledir, çünkü kadınlar her şehirden gelir. Düzenlemede yeni kural bir öncekiyle karşılaştırılır; şehir bilerek kaldırıldıysa bir kez sorulur. Kimsenin istemediği bir şehrin eklenmesi de onay ister.
 
 Kontroller şehir dışındaki koşulların (yaş, cinsiyet, alışveriş) tek başına düşmesini yakalamaz. Onu kuralın Türkçe açıklaması ve kişi sayısı gösterir.
 

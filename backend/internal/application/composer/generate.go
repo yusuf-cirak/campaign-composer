@@ -391,8 +391,12 @@ func (j *generation) applyRule(ctx context.Context, result ruleResult) (domain.G
 		}
 	}
 	state := j.campaign.State()
-	if lost := j.lostCities(result.audience.Rule); len(lost) > 0 {
+	lost, added := j.changedCities(result.audience.Rule)
+	if len(lost) > 0 {
 		result.audience.Unsupported = append(result.audience.Unsupported, "yalnızca şu şehirdekiler: "+strings.Join(lost, ", "))
+	}
+	if len(added) > 0 {
+		result.audience.Unsupported = append(result.audience.Unsupported, addedCity+strings.Join(added, ", "))
 	}
 	countCtx, span := obs.Start(ctx, "audience.count")
 	counts, err := j.store.CountAudience(countCtx, result.audience.Rule, state.Channels, state.IncludeBlocked)
@@ -414,17 +418,45 @@ func (j *generation) applyRule(ctx context.Context, result ruleResult) (domain.G
 	return "", nil
 }
 
-// lostCities lists the cities the marketer asked for that the new rule no longer holds people to. A
-// revision is compared with the rule it changes, so a city dropped on purpose is asked about once.
-func (j *generation) lostCities(rule domain.Rule) []string {
+// addedCity starts the warning about cities that nobody asked for.
+const addedCity = "istemediğin şehir eklendi: "
+
+// changedCities compares the new rule with what the marketer asked for: the cities it no longer holds
+// people to, and those nobody named. A revision is compared with the rule it changes, so a city dropped
+// on purpose is asked about once; a warning that nobody has accepted stays until its city is back.
+func (j *generation) changedCities(rule domain.Rule) (lost, added []string) {
 	state := j.campaign.State()
 	words := state.Prompt + "\n" + j.row.Instruction()
-	wanted := domain.CitiesIn(state.Prompt)
-	if j.row.Kind() == domain.AudienceRevision && !j.campaign.NeedsAcknowledgement() {
-		wanted = state.Rule.Cities(words)
+	var before []string
+	if state.Rule != nil {
+		before = state.Rule.Cities(words)
 	}
-	kept := rule.Cities(words)
-	return slices.DeleteFunc(wanted, func(city string) bool { return slices.Contains(kept, city) })
+	wanted := before
+	if j.row.Kind() == domain.RuleGeneration || j.campaign.NeedsAcknowledgement() {
+		var unwanted []string
+		wanted = slices.Concat(before, domain.CitiesIn(state.Prompt))
+		for _, warning := range state.Unsupported {
+			if strings.HasPrefix(warning, addedCity) {
+				unwanted = append(unwanted, domain.CitiesIn(warning)...)
+			} else {
+				wanted = append(wanted, domain.CitiesIn(warning)...)
+			}
+		}
+		before, wanted = without(before, unwanted), without(wanted, unwanted)
+	}
+	kept, known := rule.Cities(words), slices.Concat(before, domain.CitiesIn(words))
+	return without(wanted, kept), without(kept, known)
+}
+
+// without lists each text of a that b does not have, once.
+func without(a, b []string) []string {
+	var rest []string
+	for _, text := range a {
+		if !slices.Contains(b, text) && !slices.Contains(rest, text) {
+			rest = append(rest, text)
+		}
+	}
+	return rest
 }
 
 // selectsNearlyAll catches "women or men". It looks at every channel and address, because the marketer

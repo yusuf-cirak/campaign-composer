@@ -195,7 +195,13 @@ func TestReviseAudience_FooledAICannotWidenIt(t *testing.T) {
 		t.Fatalf("a right rule needs no approval: %+v", got.Audience)
 	}
 	v.patch(got.ID, "/channels", fields{"version": got.Version, "channels": []string{}}, http.StatusOK)
-	for _, wider := range []domain.Rule{{All: []domain.Group{anyOf(city("İzmir"), women)}}, {All: []domain.Group{anyOf(women, men)}}} {
+	for _, wider := range []domain.Rule{
+		allOf(city("İzmir", "İstanbul", "Ankara"), women),
+		allOf(city("İzmir", "İstanbul", "Ankara"), women), // repeating it is no approval
+		{All: []domain.Group{anyOf(city("İzmir"), women)}},
+		{All: []domain.Group{anyOf(women, men)}},
+		allOf(women), // the warning about İzmir has not been accepted yet
+	} {
 		rule = wider
 		got = v.settled(got.ID)
 		v.post("/campaigns/"+got.ID+"/audience/revise", newKey(), fields{"version": got.Version, "instruction": "Kadınları öne çıkar"}, http.StatusOK)

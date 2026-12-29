@@ -54,12 +54,15 @@ func TestRule_Cities(t *testing.T) {
 		any     []Condition
 		want    []string
 	}{
-		"held":               {"İzmir'e", []Condition{izmir}, []string{"İzmir"}},
-		"one of two":         {"Ankara veya İzmir", []Condition{city(OpIn, List("Ankara")), izmir}, []string{"Ankara", "İzmir"}},
-		"or a woman":         {"İzmir'deki kadınlar", []Condition{izmir, women}, nil},
-		"everybody else":     {"İzmir'e", []Condition{city(OpNeq, Text("İzmir"))}, nil},
-		"negated":            {"İzmir'e", []Condition{negated}, nil},
-		"excluded on demand": {"İzmir dışında yaşayanlar", []Condition{city(OpNeq, Text("İzmir"))}, []string{"İzmir"}},
+		"held":                   {"İzmir'e", []Condition{izmir}, []string{"İzmir"}},
+		"one of two":             {"Ankara veya İzmir", []Condition{city(OpIn, List("Ankara")), izmir}, []string{"Ankara", "İzmir"}},
+		"or a woman":             {"İzmir'deki kadınlar", []Condition{izmir, women}, nil},
+		"everybody else":         {"İzmir'e", []Condition{city(OpNeq, Text("İzmir"))}, nil},
+		"negated":                {"İzmir'e", []Condition{negated}, nil},
+		"a note is no exclusion": {"İzmir'e duyur. Not: diş macunu", []Condition{negated}, nil},
+		"another city excluded":  {"İzmir'e, Bursa dışında", []Condition{city(OpNeq, Text("Bursa")), negated}, []string{"Bursa", "İzmir"}},
+		"excluded elsewhere":     {"Bursa dışında. İzmir'e duyur", []Condition{negated}, nil},
+		"excluded on demand":     {"İzmir dışında yaşayanlar", []Condition{city(OpNeq, Text("İzmir"))}, []string{"İzmir"}},
 	} {
 		if got := (Rule{All: []Group{{Any: tt.any}}}).Cities(tt.request); !slices.Equal(got, tt.want) {
 			t.Errorf("%s: %v, want %v", name, got, tt.want)

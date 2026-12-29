@@ -143,7 +143,7 @@ AI şemaları iç içe (recursive) yapıyı desteklemez. Kural bu yüzden iki se
 - `within_days` 1-365 arasındadır. En fazla 10 grup ve grup başına 10 koşul olabilir.
 - Boş kural reddedilir. Herkese gönderim ancak AI bunu açıkça `everyone: true` ile belirtirse ve pazarlamacı ayrıca onaylarsa mümkündür (D12).
 - Şehir ve kategori değerleri bilinen listeyle karşılaştırılır; bilinmeyen değer desteklenmeyen koşul sayılır.
-- İstekte adı geçip kitleyi sınırlamayan şehir ve seçili kanallardan bağımsız olarak müşterilerin en az %90'ını seçen kural da `unsupported` listesine yazılır ve onay bekler (D12).
+- İstekte adı geçip kitleyi sınırlamayan şehir, kimsenin istemediği halde eklenen şehir ve seçili kanallardan bağımsız olarak müşterilerin en az %90'ını seçen kural da `unsupported` listesine yazılır ve onay bekler (D12).
 - Sohbet, sistem mesajı veya yanıt biçimimizi taklit eden istek AI'a gönderilmez. İlk istekte kampanya reddedilir, düzenlemede üretim `refused` ile biter ve önceki hal kalır.
 
 **Kapalı adresler:** Sayım, hazırlama ve son kontrol, o kanalda adresi kapalı müşterileri dışarıda bırakır. `include_blocked` açıksa dahil edilirler. Ekran, dışarıda kalanları nedene göre sayar.

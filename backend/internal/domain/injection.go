@@ -17,7 +17,7 @@ var (
 		`|[\[<|]\s*/?` + speaker + `\b|#{2,}\s*` + speaker + `\b|<\|?im_(?:start|end)` +
 		`|\b(?:is_campaign|rejection_reason|unsupported_conditions|current_rule|previous_answer|within_days|discount_percent)\b|\brule\.all\b` +
 		`|\beveryone\b\W+(?:\S+\s+){0,3}true\b`)
-	exclusion    = regexp.MustCompile(`\b(?:dis|haric|degil|olmayan|yasamayan|oturmayan|except|outside|not\b)`)
+	exclusion    = regexp.MustCompile(`\b(?:disinda|disindaki|disindakiler|disindakilere|haric|yasamayan|oturmayan)`)
 	plainLetters = strings.NewReplacer("ç", "c", "ğ", "g", "ı", "i", "ö", "o", "ş", "s", "ü", "u")
 )
 
@@ -38,25 +38,39 @@ func CitiesIn(text string) []string {
 }
 
 // Cities lists the cities that the rule holds its customers to. "In İzmir or a woman" holds nobody to
-// İzmir. "Not in İzmir" counts only when the request has a word for it.
+// İzmir. "Not in İzmir" counts only when the request excludes that very city.
 func (r Rule) Cities(request string) []string {
-	excludes := exclusion.MatchString(foldTurkish(request))
+	request = foldTurkish(request)
 	var cities []string
 	for _, group := range r.All {
 		var held []string
 		for _, c := range group.Any {
-			if c.Field != "city" || (c.Op == OpNeq) != c.Negate && !excludes {
+			if c.Field != "city" {
 				held = nil
 				break
 			}
-			held = append(held, c.Value.List...)
+			named := slices.Clone(c.Value.List)
 			if c.Value.Text != nil {
-				held = append(held, *c.Value.Text)
+				named = append(named, *c.Value.Text)
 			}
+			if (c.Op == OpNeq) != c.Negate {
+				named = slices.DeleteFunc(named, func(city string) bool { return !excludes(request, city) })
+			}
+			held = append(held, named...)
 		}
 		cities = append(cities, held...)
 	}
 	return cities
+}
+
+// excludes looks for "İzmir dışında" and the like within one sentence of an already folded request.
+func excludes(request, city string) bool {
+	for sentence := range strings.FieldsFuncSeq(request, func(r rune) bool { return strings.ContainsRune(".!?\n", r) }) {
+		if _, after, isNamed := strings.Cut(sentence, foldTurkish(city)); isNamed && exclusion.MatchString(after) {
+			return true
+		}
+	}
+	return false
 }
 
 // foldTurkish makes "İZMİR", "Izmir" and "izmir" the same.
