@@ -593,6 +593,75 @@ func TestScenario_FaultsKeepTheirPromises(t *testing.T) {
 	}
 }
 
+// The runner reads two seconds late here. A complaint is the last thing that arrives, so a run that trusts
+// an old reading ends or judges before the consent is closed, or forgets what the provider did last.
+func TestScenario_OldReadingsDoNotJudge(t *testing.T) {
+	t.Parallel()
+	for late, isHeld := range map[string]bool{"customer_consents": false, "deliveries": true, "provider": false} {
+		t.Run(late, func(t *testing.T) {
+			t.Parallel()
+			s := newScenarioStack(t, stackOptions{})
+			s.shrink()
+			testkit.Exec(t, s.db, `UPDATE customer_consents SET allowed = false WHERE allowed AND (customer_id, channel) NOT IN (
+				SELECT customer_id, channel FROM (SELECT customer_id, channel, row_number() OVER (PARTITION BY channel ORDER BY customer_id) AS n
+					FROM customer_consents WHERE allowed) few WHERE n <= 50)`)
+			if late == "provider" {
+				s.settings.Provider = latePlan(t, s.provider.URL)
+			} else {
+				testkit.Exec(t, s.db, "CREATE SCHEMA late")
+				testkit.Exec(t, s.db, "CREATE VIEW late."+late+" AS SELECT t.* FROM public."+late+" t, pg_sleep(2)")
+				s.settings.DB += "?search_path=late,public"
+			}
+			if isHeld {
+				s.provider.webhookDelay = 4 * time.Second // longer than the runner's readings are apart
+				s.provider.restart()
+			}
+			s.startRunner()
+			v := s.visitor()
+			id := s.begin(v, faultOf("spam", domain.Email, 0, 0))
+			if isHeld { // the complaint is stored, but nobody can apply it
+				testkit.Eventually(t, time.Minute, "the campaign to be sent", func() bool {
+					return testkit.Query[bool](t, s.db, "SELECT EXISTS (SELECT 1 FROM campaigns WHERE status = 'completed' AND launched_at > now() - interval '1 minute')")
+				})
+				release := s.hold("SELECT 1 FROM customer_consents WHERE channel = 'email' FOR UPDATE")
+				testkit.Eventually(t, time.Minute, "a few readings during the wait", func() bool {
+					return testkit.Query[bool](t, s.db, "SELECT EXISTS (SELECT 1 FROM webhook_events WHERE status = 'spamreport' AND processed_at IS NULL AND received_at < now() - interval '6 seconds')")
+				})
+				if waits := s.run(v, id).WaitingFor; waits != "results" {
+					t.Errorf("the run waits for %q although a complaint is not applied", waits)
+				}
+				release()
+			}
+			got := s.ended(v, id, 2*time.Minute)
+			got.keptAll(t)
+			for _, kind := range []string{"fault_started", "first_effect"} {
+				if n := got.has(kind); n != 1 {
+					t.Errorf("%d events %s, want 1", n, kind)
+				}
+			}
+		})
+	}
+}
+
+// latePlan stands before the provider and holds every status of the plan for two seconds.
+func latePlan(t *testing.T, provider string) string {
+	t.Helper()
+	target, err := url.Parse(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.ModifyResponse = func(r *http.Response) error {
+		if r.Request.Method == http.MethodGet && r.Request.URL.Path == "/admin/plan" {
+			time.Sleep(2 * time.Second)
+		}
+		return nil
+	}
+	server := httptest.NewServer(proxy)
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
 func TestScenario_FaultsOfTheAI(t *testing.T) {
 	t.Parallel()
 	for name, tt := range map[string]struct {

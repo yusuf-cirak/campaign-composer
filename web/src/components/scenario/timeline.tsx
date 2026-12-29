@@ -84,7 +84,7 @@ const useBlockStyle = ({ from, to }: Span) => {
 export function FaultBlock({ title, from, to, isPlanned }: BlockProps & { isPlanned: boolean }) {
   const { isPoint, style } = useBlockStyle({ from, to })
   return (
-    <div className="relative h-8">
+    <div className="relative z-10 h-8">
       <span title={title} className={cn(block, isPoint && point, isPlanned && 'opacity-45')} style={style}>
         <span className="truncate">{title}</span>
       </span>
@@ -96,7 +96,7 @@ type FaultButtonProps = BlockProps & { hasClash: boolean } & Pick<ComponentProps
 export function FaultButton({ title, from, to, hasClash, ...props }: FaultButtonProps) {
   const { isPoint, style } = useBlockStyle({ from, to })
   return (
-    <div className="relative h-8 pointer-coarse:h-11">
+    <div className="relative z-10 h-8 pointer-coarse:h-11">
       <button
         type="button"
         title={title}

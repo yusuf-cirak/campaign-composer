@@ -125,6 +125,10 @@ func (r *run) collect(ctx context.Context) (*evidence, error) {
 	if err := r.mock.call(ctx, http.MethodGet, "/admin/plan", nil, nil, &provider); err != nil {
 		return nil, err
 	}
+	r.tellFaults(ctx, &provider)
+	if err := r.updateConsents(ctx); err != nil {
+		return nil, err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if provider.Plan != nil {
@@ -197,21 +201,26 @@ func sameNumbers(a, b channelNumbers) bool {
 	return a.Channel == b.Channel && a.Target == b.Target && a.Counts == b.Counts
 }
 
-// lookAtConsents keeps the history that the application does not: customer_consents holds the newest value
-// only. The people are read again and again, so nothing is read before they exist.
 func (r *run) lookAtConsents(ctx context.Context) {
+	if err := r.updateConsents(ctx); err != nil {
+		r.log.Debug("consents not readable", obs.Ctx(ctx), zap.Error(err))
+	}
+}
+
+// updateConsents keeps the history that the application does not: customer_consents holds the newest value
+// only. The people are read again and again, so nothing is read before they exist.
+func (r *run) updateConsents(ctx context.Context) error {
 	r.mu.Lock()
 	since, last := r.consentsAt, r.consentsKept
 	r.mu.Unlock()
 	if since.IsZero() || r.isOver() {
-		return // not launched yet
+		return nil // not launched yet
 	}
 	// A change becomes visible at its commit, a little after the time that it carries.
 	const overlap = 30 * time.Second
 	next, err := r.database.consents(ctx, r.start.Campaign, since.Add(-overlap))
 	if err != nil {
-		r.log.Debug("consents not readable", obs.Ctx(ctx), zap.Error(err))
-		return
+		return err
 	}
 	r.mu.Lock()
 	next.Changes = slices.DeleteFunc(next.Changes, func(c consentChange) bool { return slices.Contains(r.consents, c) })
@@ -221,11 +230,12 @@ func (r *run) lookAtConsents(ctx context.Context) {
 		r.mu.Lock()
 		r.readConsents(next)
 		r.mu.Unlock()
-		return
+		return nil
 	}
 	if err := r.write(entry{Consents: next}); err != nil {
-		r.log.Error("consents of a run not stored", obs.Ctx(ctx), zap.Error(err))
+		return fmt.Errorf("storing the consents: %w", err)
 	}
+	return nil
 }
 
 // readConsents takes a reading over. The caller holds the lock.

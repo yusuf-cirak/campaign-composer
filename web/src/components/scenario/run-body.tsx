@@ -54,7 +54,7 @@ export function RunBody({ meta, run }: Props) {
               )
             })}
             {isOfAI && isSendingLane(id) ? (
-              <p className="text-sm text-muted-foreground">AI koşusunda mesaj gönderilmez.</p>
+              <p className="relative z-10 w-fit bg-card text-sm text-muted-foreground">AI koşusunda mesaj gönderilmez.</p>
             ) : id === 'sms' || id === 'email' ? (
               <ChannelNow meta={meta} run={run} channel={id} elapsed={elapsed} />
             ) : null}

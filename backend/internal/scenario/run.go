@@ -157,6 +157,7 @@ type run struct {
 	changed    chan struct{} // closed at the next change
 	ownerCame  chan struct{}
 	interrupt  context.CancelCauseFunc
+	telling    sync.Mutex
 	drawing    drawing
 }
 
@@ -707,7 +708,7 @@ func (r *run) untilSilence(ctx context.Context) error {
 		switch isSent := c.status == domain.CampaignCompleted; {
 		case isRestarted:
 			return &endError{endProviderRestarted}
-		case isSent && c.open == 0 && c.unread == 0 && isCurrent && provider.isSilent() && isWhole && !r.isMaking():
+		case isSent && c.open == 0 && c.unread == 0 && isCurrent && provider.isSilent() && isWhole && !r.isMaking() && r.isSettled(ctx):
 			return nil
 		case time.Now().After(r.limit()):
 			return &endError{endTimeLimit}
@@ -720,6 +721,12 @@ func (r *run) untilSilence(ctx context.Context) error {
 			return err
 		}
 	}
+}
+
+// isSettled reads again after the provider fell silent: a result may have arrived since the last look.
+func (r *run) isSettled(ctx context.Context) bool {
+	c, err := r.database.read(ctx, r.start.Campaign)
+	return err == nil && c.open == 0 && c.unread == 0
 }
 
 func (s *providerStatus) isSilent() bool {
@@ -835,6 +842,11 @@ func (r *run) tellWait(ctx context.Context, c channelNumbers) {
 
 // tellFaults turns what the provider reports into events, each of them once.
 func (r *run) tellFaults(ctx context.Context, s *providerStatus) {
+	if s.Plan == nil || s.Plan.ID != r.start.Run.String() {
+		return
+	}
+	r.telling.Lock() // the watcher and the judgement may both have news
+	defer r.telling.Unlock()
 	once := func(e Event) {
 		isKnown := slices.ContainsFunc(r.eventsOf(e.Kind), func(old Event) bool { return old.Fault == e.Fault && old.Channel == e.Channel })
 		if !isKnown {
@@ -914,7 +926,7 @@ func (r *run) lookAtProvider(ctx context.Context) {
 	r.provider, r.providerAt = &next, time.Now()
 	isJudged := r.audit != nil
 	r.mu.Unlock()
-	if !isJudged && next.Plan != nil && next.Plan.ID == r.start.Run.String() {
+	if !isJudged {
 		r.tellFaults(ctx, &next)
 	}
 }

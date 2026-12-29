@@ -31,8 +31,9 @@ type post struct {
 // testProvider is the real mock provider. It notes every send request before the provider sees it.
 type testProvider struct {
 	testing.TB
-	URL  string
-	hook string // where the results go
+	URL          string
+	hook         string        // where the results go
+	webhookDelay time.Duration // while a plan runs
 
 	mu        sync.Mutex
 	mock      *mockprovider.Server
@@ -65,7 +66,7 @@ func (p *testProvider) restart() {
 	p.Helper()
 	next := mockprovider.New(config.MockProvider{
 		ProviderKey: config.NewSecret(testProviderKey), WebhookSecret: config.NewSecret(testWebhookSecret),
-		WebhookURL: p.hook,
+		WebhookURL: p.hook, WebhookDelay: p.webhookDelay,
 	}, zap.NewNop())
 	p.mu.Lock()
 	old := p.mock
