@@ -1,0 +1,847 @@
+import type { Run, ScenarioMeta, Verdict } from '@/api/scenario'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { formatNumber } from '@/lib/messages'
+import { blockTitle, isSendingLane, kindOf, type Lane, lanes, lanesOf, titleOf } from '@/lib/scenario-faults'
+import {
+  channelNow,
+  clock,
+  eventText,
+  evidence,
+  formatSpan,
+  isOfFault,
+  promiseText,
+  resultNames,
+  results,
+} from '@/lib/scenario-texts'
+import { channelFlow, clockOf, faultSpan, promiseTimer, runLength } from '@/lib/scenario-timeline'
+import { cn } from '@/lib/utils'
+import { useServerNow } from '@/live/server-clock'
+import { ResultMark } from './result-mark'
+import { FaultBlock, Flow, Timeline, TimelineRow } from './timeline'
+
+type Props = { meta: ScenarioMeta; run: Run }
+
+/** Seconds since the launch, and at the end the length of the run. */
+export function useElapsed(run: Run) {
+  const now = useServerNow(!run.ended_at)
+  const zero = Date.parse(run.zero_at ?? run.started_at)
+  return Math.max(0, ((run.ended_at ? Date.parse(run.ended_at) : now) - zero) / 1000)
+}
+
+/** The line, the promises and the events: the same drawing while a run plays and when it is over. */
+export function RunBody({ meta, run }: Props) {
+  const elapsed = useElapsed(run)
+  const isPlaying = !run.ended_at
+  const isOfAI = run.faults.some((f) => kindOf(meta, f)?.is_of_ai)
+  return (
+    <>
+      {isPlaying ? <DeadServiceNotes run={run} /> : null}
+      <Timeline length={runLength(run, elapsed)} now={isPlaying && run.zero_at ? elapsed : undefined}>
+        {lanes.map(({ id, name }) => (
+          <TimelineRow key={id} name={name} aside={<LaneNow run={run} lane={id} />}>
+            {run.faults.map((fault) => {
+              const kind = kindOf(meta, fault)
+              if (!kind || !lanesOf(kind, fault.channel).includes(id)) return null
+              const { from, to, hasStarted } = faultSpan(run, fault)
+              return (
+                <FaultBlock
+                  key={fault.id}
+                  title={blockTitle(meta, fault, id)}
+                  from={from}
+                  to={to}
+                  isPlanned={!hasStarted}
+                />
+              )
+            })}
+            {isOfAI && isSendingLane(id) ? (
+              <p className="relative z-10 w-fit bg-card text-sm text-muted-foreground">AI koşusunda mesaj gönderilmez.</p>
+            ) : id === 'sms' || id === 'email' ? (
+              <ChannelNow meta={meta} run={run} channel={id} elapsed={elapsed} />
+            ) : null}
+          </TimelineRow>
+        ))}
+      </Timeline>
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
+        <Promises meta={meta} run={run} elapsed={elapsed} />
+        <Events meta={meta} run={run} />
+      </div>
+    </>
+  )
+}
+
+const time = new Intl.DateTimeFormat('tr-TR', { timeStyle: 'medium' })
+
+function DeadServiceNotes({ run }: { run: Run }) {
+  const isDown = (name: string) => run.services.some((s) => s.service === name && !(s.is_running && s.is_healthy))
+  const notes = [
+    isDown('api') &&
+      'api kapalı. Bu ekran etkilenmez, çünkü onu ayrı bir servis besler. Kampanyanın kendi sayfası ise "Bağlantı koptu, yeniden bağlanılıyor" yazar ve son bilgileri gösterir.',
+    isDown('postgres') &&
+      (run.numbers
+        ? `Postgres kapalı. Sayılar ${time.format(Date.parse(run.numbers.read_at))} itibarıyla, dönünce güncellenir.`
+        : 'Postgres kapalı. Sayılar dönünce görünür.'),
+  ].filter((note) => note !== false)
+  return notes.map((note) => (
+    <Alert key={note} role="status">
+      <AlertDescription className="text-foreground">{note}</AlertDescription>
+    </Alert>
+  ))
+}
+
+function LaneNow({ run, lane }: { run: Run; lane: Lane }) {
+  if (lane === 'sms' || lane === 'email') {
+    const now = run.numbers?.channels.find((c) => c.channel === lane)
+    if (!now || now.target === 0) return null
+    return <span className="text-sm">%{Math.floor((now.counts.delivered / now.target) * 100)}</span>
+  }
+  const all = run.services.filter((s) => s.service === lane)
+  if (all.length === 0 || run.ended_at) return null
+  const up = all.filter((s) => s.is_running && s.is_healthy).length
+  const state = lane === 'worker' ? `${up}/${all.length}` : up ? 'Çalışıyor' : all[0]?.is_running ? 'Açılıyor' : 'Kapalı'
+  return (
+    <span className={cn('text-sm', up === all.length ? 'text-muted-foreground' : 'font-semibold')}>
+      {state}
+      {lane === 'worker' ? <span className="sr-only"> worker çalışıyor</span> : null}
+    </span>
+  )
+}
+
+type ChannelProps = Props & { channel: 'sms' | 'email'; elapsed: number }
+function ChannelNow({ meta, run, channel, elapsed }: ChannelProps) {
+  const flow = channelFlow(meta, run, channel, elapsed)
+  return (
+    <>
+      <Flow parts={flow} />
+      <ChannelNumbers run={run} channel={channel} isStopped={flow.at(-1)?.isStopped ?? false} />
+    </>
+  )
+}
+
+type NumbersProps = { run: Run; channel: 'sms' | 'email'; isStopped: boolean }
+function ChannelNumbers({ run, channel, isStopped }: NumbersProps) {
+  const now = run.numbers?.channels.find((c) => c.channel === channel)
+  if (!now) return null
+  const { delivered, awaiting, pending, retry, skipped, failed, unconfirmed } = now.counts
+  const parts = [
+    [delivered, 'teslim'],
+    [awaiting, 'sonuç bekliyor'],
+    [pending, 'gönderilecek'],
+    [retry, 'tekrar denenecek'],
+    [skipped, 'atlandı'],
+    [failed, 'başarısız'],
+    [unconfirmed, 'doğrulanamadı'],
+  ] as const
+  return (
+    <p className="relative z-10 w-fit bg-card text-sm text-muted-foreground tabular-nums">
+      <span className="font-medium text-foreground">{channelNow(now, isStopped && !run.ended_at)}.</span>{' '}
+      {parts
+        .filter(([n], i) => i === 0 || n > 0)
+        .map(([n, name]) => `${formatNumber(n)} ${name}`)
+        .join(', ')}
+    </p>
+  )
+}
+
+function Promises({ meta, run, elapsed }: Props & { elapsed: number }) {
+  const rank = ({ result, fault }: Verdict) =>
+    (result === '' ? 0 : results.indexOf(result) * 2) + (fault ? 0 : 1)
+  const isNotJudged = !!run.ended_at && run.promises.length === 0
+  return (
+    <section aria-labelledby="promises">
+      <h2 id="promises" className="text-lg font-semibold">
+        Sözler
+      </h2>
+      {isNotJudged ? (
+        <p className="mt-1 border-t py-2 text-muted-foreground">Koşu bitmeden durduğu için sözler denetlenmedi.</p>
+      ) : (
+        <ul className="mt-1">
+          {run.promises
+            .toSorted((a, b) => rank(a) - rank(b))
+            .map((verdict) => (
+              <PromiseRow
+                key={`${verdict.promise} ${verdict.fault ?? ''}`}
+                meta={meta}
+                run={run}
+                verdict={verdict}
+                elapsed={elapsed}
+              />
+            ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
+function PromiseRow({ meta, run, verdict, elapsed }: Props & { verdict: Verdict; elapsed: number }) {
+  const { promise, result, limit_ms, samples } = verdict
+  const fault = run.faults.find((f) => f.id === verdict.fault)
+  return (
+    <li className="grid grid-cols-[1.25rem_1fr] gap-x-3 border-t py-2">
+      <ResultMark result={result || 'open'} className="mt-0.5" />
+      <div className="min-w-0">
+        <p className="font-medium">
+          {promiseText(promise)}
+          {fault ? <span className="font-normal text-muted-foreground"> ({titleOf(meta, fault)})</span> : null}
+        </p>
+        {result ? (
+          <p className="text-sm text-muted-foreground">
+            <b className="font-semibold text-foreground">{resultNames[result]}.</b> {evidence(verdict)}
+          </p>
+        ) : (
+          <PromiseProgress timer={limit_ms ? promiseTimer(run, verdict, elapsed) : null} limit={(limit_ms ?? 0) / 1000} />
+        )}
+        {samples.length > 0 ? (
+          <details className="text-sm">
+            <summary className="w-fit cursor-pointer py-1 underline underline-offset-4">
+              Örnek gönderim kimlikleri ({samples.length})
+            </summary>
+            <ul>
+              {samples.map((id) => (
+                <li key={id}>
+                  <code className="wrap-anywhere">{id}</code>
+                </li>
+              ))}
+            </ul>
+          </details>
+        ) : null}
+      </div>
+    </li>
+  )
+}
+
+type Timer = NonNullable<ReturnType<typeof promiseTimer>>
+function PromiseProgress({ timer, limit }: { timer: Timer | null; limit: number }) {
+  if (!timer) return <p className="text-sm text-muted-foreground">Koşu sonunda denetlenir</p>
+  const spent = `${formatSpan(timer.spent * 1000)}, sınır ${formatSpan(limit * 1000)}`
+  return (
+    <>
+      <p className="text-sm text-muted-foreground">
+        {timer.isOver ? `Oldu: ${spent}. Koşu sonunda denetlenir` : `Bekleniyor: ${spent}`}
+      </p>
+      <div aria-hidden="true" className="mt-1 h-2 max-w-80 overflow-hidden rounded-xs border border-foreground bg-background">
+        <div
+          className={cn('h-full origin-left', timer.spent > limit ? 'bg-destructive' : 'bg-foreground')}
+          style={{ transform: `scaleX(${Math.min(1, timer.spent / limit)})` }}
+        />
+      </div>
+    </>
+  )
+}
+
+function Events({ meta, run }: Props) {
+  const at = clockOf(run)
+  const titleOfFault = (id: string) => {
+    const fault = run.faults.find((f) => f.id === id)
+    return fault ? titleOf(meta, fault) : 'Arıza'
+  }
+  const lines = run.events.flatMap((event) => {
+    const text = eventText(event, titleOfFault)
+    return text ? [{ key: `${event.at} ${text}`, seconds: at(event.at), text, isStrong: isOfFault(event) }] : []
+  })
+  // Several faults may end with the same message.
+  const once = [...new Map(lines.map((line) => [line.key, line])).values()]
+  return (
+    <section aria-labelledby="events">
+      <h2 id="events" className="text-lg font-semibold">
+        Olaylar
+      </h2>
+      <ol reversed className="mt-1 text-sm">
+        {once.toSorted((a, b) => b.seconds - a.seconds).map(({ key, seconds, text, isStrong }) => (
+          <li key={key} className="grid grid-cols-[2.75rem_1fr] gap-2 border-t py-1.5">
+            <span className="text-muted-foreground tabular-nums">{clock(seconds)}</span>
+            <span className={cn(isStrong && 'font-semibold')}>{text}</span>
+          </li>
+        ))}
+      </ol>
+    </section>
+  )
+}
+import { useMutation } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
+import { ExternalLinkIcon } from 'lucide-react'
+import { post } from '@/api/client'
+import { type Run, runPath, RunOrSeries, type ScenarioMeta } from '@/api/scenario'
+import { Alert, AlertTitle } from '@/components/ui/alert'
+import { Button, buttonVariants } from '@/components/ui/button'
+import { presetName } from '@/lib/scenario-faults'
+import { clock, endReason, formatSpan, headline, startError, waitingTexts } from '@/lib/scenario-texts'
+import { useHeadingFocus } from './heading-focus'
+import { ResultMark } from './result-mark'
+import { RunBody, useElapsed } from './run-body'
+
+const link = 'inline-flex min-h-11 items-center gap-1 underline underline-offset-4'
+
+export function RunView({ meta, run }: { meta: ScenarioMeta; run: Run }) {
+  const heading = useHeadingFocus(run.status)
+  const isPlaying = run.status === 'running'
+  const title = isPlaying ? presetName(run.preset) : headline(run)
+  return (
+    <>
+      <title>{`${title} | Senaryo modu`}</title>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        {isPlaying ? null : <ResultMark result={run.result ?? 'open'} className="size-9" />}
+        <div>
+          <h1 ref={heading} tabIndex={-1} className="text-2xl font-semibold text-balance outline-none">
+            {title}
+          </h1>
+          {isPlaying ? <Playing run={run} /> : <Ended run={run} />}
+        </div>
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-1 sm:ml-auto">
+          {isPlaying ? <StopButton id={run.id} /> : <ResultLinks meta={meta} run={run} />}
+        </div>
+      </div>
+      <RunBody meta={meta} run={run} />
+    </>
+  )
+}
+
+function Playing({ run }: { run: Run }) {
+  const elapsed = useElapsed(run)
+  return (
+    <p className="text-muted-foreground tabular-nums">
+      <span role="status">{waitingTexts[run.waiting_for ?? ''] ?? 'Koşu sürüyor'}</span>
+      {run.zero_at ? `, ${clock(elapsed)} geçti. Koşu son arızadan en geç 8 dakika sonra biter.` : null}
+    </p>
+  )
+}
+
+function Ended({ run }: { run: Run }) {
+  const took = run.ended_at ? Date.parse(run.ended_at) - Date.parse(run.started_at) : 0
+  return (
+    <p className="text-muted-foreground">
+      {presetName(run.preset)}, {formatSpan(took)} sürdü. {endReason(run.reason)}
+    </p>
+  )
+}
+
+export function StopButton({ id }: { id: string }) {
+  const stop = useMutation({ mutationFn: () => post(RunOrSeries, `${runPath(id)}/stop`, {}) })
+  return (
+    <>
+      <Button variant="outline" disabled={stop.isPending || stop.isSuccess} onClick={() => stop.mutate()}>
+        {stop.isPending || stop.isSuccess ? 'Durduruluyor…' : 'Durdur'}
+      </Button>
+      {stop.error ? (
+        <Alert variant="destructive" className="basis-full">
+          <AlertTitle>{startError(stop.error)}</AlertTitle>
+        </Alert>
+      ) : null}
+    </>
+  )
+}
+
+function ResultLinks({ meta, run }: { meta: ScenarioMeta; run: Run }) {
+  return (
+    <>
+      {run.series_id ? (
+        <Link to="/scenario" search={{ run: run.series_id }} className={link}>
+          Bütün koşular
+        </Link>
+      ) : null}
+      {run.campaign_id ? (
+        <Link to="/campaigns/$id" params={{ id: run.campaign_id }} className={link}>
+          Kampanyayı aç
+        </Link>
+      ) : null}
+      {meta.grafana_port ? (
+        <a href={grafanaLink(meta.grafana_port, run)} target="_blank" rel="noreferrer" className={link}>
+          Grafana'da aç
+          <ExternalLinkIcon aria-label="yeni sekmede" className="size-4" />
+        </a>
+      ) : null}
+      <Link to="/scenario" className={buttonVariants()}>
+        Yeni koşu
+      </Link>
+    </>
+  )
+}
+
+/** The system page from a minute before the run to a minute after it. */
+function grafanaLink(port: number, run: Run) {
+  const minute = 60_000
+  const from = Date.parse(run.started_at) - minute
+  const to = Date.parse(run.ended_at ?? run.server_time) + minute
+  return `http://${location.hostname}:${port}/d/scc-system?from=${from}&to=${to}`
+}
+import type { ReactNode } from 'react'
+import type { Result } from '@/api/scenario'
+import { cn } from '@/lib/utils'
+
+/** Each result has its own shape, so they stay apart without colour (D49). */
+const shapes: Record<Result | 'open', ReactNode> = {
+  kept: (
+    <>
+      <circle cx="10" cy="10" r="8.5" fill="currentColor" />
+      <path stroke="white" d="m6.3 10.4 2.6 2.6 4.9-5.6" />
+    </>
+  ),
+  broken: (
+    <>
+      <path fill="currentColor" d="M6.7 2h6.6L18 6.7v6.6L13.3 18H6.7L2 13.3V6.7z" />
+      <path stroke="white" d="m7.3 7.3 5.4 5.4m0-5.4-5.4 5.4" />
+    </>
+  ),
+  untested: (
+    <>
+      <circle cx="10" cy="10" r="8" strokeDasharray="3 3" />
+      <path d="M6.5 10h7" />
+    </>
+  ),
+  known_limit: (
+    <>
+      <path d="M10 1.5 18.5 10 10 18.5 1.5 10z" />
+      <path d="M10 6.3v4.4m0 2.6v.1" />
+    </>
+  ),
+  open: <circle cx="10" cy="10" r="8" />,
+}
+
+export function ResultMark({ result, className }: { result: Result | 'open'; className?: string }) {
+  return (
+    <svg
+      aria-hidden="true"
+      data-mark={result}
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={cn(
+        'size-5 shrink-0',
+        result === 'broken' && 'text-failed',
+        result === 'open' && 'text-input',
+        className,
+      )}
+    >
+      {shapes[result]}
+    </svg>
+  )
+}
+import { ApiError } from '@/api/client'
+import type { Result, Run, RunEvent, RunSummary, Verdict } from '@/api/scenario'
+import { answerLost, channelNames, formatNumber } from './messages'
+
+/** "2 dk 30 sn", "5 dk", "28 sn" */
+export function formatSpan(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000))
+  const parts = [seconds >= 60 && `${Math.floor(seconds / 60)} dk`, (seconds % 60 || !seconds) && `${seconds % 60} sn`]
+  return parts.filter(Boolean).join(' ')
+}
+
+export const resultNames: Record<Result, string> = {
+  kept: 'Tutuldu',
+  known_limit: 'Bilinen sınır',
+  untested: 'Denenmedi',
+  broken: 'Bozuldu',
+}
+/** The worst one first. */
+export const results = ['broken', 'untested', 'known_limit', 'kept'] as const satisfies readonly Result[]
+
+type PromiseText = { text: string; unit?: string }
+const people = 'kişi'
+const promises: Record<string, PromiseText> = {
+  nobody_lost: { text: 'Kimse kaybolmaz', unit: people },
+  no_second_message: { text: 'Kimse gereksiz ikinci mesaj almaz', unit: people },
+  numbers_match: { text: 'Ekrandaki sayılar gerçek kayıtlarla aynıdır', unit: 'sayı' },
+  consent_respected: { text: 'İzni kapalı olana mesaj gitmez', unit: people },
+  completes_itself: { text: 'Kampanya kendiliğinden tamamlanır' },
+  nobody_failed: { text: 'Kimse bu arıza yüzünden başarısız olmaz', unit: people },
+  waits_as_asked: { text: "Kanal, provider'ın istediği süre kadar bekler", unit: 'bekleme' },
+  resumes: { text: 'Arıza bitince gönderim en geç 1 dk 40 sn içinde sürer' },
+  waits_openly: { text: 'Kanal iptal edilmez, neden beklediği ekranda yazar' },
+  found_by_asking: { text: "Yanıtsız kalan mesaj provider'a sorularak bulunur, yeniden gönderilmez", unit: 'istek' },
+  results_found: { text: "Gelmeyen sonuçlar provider'a sorularak bulunur", unit: 'istek' },
+  at_most_three: { text: 'Kişi en fazla 3 mesaj alır', unit: people },
+  only_they_fail: { text: 'Yalnızca reddedilen kişiler başarısız olur', unit: people },
+  only_this_channel_stops: { text: 'Yalnızca bu kanal iptal olur, diğeri sürer', unit: 'kanal' },
+  spaced_retries: { text: 'En fazla 3 kez aralıklarla tekrar denenir, diğer kişiler beklemez', unit: people },
+  not_repeated: { text: 'Tekrar denenmez, adres kapatılır', unit: people },
+  consent_closes: { text: 'Kişinin izni kapanır, yeni mesaj gitmez', unit: people },
+  waits_a_minute: { text: 'Hata bütün grupta görülünce kanal bir dakika bekler' },
+  counted_once: { text: 'Her sonuç bir kez sayılır', unit: people },
+  closing_stops_message: { text: 'Son kontrolden önce kapanan izin mesajı durdurur', unit: people },
+  goes_on: { text: 'Gönderim en geç 2 dk 30 sn içinde sürer' },
+  half_batch_settled: { text: 'Yarım kalan iş kaybolmaz ve yinelenmez', unit: people },
+  never_stops: { text: 'Gönderim hiç durmaz' },
+  missed_results_found: { text: 'Kapalıyken kaçan sonuçlar sorularak bulunur', unit: 'istek' },
+  cancel_stops_rest: { text: 'İptalden sonra yeni mesaj gitmez, bekleyenler atlanır', unit: people },
+  campaign_ready: { text: 'Kampanya hazır hale gelir' },
+  no_needless_paid_call: { text: 'Gereksiz ücretli AI çağrısı yapılmaz', unit: 'çağrı' },
+  error_shown: { text: 'Hata en geç 1 dk 45 sn içinde ekranda görünür' },
+  not_repeated_by_itself: { text: 'Yanıtsız kalan çağrı kendiliğinden tekrarlanmaz' },
+  retry_completes: { text: '"Tekrar dene" ile kampanya tamamlanır' },
+  corrected_once: { text: 'Bozuk yanıt tek düzeltme çağrısıyla düzelir' },
+  writing_restarts: { text: 'Metin en geç 3 dakikada yeniden yazılmaya başlar' },
+}
+export const promiseText = (promise: string) => promises[promise]?.text ?? promise
+
+const untestedReasons: Record<string, string> = {
+  no_evidence: 'Kanıt toplanamadı.',
+  consents_not_read: 'İzinler 2 dakikadan uzun süre okunamadı.',
+  no_effect: 'Arıza kimseye denk gelmedi.',
+  nobody_waiting: 'Arıza bittiğinde gönderilecek kimse kalmamıştı.',
+  not_first_batch: 'Hata ilk gruba denk gelmedi; önceki teslimler metnin sağlam olduğunu göstermişti.',
+  moment_missed: 'Seçilen an bir dakikada yakalanamadı, kimse öldürülmedi.',
+  moment_unknown: 'Koşu yöneticisi o sırada kapandı; seçilen anın yakalanıp yakalanmadığı bilinmiyor.',
+  not_enough_running: 'Öldürülecek kadar çalışan worker yoktu.',
+}
+const endReasons: Record<string, string> = {
+  docker_unavailable: "Docker'a erişim olmadığı için servis öldürülemedi.",
+  provider_restarted: 'Provider koşu sırasında yeniden başladı, kanıtı kayboldu.',
+  owner_unknown: 'Koşuyu başlatan tarayıcı bulunamadı.',
+  campaign_failed: 'Kampanya hazırlanamadı.',
+  campaign_not_ready: 'Kampanya zamanında hazır olmadı.',
+  time_limit: 'Son arızadan sonra 8 dakika doldu, gönderim bitmedi.',
+  failed: 'Koşu beklenmeyen bir hatayla bitti.',
+}
+export const endReason = (code: string | undefined) => (code ? endReasons[code] ?? endReasons.failed! : null)
+
+/** Why the promise has this result, in numbers. */
+export function evidence(v: Verdict): string {
+  if (v.result === 'untested')
+    return untestedReasons[v.reason ?? ''] ?? endReasons[v.reason ?? ''] ?? 'Kanıt yetersiz.'
+  const unit = promises[v.promise]?.unit
+  const parts: string[] = []
+  const isLate = v.took_ms !== undefined && v.limit_ms !== undefined && v.took_ms > v.limit_ms
+  if (v.took_ms !== undefined && v.limit_ms !== undefined)
+    parts.push(
+      v.promise === 'never_stops'
+        ? `En uzun ara ${formatSpan(v.took_ms)}, sınır ${formatSpan(v.limit_ms)}.`
+        : `${formatSpan(v.took_ms)} sürdü, sınır ${formatSpan(v.limit_ms)}.`,
+    )
+  else if (v.took_ms !== undefined) parts.push(`${formatSpan(v.took_ms)} bekledi.`)
+  if (v.result === 'broken') {
+    if (unit) parts.push(`${formatNumber(v.checked)} ${unit} denetlendi, ${formatNumber(v.broken)} tanesinde bozuldu.`)
+    else if (v.took_ms === undefined) parts.push('Beklenen olmadı.')
+    else if (!isLate) parts.push('Bir kanal hiç sürmedi.')
+  } else if (v.known > 0) {
+    parts.push(`${formatNumber(v.known)} kişi yazılı sınırın içinde birden fazla mesaj aldı veya sonucu belirsiz kaldı.`)
+  } else if (unit) {
+    parts.push(`${formatNumber(v.checked)} ${unit} denetlendi, hepsi uygun.`)
+  } else if (parts.length === 0) {
+    parts.push('Denetlendi, uygun.')
+  }
+  if (v.undecided > 0) parts.push(`${formatNumber(v.undecided)} kişi ayırt edilemedi: izni, mesaj çıkarken değişti.`)
+  if (v.planned_ms)
+    parts.push(`Sistem ${formatSpan(v.planned_ms)} bekleyecekti, koşuda 20 saniyeye indirildi.`)
+  if (v.is_leader_dead) parts.push("Ölenlerden biri lider worker'dı.")
+  return parts.join(' ')
+}
+
+export const waitingTexts: Record<string, string> = {
+  campaign: 'Kampanya hazırlanıyor',
+  sending: 'Gönderim sürüyor',
+  results: 'Gönderim bitti, son sonuçlar bekleniyor',
+  audit: 'Sözler denetleniyor',
+  cleanup: 'Arızalar kaldırılıyor, servisler açılıyor',
+}
+
+export const pauseReasons: Record<string, string> = {
+  rate_limited: 'Provider yavaşlamamızı istedi',
+  unavailable: 'Provider yanıt vermiyor',
+  auth: 'Provider isteği kabul etmiyor',
+}
+const cancelReasons: Record<string, string> = {
+  user: 'İptal edildi',
+  content_rejected: 'Provider metni reddetti',
+  request_rejected: 'Provider kampanyayı reddetti',
+}
+
+type ChannelNow = NonNullable<Run['numbers']>['channels'][number]
+export function channelNow({ status, counts, wait, cancel_reason }: ChannelNow, isStopped: boolean): string {
+  if (status === 'cancelling' || status === 'cancelled') return cancelReasons[cancel_reason ?? ''] ?? 'İptal edildi'
+  if (counts.awaiting === 0 && counts.pending + counts.retry === 0) return 'Bitti'
+  if (status === 'completed') return 'Sonuç bekleniyor'
+  if (wait) return pauseReasons[wait.reason] ?? 'Bekliyor'
+  // The numbers do not know that the worker of this channel is dead; the line does.
+  if (isStopped && counts.pending + counts.retry > 0) return 'Gönderim durdu'
+  return counts.pending > 0 ? 'Gönderiliyor' : 'Sonuç bekleniyor'
+}
+
+/** What happened, or null for a kind that this screen does not know. */
+export function eventText(event: RunEvent, titleOfFault: (id: string) => string): string | null {
+  const channel = event.channel ? channelNames[event.channel] : 'Gönderim'
+  const fault = event.fault
+    ? `${event.channel ? `${channel}: ` : ''}${titleOfFault(event.fault)}`
+    : 'Arıza'
+  const service = event.service ?? 'Servis'
+  switch (event.kind) {
+    case 'run_started':
+      return 'Koşu başladı'
+    case 'campaign_ready':
+      return 'Kampanya hazır'
+    case 'launched':
+      return 'Kampanya başlatıldı'
+    case 'channel_waits':
+      return `${channel} bekliyor: ${(pauseReasons[event.reason ?? ''] ?? 'nedeni bilinmiyor').replace('Provider', 'provider')}`
+    case 'channel_ended':
+      return `${channel} gönderimi bitti`
+    case 'channel_cancelled':
+      return `${channel} iptal edildi`
+    case 'fault_started':
+      return `${fault} başladı`
+    case 'fault_ended':
+      return `${fault} bitti`
+    case 'first_effect':
+      return `${fault}, ilk etkisi görüldü`
+    case 'asked':
+      return `${channel} sonucu provider'a soruldu`
+    case 'resumed':
+      return `${channel} gönderimi yeniden başladı`
+    case 'service_died':
+      return `${service} kapandı`
+    case 'container_started':
+      return `${service} açılıyor`
+    case 'service_ready':
+      return `${service} hazır`
+    case 'job_interrupted':
+      return 'Bir iş yarım kaldı'
+    case 'job_rescued':
+      return 'Yarım kalan iş kurtarıldı'
+    case 'leader_changed':
+      return 'Lider worker değişti'
+    case 'ai_failed':
+      return 'AI hatası ekranda göründü'
+    case 'retried':
+      return '"Tekrar dene" kullanıldı'
+    case 'promises_checked':
+      return 'Sözler denetlendi'
+    case 'run_ended':
+      return 'Koşu bitti'
+    default:
+      return null
+  }
+}
+
+export const isOfFault = ({ kind }: RunEvent) => kind === 'fault_started' || kind === 'service_died'
+
+export function headline(run: Pick<Run, 'status' | 'promises' | 'result' | 'reason'>): string {
+  const count = (result: Result) => run.promises.filter((p) => p.result === result).length
+  if (run.status === 'stopped') return run.reason ? 'Koşu yarıda kaldı' : 'Koşu durduruldu'
+  switch (run.result) {
+    case 'broken':
+      return `${count('broken')} söz bozuldu`
+    case 'untested':
+      return `${count('untested')} söz denenemedi, bozulan yok`
+    case 'known_limit':
+      return 'Bozulan söz yok, bilinen bir sınır görüldü'
+    case 'kept':
+      return `${run.promises.length} sözün hepsi tutuldu`
+    default:
+      return 'Koşu bitti'
+  }
+}
+
+export const summaryResult = ({ status, result }: RunSummary) =>
+  status === 'running' ? 'Sürüyor' : result ? resultNames[result] : 'Durduruldu'
+
+/** "16 tutuldu, 1 bilinen sınır, 1 denenmedi" */
+export const countResults = (runs: RunSummary[]) =>
+  results
+    .map((result) => [runs.filter((r) => r.result === result).length, resultNames[result]] as const)
+    .filter(([n]) => n > 0)
+    .map(([n, name]) => `${n} ${name.toLocaleLowerCase('tr')}`)
+    .join(', ')
+
+export const blockerTexts: Record<string, { title: string; text: string }> = {
+  run_active: { title: 'Bir koşu sürüyor', text: 'O bitince yenisi başlatılabilir.' },
+  campaign_active: {
+    title: 'Başka bir kampanya sürüyor',
+    text: 'Arızalar onu da etkilerdi. Gönderimi bitince koşu başlatılabilir; bu ekran kendisi yenilenir.',
+  },
+}
+
+export function startError(error: Error): string {
+  if (answerLost(error)) return 'Yanıt alınamadı. Tekrar deneyebilirsin, koşu iki kez başlamaz.'
+  const code = error instanceof ApiError ? error.code : ''
+  if (code === 'docker_unavailable') return "Docker'a erişim yok, servis öldüren arıza denenemez."
+  if (code === 'run_not_active') return 'Koşu zaten bitmiş.'
+  if (code === 'too_many_faults') return 'Bir koşuda en fazla 20 arıza olabilir.'
+  const blocker = blockerTexts[code]
+  return blocker ? `${blocker.title}. ${blocker.text}` : 'İşlem yapılamadı. Sayfayı yenileyip tekrar dene.'
+}
+
+/** Seconds as "1:05". */
+export const clock = (seconds: number) => {
+  const whole = Math.max(0, Math.floor(seconds))
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
+}
+## 14. Senaryo modu
+
+Kararlar D63-D67'dedir. Bu bölüm ne yapılacağını, [ADR 0036](adr/0036-senaryo-modu.md) neyin elendiğini anlatır.
+
+### Arızalar ve sözleri
+
+Süre sözleri son arıza bitince başlar. "Hiç durmaz" sözleri yalnızca arıza tek başınayken aranır.
+
+| Arıza | Söz |
+|---|---|
+| 429 | Kimse bu yüzden `failed` olmaz, kanal provider'ın istediği süre kadar bekler |
+| 503, 500, ulaşılamama | Kimse bu yüzden `failed` olmaz. Kesinti bitince gönderim en geç 100 saniyede sürer |
+| 401, anlaşılmayan ret | Kimse `failed` olmaz, kanal iptal edilmez. Ekran nedenini yazar, düzelince en geç 100 saniyede sürer |
+| Alıp yanıt vermeme | Mesaj provider'a sorularak bulunur, yeniden gönderilmez |
+| Çok geç işleme | Bilinen sınır: kişi en fazla 3 mesaj alır |
+| Bazı kişileri reddetme | Yalnızca o kişiler `failed` olur |
+| Kampanyayı reddetme, metnin herkeste reddi | Yalnızca o kanal iptal olur, ekran nedenini yazar, diğer kanal sürer |
+| Telefon kapalı | En fazla 3 tekrar, aralıklarına uyulur, diğerleri beklemez |
+| Sabit hat | Tekrar yok, adres kapatılır |
+| STOP, spam şikâyeti | O kanalın izni kapanır, kişiye yeni mesaj gitmez |
+| Tanınmayan hata | Bütün batch'te görülürse kanal bir dakika bekler |
+| Webhook geç, çift, sırasız | Her sonuç bir kez sayılır |
+| Webhook hiç gelmiyor | Sonuç provider'a sorularak bulunur, yeniden gönderilmez |
+| `worker` ölümü (1-3) | İki kanal da son ölümden veya dönüşten sonra en geç 2,5 dakikada sürer; yarım batch kaybolmaz, yinelenmez |
+| `api` ölümü | Gönderim hiç durmaz, kaçan webhook'ların sonucu bulunur, ekran kendisi bağlanır |
+| Valkey ölümü | Gönderim hiç durmaz |
+| Postgres ölümü | Dönünce en geç 2,5 dakikada gönderim sürer |
+| İptal | Yoldaki istek dışında yeni mesaj gitmez, bekleyenler `skipped` olur |
+| İzin kapanması | Son kontrolden önce kapanan izin mesajı durdurur |
+| AI hatası | Bir kez kendiliğinden denenir, sonra hata görünür, **Tekrar dene** ile tamamlanır |
+| AI yanıt vermiyor | 105 saniyede hata görünür, çağrı kendiliğinden tekrarlanmaz, **Tekrar dene** ile tamamlanır |
+| AI bozuk yanıt | Tek düzeltme çağrısıyla kendiliğinden düzelir |
+| AI yazarken `worker` ölümü | Üretim en geç 3 dakikada yeniden başlar, AI en fazla bir kez daha çağrılır |
+
+**Ortak sözler** D63'tedir. AI koşusu mesaj göndermez, kampanya hazır olunca biter; ortak sözler yerine "Kampanya hazır hale gelir" ve "Gereksiz ücretli çağrı yapılmaz" denetlenir.
+
+**Süreler:** Süreç ölümü ve provider arızası 30 saniye, 1 veya 5 dakika sürer. Kişi arızası süreye değil sayıya bağlıdır: sabit hat, STOP ve spam 10, telefon kapalı 100 kişi (50'si ilk tekrarda açılır). Kişi başına tek arıza verilir.
+
+**Birlikte seçilemeyenler:**
+- Aynı kanalda ve anda "ulaşılamama" ile bir provider yanıtı.
+- Aynı kanalda, kanalı kapatan iki arıza.
+- Aynı kanalda "webhook hiç gelmiyor" ile diğer webhook arızaları. "Sırasız" yalnızca email'dedir.
+- AI arızası ile gönderim arızası. AI arızası süreç ölümleriyle birleşebilir.
+- Aynı kanalda, kabulü engelleyen arıza sürerken 3. veya 4. ölüm anı.
+- Postgres kapalıyken, işi yapanı hedefleyen `worker` ölümü. Üçünü birden öldürmek serbesttir.
+- Aynı anda süren iki `worker` ölümü, AI yazarken `worker` ölümü ile başka bir `worker` ölümü, iki AI arızası.
+
+İzin verilmeyen seçim 422 ve şu kodlardan birini alır: `too_many_faults`, `unknown_fault`, `fault_not_on_channel`, `duration_not_allowed`, `start_not_allowed`, `moment_not_allowed`, `count_not_allowed`, `same_fault_twice`, `unreachable_with_answer`, `channel_closed_twice`, `webhook_lost_with_other`, `workers_killed_twice`, `moment_needs_acceptance`, `moment_needs_postgres`, `ai_faults_twice`, `ai_with_sending`.
+
+### Koşular
+
+AI koşuları dışında her koşu 3.000 SMS ve 5.000 email gönderir. "Hepsini çalıştır" aşağıdaki 18 koşudur; kısa olanlar önce gelir, ✗ veya "denenmedi" çıkınca sıradakine geçilir. Durdurmak kalanları da iptal eder. Ölen `runner` kaldığı koşudan sürdürür. Başka kampanya sürüyorsa sıra bekler.
+
+| Koşu | Arızalar |
+|---|---|
+| AI hatası; AI yanıt vermiyor; AI bozuk yanıt; AI yazarken `worker` ölümü | Dört ayrı koşu |
+| Yarım iş, kayıt da yok | Önce Valkey, sonra 4. anda `worker` |
+| Kesintide ölen worker | SMS'te 503 sürerken, email gönderen `worker` (3. an) ve bir `worker` daha |
+| Sonuçları kaçıran `api` | `api` 5 dakika yok |
+| Her şey kapandı | Postgres ve 3 `worker` |
+| Kararsız provider | 429, 503 ve 500 sırayla |
+| Yarıda kalan iptal | İptal sürerken `worker` |
+| Kötü gün | 429, çift ve sırasız webhook, 2 `worker`, Valkey |
+| Zor alıcılar | Telefon kapalı, sabit hat, STOP, spam, bazı kişileri reddetme, tanınmayan hata, izin kapanması |
+| Kapalı kapı | Sırayla ulaşılamama, 401, anlaşılmayan ret |
+| Sessiz provider | Alıp yanıt vermeme; SMS'te webhook hiç gelmez, email'de geç gelir |
+| Reddedilen kampanya | Yalnızca SMS'te kampanyayı reddetme |
+| Reddedilen metin | Yalnızca email'de metnin herkeste reddi |
+| Geç kalan istek | Çok geç işleme |
+| Valkey ölümü | Tek başına |
+
+Hiçbir koşuda yer almayan arıza `make test`'i düşürür. 30 saniyelik `api` ölümü yalnızca `make test-e2e` içindir, ekranda görünmez.
+
+### Koşunun akışı
+
+1. **Kontrol:** Hazırlanan, gönderilen veya AI'ı çalışan başka kampanya varsa koşu başlamaz. Tamamlanmış ama sonuç bekleyen kampanya engel değildir.
+2. **Kampanya** normal API ile, koşuyu başlatan tarayıcının kimliğiyle açılır ve başlatılır. `runner` kimliği kaydetmez ve loglamaz; yeniden açılınca `campaigns.owner_id`'den okur.
+3. **Arızalar** planlanan anda verilir. Her adımdan önce "yapılacak", sonra "yapıldı" yazılır. Yarım kalan adım gerçek duruma bakılarak tamamlanır: süreç ölümünde Docker'daki son ölüm saati, provider arızasında planın kimliği. Anlaşılamayan durum "denenmedi" olur.
+4. **Bitiş:** Bütün gönderimler son durumdadır, provider'da bekleyen istek ve webhook, `webhook_events` içinde işlenmemiş olay yoktur. Postgres, provider sustuktan sonra bir kez daha okunur; izinler de hükümden hemen önce yeniden okunur. Bu, son arızadan (yakalanamadıysa vazgeçilen andan) 8 dakika sonra hâlâ sağlanmadıysa kanıt okunur, eksik sözler ✗ olur, plan silinir, servisler açılır, kampanya iptal edilir.
+5. **Durdurma:** Plan silinir, kapalı servisler açılır, kampanya iptal edilir. Söz denetlenmez.
+
+Provider koşu sürerken yeniden başlarsa (açılış kimliği değişir) koşu durur, kanıtı kaybolan sözler "denenmedi" olur.
+
+### `worker`'ın ölüm anı
+
+| An | Nasıl tutulur | Ölümden sonraki izi |
+|---|---|---|
+| 1. Kişiler seçildi, istek çıkmadı | `runner` kendi `campaign_channels` satırını kilitler | Bu turdan `sending` satırı ve provider'a gelen istek yok |
+| 2. İstek yolda, kabul edilmedi | Provider kabul etmeden bekletir | Satırlar `sending`, provider isteği aldı, kabul etmedi |
+| 3. Kabul edildi, yanıt gelmedi (varsayılan) | Provider kabul edip bekletir | Satırlar `sending`, mesaj provider'da |
+| 4. Yanıt geldi, yazılmadı | Önce provider bekletir, sonra satır kilitlenir, sonra yanıt bırakılır | Satırlar `sending`, mesaj provider'da, kabul kaydı Valkey'de (açıksa) |
+
+- İptal sürerken ölüm 1. andaki kilidi kullanır. Kilidi Postgres en geç 5 saniyede keser; provider bekletmesi istemcinin 10 saniyesinden kısadır.
+- **İsabet:** River işi `running` kalmıştır, `attempted_by`'ın son elemanı ölen `worker`'dır ve tablodaki iz vardır. 1. anda ayrıca `runner`'ın kilidini bekleyen bir bağlantı aranır. An bir dakikada yakalanamazsa kimse öldürülmez, söz "denenmedi" (`moment_missed`) olur.
+- Önce işi yapan ölür. İki `worker` seçildiyse ikincisi River lideridir; lider zaten işi yapansa kalan herhangi biri.
+
+### Provider planı
+
+`PUT /admin/plan` bütün arızaları tek seferde alır: plan kimliği, son saat ve her arıza için kimlik, kanal, tür, başlangıç ve bitiş. Son planla aynı kimliği taşıyan plan, o plan bitmiş veya silinmiş olsa da hiçbir şeyi değiştirmez. Başka kimlikli plan eskisinin yerine geçer.
+
+- Plan varken iki kanalda da rastgele hatalar kapalıdır, saniyede 100 sınırı açıktır. Son saat gelince veya plan silinince rastgele akışa dönülür.
+- Aynı anda süren yanıt arızaları istek istek sırayla döner.
+- **Ulaşılamama:** Süreç ve `/admin` portu açık kalır, `/v1` bağlantıları reddedilir. İki kanal aynı porttadır, bu yüzden arıza kanal almaz ve ikisini birden keser. Webhook gitmez: SMS'in sonucu kaybolur, email'inki yeniden denenir.
+- **Bekletme:** Kabul edilmeden bekletilen istek yalnızca "bırak" ile kabul edilir. Bağlantı koparsa veya süre dolarsa kaydedilmez.
+- **Yanıtsız kabul** (alıp yanıt vermeme ve 3. anın bekletmesi) webhook da yollamaz; mesajı yalnızca sormak bulur.
+- **Çok geç işleme:** İstek yanıtsız kalır, aynı `delivery_id` yeniden gelince eskisi de kabul edilir; gelmezse arıza biterken kabul edilir.
+- **Bütün batch'i etkileyenler:** Tanınmayan hata, hiç arızası olmayan tek bir batch'e verilir ve sonucu olağandan 10 kat erken gelir; metnin reddi süresince herkese.
+- **Bazı kişileri reddetme:** Bir istekte en fazla 10 kişi reddedilir, sonra biter.
+- **Geç webhook** olağan gecikmenin 15 katı sonra gelir (30 saniye).
+- Biten veya silinen planın durumu okunabilir kalır.
+- `GET /admin/plan` şunları verir: açılış kimliği, her arızanın başladığı ve bittiği an, ilk 429, 503 ve 500, sorulan sorular, bekleyen istek ve `batch_id`'si, yollanacak webhook sayısı, her arızanın etkilediği istekler (`requests`) ve kişiler (`people`).
+
+### Denetim
+
+- **Kişi kişi:** Provider'ın son durumu `deliveries` satırıyla `delivery_id` üzerinden eşleşir; `failed` nedeni hata koduna uyar.
+- **Sayılar:** `campaign_stats` = `deliveries` sayımı = `api`'nin döndürdüğü.
+- **Çift mesaj:** Aynı adres ve kanalda ikinci kabul, yalnızca önceki "telefona ulaşılamadı" ile bittiyse geçerlidir.
+- **İzin:** İzin değiştirici açık kalır. `runner` değişen izinleri saniyede bir okuyup saklar; okuma 2 dakikadan uzun kesilirse söz "denenmedi" olur. Sınır `batch_id` içindeki saattir, 1 saniyelik commit payıyla (D66).
+- **Süre:** "Sürdü" anı, provider'ın o kanalda sonradan kabul ettiği ilk mesajdır; başka kampanyanın mesajı da sayılır. Kanalda gönderilecek kimse kalmadıysa "denenmedi" olur.
+- **İlk soru:** `runner`, sistemin yazdığı saati kanıt olarak saklar, sonra kendi `provider_sent` satırlarında `next_check_at`'i 20 saniyeye çeker. Kurala uymayan gerçek süre ✗ olur.
+- **AI çağrıları:** Tanık sahte AI'dır. Her çağrı yanıtlanmadan önce koşu dosyasına yazılır. Yazmaya başlanan veya askıda kalan çağrı "ücretli" sayılır, 529 sayılmaz. AI koşusunda süreler kampanyanın açılışından başlar.
+- **Sonuç** `kept`, `known_limit`, `untested` veya `broken` olur. Hüküm temizlikten önce bir kez verilir ve koşu dosyasına yazılır.
+- Söz başına en fazla 20 örnek `delivery` kimliği ve toplam sayı saklanır.
+
+### Sahte AI
+
+`runner` içinde, Claude'un akış biçimini konuşur. AI yazarken ölüp yeniden açılan `runner`, düşen üretimi normal API ile tekrar dener. `worker` yalnızca koşunun sabit metninden açılan kampanyayı ona yollar: ayrı `llm.Live` istemcisi, uydurma anahtar, sıfır fiyat. Adresini Compose verir. Diğer kampanyalar etkilenmez.
+
+### `gate`
+
+Yalnızca `runner` ile ortak özel ağdadır, dışarı port açmaz. Üç işi vardır: öldür (servis, sayı veya `worker`'ın container'ı, süre), hepsini aç, durum ver (ayakta mı, sağlıklı mı, son ölüm ve açılış saati). Servis adı ve süre sabit listedendir. Hedef `worker`, River'daki adıyla verilir ve `gate` onu kendi Compose projesinin `worker` container'ları arasında arar; bulamazsa reddeder. `docker compose down` sırasında önce kapanması için `depends_on` ile diğer servislere bağlıdır.
+
+| Yöntem | Yol | İş |
+|---|---|---|
+| POST | `/kill` | `service`, `seconds` ve `count` veya `worker` (River'daki ad) alır. Kapanan container'ları ve açılacakları saati döner. Listede yoksa 422, yeterli çalışan container yoksa 409, Docker'a ulaşılamıyorsa 503 |
+| POST | `/open` | Kapalı olan her şeyi hemen açar |
+| GET | `/status` | Docker'a erişim var mı; her container'ın durumu, son açılış ve ölüm saati. Soket yoksa da 200 döner |
+
+- Yanıt, Docker container'ı kapalı gösterince döner. `kill` yanıtı bundan biraz önce gelir ve o arada aynı container ikinci kez seçilebilir.
+- Yalnızca `gate` adıyla gelen istek kabul edilir, başka `Host` 403 alır (DNS rebinding).
+- Açılacağı saat öldürmeden önce not edilir; Docker'ın yanıtı kaybolsa da container geri açılır.
+- Özel ağın dışarı çıkışı yoktur, bu yüzden `gate` telemetri yollamaz, yalnızca konsola yazar. `scc_service_up` metriğini ve olayları `runner` yazar.
+
+### HTTP API
+
+nginx `/api/scenario/` yolunu `runner`'a verir (`events` için buffering kapalıdır). `Host` ve `Origin` kontrolü D64'tedir; hata biçimi §8'dedir.
+
+| Yöntem | Yol | İş |
+|---|---|---|
+| GET | `/api/scenario/meta` | Arızalar (adı, süreleri, ölüm mü, AI'ın mı, gönderimi durdurur mu), ölüm anları, `worker` sayısı, sözler, AI koşusunun sözleri, hazır senaryolar, Docker'ın kullanılabilirliği, başlamayı engelleyen neden, Grafana portu |
+| GET | `/api/scenario/runs` | Son 100 koşu. Seri tek satırdır, koşularını içinde taşır |
+| POST | `/api/scenario/runs` | Hazır senaryonun kimliği (`preset`), kendi arızaları (`faults`) veya bütün hazır senaryolar (`preset: "all"`) ile koşu başlatır. Koşunun kimliğini ekran üretir (UUIDv7); aynı kimlik ikinci koşu açmaz |
+| GET | `/api/scenario/runs/:id` | Tam durum: arızalar, servisler, sayılar, olaylar, sözler ve kanıt. Seride koşuların listesi ve süren koşunun tam durumu |
+| GET | `/api/scenario/runs/:id/events` | SSE: her bağlantıda ve her değişiklikte `state`, 15 saniyede bir `ping` |
+| POST | `/api/scenario/runs/:id/stop` | Durdurur |
+
+- Başka koşu (`run_active`) veya kampanya (`campaign_active`) sürüyorsa 409, Docker'a erişim yokken süreç ölümü seçilmişse 409 (`docker_unavailable`), bitmiş koşuyu durdurmak 409 (`run_not_active`), izin verilmeyen arıza, süre veya birleşim 422 döner.
+- Bütün koşuları her tarayıcı görür; kampanya bağlantısı yalnızca koşuyu başlatan kimliğe döner.
+
+### Olaylar
+
+| Kaynak | Olaylar |
+|---|---|
+| `runner` | Koşu başladı, arıza verildi, tekrar denendi, söz denetlendi, koşu bitti |
+| `gate` | Servis öldü, container açıldı, servis hazır |
+| Provider | Arıza başladı ve bitti, ilk 429, 503 ve 500, provider'a soruldu |
+| Postgres (saniyede bir) | İş yarım kaldı, lider değişti, iş kurtarıldı, kanal bekliyor, gönderim yeniden başladı, kanal bitti |
+
+### Ekran
+
+`/scenario` adresindedir. Ayrıntısı ve elenen taslaklar: [Senaryo ekranı](wayfinder/senaryo/issues/10-senaryo-ekrani.md).
+
+### Gözlem
+
+- `runner` her arızayı Grafana'nın `/api/annotations` adresine aralık, "gönderim yeniden başladı"yı nokta olarak yazar; `run_id` ve arıza kimliğiyle etiketler. API tekrarı önlemediği için yazmadan önce koşunun işaretlerini arar. Grafana yanıt vermezse koşu beklemez. Kampanya sayfasında işaretler "Kabul edilen (kişi / 5 sn)" panelinin üstündedir.
+- `scc_service_up{service}` ayakta olan container sayısıdır; soket yoksa verilmez. Sistem sayfasında "Servisler" panelindedir.
+- Koşunun olayları `campaign_id` ve `run_id` ile loglanır; kampanya sayfasının zaman çizelgesi onları da gösterir. İkisi de metrik etiketi olmaz.
+- Veritabanından okunan panellerin açıklamasında "`api` veya Postgres kapalıyken yenilenmez" yazar.

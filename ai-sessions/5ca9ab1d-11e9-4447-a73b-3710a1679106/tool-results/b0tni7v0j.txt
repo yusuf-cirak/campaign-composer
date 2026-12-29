@@ -1,0 +1,989 @@
+package scenario
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+const (
+	pingEvery = 15 * time.Second
+	// stateGap keeps several changes at the same moment from becoming several messages.
+	stateGap = 200 * time.Millisecond
+)
+
+// hosts are the names a page of this application can have. Another name that points to this computer
+// belongs to a foreign page (DNS rebinding).
+var hosts = []string{"localhost", "127.0.0.1", "web"}
+
+// errForbidden has no kind of its own in the domain: only the outermost layer refuses callers.
+var errForbidden = errors.New("scenario: foreign host or origin")
+
+type meta struct {
+	IsDockerAvailable bool   `json:"is_docker_available"`
+	Blocker           string `json:"blocker,omitzero"` // why no run can start now
+	GrafanaPort       int    `json:"grafana_port"`
+	// What the screen offers.
+	Promises   []string    `json:"promises"`    // of every run
+	AIPromises []string    `json:"ai_promises"` // instead of them, when the faults are the AI's
+	Faults     []faultMeta `json:"faults"`
+	Moments    []string    `json:"moments"` // of a worker's death
+	Workers    int         `json:"workers"` // as many can die
+	Presets    []Preset    `json:"presets"`
+}
+
+type faultMeta struct {
+	Kind      string           `json:"kind"`
+	Title     string           `json:"title"`
+	Channels  []domain.Channel `json:"channels"`
+	Durations []int            `json:"durations"` // in seconds; empty when a number of people is hit
+	Promises  []string         `json:"promises"`
+	// IsDeath: it needs Docker.
+	IsDeath bool `json:"is_death"`
+	IsOfAI  bool `json:"is_of_ai"`
+	// IsBlocking: nobody is accepted until it is over.
+	IsBlocking bool `json:"is_blocking"`
+}
+
+type summary struct {
+	ID        RunID      `json:"id"`
+	Preset    string     `json:"preset"`
+	Status    string     `json:"status"`
+	SeriesID  RunID      `json:"series_id,omitzero"`
+	Reason    string     `json:"reason,omitzero"`
+	Result    string     `json:"result,omitzero"` // of the worst promise
+	StartedAt time.Time  `json:"started_at"`
+	EndedAt   *time.Time `json:"ended_at"`
+}
+
+// listed is a row of the history. A series is one row that holds its runs.
+type listed struct {
+	summary
+	Total int       `json:"total,omitzero"`
+	Runs  []summary `json:"runs,omitzero"`
+}
+
+// state is everything about a run. The live stream sends exactly the same.
+type state struct {
+	summary
+	ServerTime time.Time          `json:"server_time"`
+	ZeroAt     *time.Time         `json:"zero_at"` // the times of the faults count from here
+	WaitingFor string             `json:"waiting_for,omitzero"`
+	CampaignID *domain.CampaignID `json:"campaign_id"` // only for the browser that started the run
+	Numbers    *numbers           `json:"numbers"`
+	Faults     []Fault            `json:"faults"`
+	Services   []container        `json:"services"`
+	Events     []Event            `json:"events"`
+	Promises   []verdict          `json:"promises"`
+}
+
+type beginRequest struct {
+	ID     RunID   `json:"id"`
+	Preset string  `json:"preset"`
+	Faults []Fault `json:"faults"`
+}
+
+// wish turns the request into a run. A preset brings its own faults.
+func (b beginRequest) wish() (start, error) {
+	if _, err := domain.ParseV7[runTag](b.ID.String()); err != nil {
+		return start{}, domain.ErrInvalidRequest
+	}
+	s := start{Run: b.ID, Preset: b.Preset, Faults: b.Faults}
+	if b.Preset == presetAll && len(b.Faults) == 0 {
+		return s, nil
+	}
+	if b.Preset != "" {
+		i := slices.IndexFunc(presets, func(p Preset) bool { return p.ID == b.Preset })
+		if i < 0 || len(b.Faults) > 0 {
+			return start{}, domain.ErrInvalidRequest
+		}
+		s.Faults = presets[i].Faults
+	}
+	return s, check(s.Faults)
+}
+
+func (r *Runner) handler() http.Handler {
+	mux := http.NewServeMux()
+	handle := func(pattern string, do func(http.ResponseWriter, *http.Request) error) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, request *http.Request) {
+			begin := time.Now()
+			err := do(w, request)
+			if err != nil {
+				r.refuse(w, err)
+			}
+			r.log.Info("http request", zap.String("route", pattern), zap.Bool("is_refused", err != nil),
+				zap.Duration("took", time.Since(begin)))
+		})
+	}
+	handle("GET /api/scenario/meta", r.handleMeta)
+	handle("GET /api/scenario/runs", r.handleRuns)
+	handle("POST /api/scenario/runs", r.handleBegin)
+	handle("GET /api/scenario/runs/{id}", r.handleRun)
+	handle("GET /api/scenario/runs/{id}/events", r.handleEvents)
+	handle("POST /api/scenario/runs/{id}/stop", r.handleStop)
+	handle("/", func(http.ResponseWriter, *http.Request) error { return domain.ErrNotFound })
+	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if !isOurs(request) {
+			r.refuse(w, errForbidden)
+			return
+		}
+		mux.ServeHTTP(w, request)
+	})
+}
+
+// isOurs lets only pages of this application in. A run breaks the running system, so an equal name in
+// Origin and Host is not enough: the name itself must be known.
+func isOurs(r *http.Request) bool {
+	host := r.Host
+	if name, _, err := net.SplitHostPort(host); err == nil {
+		host = name
+	}
+	if !slices.Contains(hosts, strings.ToLower(host)) {
+		return false
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true // browsers always send it with POST
+	}
+	parsed, err := url.Parse(origin)
+	return err == nil && strings.EqualFold(parsed.Host, r.Host)
+}
+
+// Serve answers until ctx ends. Open streams end with it.
+func (r *Runner) Serve(ctx context.Context) error {
+	return serve(ctx, r.cfg.HTTPAddr, r.handler())
+}
+
+func serve(ctx context.Context, addr string, handler http.Handler) error {
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+	if err != nil {
+		return fmt.Errorf("listening on %s: %w", addr, err)
+	}
+	server := &http.Server{
+		Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return ctx },
+	}
+	defer context.AfterFunc(ctx, func() { _ = server.Close() })()
+	if err := server.Serve(listener); ctx.Err() == nil {
+		return fmt.Errorf("serving http: %w", err)
+	}
+	return nil
+}
+
+// offers is the part of the answer that never changes.
+func offers() meta {
+	answer := meta{Moments: moments, Workers: mostWorkers, Presets: presets}
+	for _, p := range catalog {
+		answer.Promises = append(answer.Promises, p.name)
+	}
+	for _, p := range aiCatalog {
+		answer.AIPromises = append(answer.AIPromises, p.name)
+	}
+	for _, s := range specs {
+		offered := []int{}
+		if s.lasts {
+			offered = durations
+		}
+		if s.kind == apiDeath {
+			offered = durations[1:] // half a minute is for the end-to-end test only
+		}
+		answer.Faults = append(answer.Faults, faultMeta{
+			Kind: s.kind, Title: s.title, Channels: append([]domain.Channel{}, s.channels...), Durations: offered,
+			Promises: s.promises, IsDeath: s.service != "", IsOfAI: s.ofAI,
+			IsBlocking: s.blocks || s.kind == workerDeath || s.kind == postgresDeath,
+		})
+	}
+	return answer
+}
+
+func (r *Runner) handleMeta(w http.ResponseWriter, request *http.Request) error {
+	answer := offers()
+	answer.GrafanaPort, answer.IsDockerAvailable = r.cfg.GrafanaPort, r.hasDocker(request.Context())
+	var known *domain.Error
+	if err := r.blocker(request.Context()); errors.As(err, &known) {
+		answer.Blocker = known.Code
+	} else if err != nil {
+		return err
+	}
+	return writeJSON(w, answer)
+}
+
+func (r *Runner) handleRuns(w http.ResponseWriter, _ *http.Request) error {
+	list := []listed{}
+	for _, known := range r.all() {
+		if known.series == nil {
+			list = append(list, listed{summary: known.state(domain.OwnerID{}).summary})
+		}
+	}
+	for _, known := range r.allSeries() {
+		now := known.state(domain.OwnerID{})
+		list = append(list, listed{summary: now.summary, Total: now.Total, Runs: now.Runs})
+	}
+	slices.SortStableFunc(list, func(a, b listed) int { return b.StartedAt.Compare(a.StartedAt) })
+	return writeJSON(w, list)
+}
+
+func (r *Runner) handleBegin(w http.ResponseWriter, request *http.Request) error {
+	owner, hasOwner := ownerOf(request)
+	var body beginRequest
+	const maxBody = 16 << 10
+	err := json.UnmarshalRead(http.MaxBytesReader(w, request.Body, maxBody), &body, json.RejectUnknownMembers(true))
+	if err != nil || !hasOwner {
+		return domain.ErrInvalidRequest
+	}
+	wish, err := body.wish()
+	if err != nil {
+		return err
+	}
+	started, err := r.begin(request.Context(), wish, owner)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, started.view(owner))
+}
+
+func (r *Runner) handleRun(w http.ResponseWriter, request *http.Request) error {
+	known, owner, err := r.target(request)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, known.view(owner))
+}
+
+func (r *Runner) handleStop(w http.ResponseWriter, request *http.Request) error {
+	known, owner, err := r.target(request)
+	if err != nil {
+		return err
+	}
+	if err := known.stop(); err != nil {
+		return err
+	}
+	return writeJSON(w, known.view(owner))
+}
+
+// handleEvents starts with the whole state, so a screen that reconnects needs nothing else. It reads only
+// this process's memory: the services that a run kills cannot break it.
+func (r *Runner) handleEvents(w http.ResponseWriter, request *http.Request) error {
+	known, owner, err := r.target(request)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	stream := http.NewResponseController(w)
+	send := func(event string, body any) error {
+		const patience = 10 * time.Second // for a reader that does not read
+		if err := stream.SetWriteDeadline(time.Now().Add(patience)); err != nil {
+			return fmt.Errorf("writing a live update: %w", err)
+		}
+		_, _ = io.WriteString(w, "event: "+event+"\ndata: ")
+		if err := json.MarshalWrite(w, body); err != nil {
+			return fmt.Errorf("writing a live update: %w", err)
+		}
+		_, _ = io.WriteString(w, "\n\n")
+		return stream.Flush() // reports a reader that left
+	}
+	ping := time.NewTicker(pingEvery)
+	defer ping.Stop()
+	for {
+		changed := known.nextState()
+		if send("state", known.view(owner)) != nil {
+			return nil // the reader left
+		}
+		if pause(request.Context(), stateGap) != nil {
+			return nil
+		}
+	waiting:
+		for {
+			select {
+			case <-request.Context().Done():
+				return nil
+			case <-changed:
+				break waiting
+			case <-ping.C:
+				if send("ping", struct{}{}) != nil {
+					return nil
+				}
+			}
+		}
+	}
+}
+
+// target finds the run of the address. Every browser may see every run.
+func (r *Runner) target(request *http.Request) (playable, domain.OwnerID, error) {
+	owner, _ := ownerOf(request)
+	id, err := domain.ParseV7[runTag](request.PathValue("id"))
+	if err != nil {
+		return nil, owner, domain.ErrNotFound
+	}
+	known, err := r.find(id)
+	if err != nil {
+		return nil, owner, err
+	}
+	if past, isRun := known.(*run); isRun && past.visitor().IsZero() && past.isOver() && !owner.IsZero() {
+		// After a restart only the campaign knows who started the run. Without Postgres the link is missing.
+		if starter, isFound, err := r.database.owner(request.Context(), past.start.Campaign); err == nil && isFound {
+			past.setOwner(starter)
+		}
+	}
+	return known, owner, nil
+}
+
+func ownerOf(r *http.Request) (domain.OwnerID, bool) {
+	var id domain.OwnerID
+	cookie, err := r.Cookie(ownerCookie)
+	if err != nil || id.UnmarshalText([]byte(cookie.Value)) != nil {
+		return domain.OwnerID{}, false
+	}
+	return id, true
+}
+
+// nextState is closed at the next change.
+func (r *run) nextState() <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.changed
+}
+
+func (r *run) view(reader domain.OwnerID) any { return r.state(reader) }
+
+func (r *run) state(reader domain.OwnerID) state {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := state{
+		summary:    summary{ID: r.start.Run, Preset: r.start.Preset, SeriesID: r.start.Series, Status: running, StartedAt: r.began},
+		ServerTime: time.Now(), WaitingFor: r.waitingFor, Numbers: r.numbers,
+		Faults: append([]Fault{}, r.start.Faults...), Services: []container{}, Events: slices.Clone(r.events),
+		Promises: []verdict{},
+	}
+	if r.audit != nil {
+		s.Promises, s.Result = r.audit.Verdicts, worst(r.audit.Verdicts)
+	} else if r.end == nil {
+		s.Promises = promised(r.start.Faults)
+	}
+	if !r.zero.IsZero() {
+		s.ZeroAt = new(r.zero)
+	}
+	if !r.owner.IsZero() && r.owner == reader {
+		s.CampaignID = new(r.start.Campaign)
+	}
+	if r.containers != nil {
+		s.Services = r.containers.Containers
+	}
+	if r.end != nil {
+		s.Status, s.Reason, s.EndedAt, s.WaitingFor = r.end.Status, r.end.Reason, new(r.endedAt), ""
+	}
+	return s
+}
+
+var statusOf = map[domain.Kind]int{
+	domain.Invalid:       http.StatusBadRequest,
+	domain.NotFound:      http.StatusNotFound,
+	domain.Conflict:      http.StatusConflict,
+	domain.Unprocessable: http.StatusUnprocessableEntity,
+}
+
+// refuse is the only place that maps errors to HTTP. Unknown errors never show their text.
+func (r *Runner) refuse(w http.ResponseWriter, err error) {
+	status, code := http.StatusServiceUnavailable, "unavailable"
+	var known *domain.Error
+	switch {
+	case errors.Is(err, errForbidden):
+		status, code = http.StatusForbidden, "forbidden"
+	case errors.As(err, &known) && statusOf[known.Kind] != 0:
+		status, code = statusOf[known.Kind], known.Code
+	default:
+		r.log.Error("request failed", zap.Error(err))
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.MarshalWrite(w, map[string]string{"code": code})
+}
+
+func writeJSON(w http.ResponseWriter, body any) error {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.MarshalWrite(w, body) // the reader left
+	return nil
+}
+package scenario
+
+import (
+	"bytes"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"slices"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// journal keeps every run in a file of its own, one JSON line for each thing that happened. Postgres and
+// Valkey die during runs, so nothing about a run is kept there. The files hold no phone, email, name or
+// cookie: a person is only a delivery id.
+type journal struct{ dir *os.Root }
+
+const fileEnd = ".jsonl"
+
+func openJournal(path string) (*journal, error) {
+	dir, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, fmt.Errorf("opening the folder of the runs: %w", err)
+	}
+	return &journal{dir: dir}, nil
+}
+
+// entry is one line. Only the parts that it tells about are set.
+type entry struct {
+	At    time.Time `json:"at"`
+	Start *start    `json:"start,omitzero"`
+	// Todo is written before a step and Done after it. A step without Done is finished after a restart.
+	Todo string `json:"todo,omitzero"`
+	Done string `json:"done,omitzero"`
+	// Zero is the moment the times of the faults count from, and Boot the provider process of the run.
+	Zero    *time.Time `json:"zero,omitzero"`
+	Boot    string     `json:"boot,omitzero"`
+	Event   *Event     `json:"event,omitzero"`
+	Numbers *numbers   `json:"numbers,omitzero"`
+	// Consents are the changes since the last reading.
+	Consents *consentReading `json:"consents,omitzero"`
+	// Checks are times that the application planned and the run brought forward.
+	Checks   *checkReading `json:"checks,omitzero"`
+	Closings []closing     `json:"closings,omitzero"`
+	Deaths   []death       `json:"deaths,omitzero"`
+	Caught   *caught       `json:"caught,omitzero"`
+	// Unclear is a half batch that the application had to ask about.
+	Unclear *domain.BatchID `json:"unclear,omitzero"`
+	Call    *aiCall         `json:"call,omitzero"`
+	Audit   *audit          `json:"audit,omitzero"`
+	End     *ending         `json:"end,omitzero"`
+}
+
+type start struct {
+	Run      RunID             `json:"run"`
+	Campaign domain.CampaignID `json:"campaign"`
+	Preset   string            `json:"preset"`
+	Faults   []Fault           `json:"faults,omitzero"`
+	// Series is the one the run belongs to.
+	Series RunID `json:"series,omitzero"`
+}
+
+// audit is written before the cleaning up, which destroys the evidence.
+type audit struct {
+	Reason   string    `json:"reason,omitzero"` // why the run ended early
+	Verdicts []verdict `json:"verdicts"`
+}
+
+type ending struct {
+	Status string `json:"status"`
+	Reason string `json:"reason,omitzero"`
+}
+
+// load reads all runs, the newest first. A process that died while writing leaves half a line, which is
+// cut off: the next line would otherwise be glued to it and lost too.
+func (j *journal) load() ([][]entry, error) {
+	files, err := fs.Glob(j.dir.FS(), "*"+fileEnd)
+	if err != nil {
+		return nil, fmt.Errorf("listing the runs: %w", err)
+	}
+	var runs [][]entry
+	for _, name := range files {
+		raw, err := j.dir.ReadFile(name)
+		if err != nil {
+			return nil, fmt.Errorf("reading a run: %w", err)
+		}
+		if whole := bytes.LastIndexByte(raw, '\n') + 1; whole < len(raw) {
+			raw = raw[:whole]
+			if err := j.truncate(name, int64(whole)); err != nil {
+				return nil, err
+			}
+		}
+		var entries []entry
+		for line := range bytes.Lines(raw) {
+			var e entry
+			if json.Unmarshal(line, &e) == nil {
+				entries = append(entries, e)
+			}
+		}
+		if len(entries) == 0 || entries[0].Start == nil || entries[0].Start.Run.String()+fileEnd != name {
+			continue // it died before the run began
+		}
+		runs = append(runs, entries)
+	}
+	slices.SortFunc(runs, func(a, b []entry) int { return b[0].At.Compare(a[0].At) })
+	return runs, nil
+}
+
+func (j *journal) truncate(name string, size int64) error {
+	file, err := j.dir.OpenFile(name, os.O_WRONLY, 0)
+	if err != nil {
+		return fmt.Errorf("repairing a run: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	if err := file.Truncate(size); err != nil {
+		return fmt.Errorf("repairing a run: %w", err)
+	}
+	return nil
+}
+
+// add writes one line and returns once the disk has it.
+func (j *journal) add(run RunID, e entry) error {
+	line, err := json.Marshal(e)
+	if err != nil {
+		return fmt.Errorf("writing a run: %w", err)
+	}
+	const onlyOurs = 0o600
+	file, err := j.dir.OpenFile(run.String()+fileEnd, os.O_APPEND|os.O_CREATE|os.O_WRONLY, onlyOurs)
+	if err != nil {
+		return fmt.Errorf("writing a run: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	if _, err := file.Write(append(line, '\n')); err != nil {
+		return fmt.Errorf("writing a run: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		return fmt.Errorf("writing a run: %w", err)
+	}
+	return nil
+}
+
+func (j *journal) remove(run RunID) error {
+	if err := j.dir.Remove(run.String() + fileEnd); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("removing an old run: %w", err)
+	}
+	return nil
+}
+package scenario
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"sync"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+type runTag struct{}
+
+// RunID is made by the screen, so that a repeated request finds its own run.
+type RunID = domain.ID[runTag]
+
+// States of a run.
+const (
+	running  = "running"
+	finished = "finished"
+	stopped  = "stopped"
+)
+
+// What a run waits for.
+const (
+	waitCampaign = "campaign"
+	waitSending  = "sending"
+	waitResults  = "results"
+	waitAudit    = "audit"
+	waitCleanup  = "cleanup"
+)
+
+// Reasons why a run ended early.
+const (
+	endOwnerUnknown      = "owner_unknown" // the runner died before the campaign existed, and nobody asked again
+	endCampaignFailed    = "campaign_failed"
+	endCampaignLate      = "campaign_not_ready"
+	endProviderRestarted = "provider_restarted" // its records, the proof of the run, are gone
+	endTimeLimit         = "time_limit"
+	endFailed            = "failed"
+)
+
+// Steps that change something outside. Each of them may be repeated without a second effect.
+const (
+	stepOpenCampaign = "open_campaign"
+	stepSendPlan     = "send_plan"
+	stepLaunch       = "launch"
+	stepDeletePlan   = "delete_plan"
+	stepOpenServices = "open_services"
+	stepCancel       = "cancel_campaign"
+	stepStop         = "stop" // asked for by a person
+)
+
+const (
+	readEvery = time.Second
+	// readyTime is enough for two AI calls and their repeats.
+	readyTime = 5 * time.Minute
+	// ownerTime is how long a run without an owner waits for the screen to repeat its request.
+	ownerTime = time.Minute
+	// commandTime is how long a step is tried while a service is down.
+	commandTime = 6 * time.Minute
+)
+
+// Event is a turning point of a run.
+type Event struct {
+	At      time.Time      `json:"at"`
+	Source  string         `json:"source"` // runner, gate, provider or postgres
+	Kind    string         `json:"kind"`
+	Channel domain.Channel `json:"channel,omitzero"`
+	Service string         `json:"service,omitzero"`
+	Fault   string         `json:"fault,omitzero"`
+	Reason  string         `json:"reason,omitzero"` // why a channel waits
+	Until   *time.Time     `json:"until,omitzero"`
+	// Container and Job are what the event happened to.
+	Container string `json:"container,omitzero"`
+	Job       int64  `json:"job,omitzero"`
+}
+
+const (
+	sourceRunner   = "runner"
+	sourcePostgres = "postgres"
+)
+
+// Events that something looks for again.
+const (
+	eventReady        = "campaign_ready"
+	eventWaits        = "channel_waits"
+	eventChannelEnded = "channel_ended"
+	eventFaultStarted = "fault_started"
+	eventFaultEnded   = "fault_ended"
+	eventFirstEffect  = "first_effect"
+	eventAsked        = "asked"
+	eventResumed      = "resumed"
+	eventRunEnded     = "run_ended"
+
+	eventCancelled     = "channel_cancelled"
+	eventDied          = "service_died"
+	eventOpened        = "container_started"
+	eventServiceReady  = "service_ready"
+	eventInterrupted   = "job_interrupted"
+	eventRescued       = "job_rescued"
+	eventLeaderChanged = "leader_changed"
+
+	eventAIFailed = "ai_failed" // a person sees the error
+	eventRetried  = "retried"
+)
+
+// run is one scenario. Everything that has to survive a restart is an entry of its file.
+type run struct {
+	*Runner
+	series *series // nil for a run that was started alone
+
+	mu      sync.Mutex
+	start   start
+	began   time.Time
+	todo    []string
+	done    []string
+	zero    time.Time
+	boot    string
+	events  []Event
+	numbers *numbers
+	audit   *audit
+	end     *ending
+	endedAt time.Time
+	// The consents of the run's people: every change since the launch, and when they were read last.
+	consents     []consentChange
+	consentsAt   time.Time
+	consentGap   time.Duration
+	consentsKept time.Time // the last reading in the file
+	firstChecks  []firstCheck
+	checksAt     time.Time // until when messages without a result were looked for
+	closings     []closing
+	deaths       []death
+	catches      []caught
+	unclear      []domain.BatchID
+	calls        []aiCall
+	begunAt      map[string]time.Time // when a step was noted
+
+	// The rest is known only while this process lives.
+	isResumed  bool           // an earlier process began the run
+	owner      domain.OwnerID // never stored and never logged
+	campaign   snapshot
+	isBlind    bool   // the last look at Postgres failed
+	leader     string // the worker that leads River
+	provider   *providerStatus
+	providerAt time.Time
+	containers *gateStatus
+	waitingFor string
+	changed    chan struct{} // closed at the next change
+	ownerCame  chan struct{}
+	interrupt  context.CancelCauseFunc
+	telling    sync.Mutex
+	drawing    drawing
+}
+
+var errStopRequested = errors.New("scenario: a person stopped the run")
+
+// endError ends a run that cannot go on.
+type endError struct{ reason string }
+
+func (e *endError) Error() string { return "scenario: " + e.reason }
+
+func newRun(r *Runner, s start) *run {
+	return &run{Runner: r, start: s, begunAt: map[string]time.Time{}, changed: make(chan struct{}), ownerCame: make(chan struct{}, 1)}
+}
+
+// apply takes one entry over. The same entries give the same run after a restart.
+func (r *run) apply(e entry) {
+	switch {
+	case e.Start != nil:
+		r.start, r.began = *e.Start, e.At
+	case e.Todo != "":
+		r.todo = append(r.todo, e.Todo)
+		r.begunAt[e.Todo] = e.At
+	case e.Done != "":
+		r.done = append(r.done, e.Done)
+	case e.Event != nil:
+		r.events = append(r.events, *e.Event)
+	case e.Numbers != nil:
+		r.numbers = e.Numbers
+	case e.Consents != nil:
+		r.readConsents(e.Consents)
+		r.consentsKept = e.Consents.Through
+	case e.Checks != nil:
+		r.firstChecks, r.checksAt = append(r.firstChecks, e.Checks.Channels...), e.Checks.Through
+	case e.Closings != nil:
+		r.closings = append(r.closings, e.Closings...)
+	case e.Deaths != nil:
+		r.deaths = append(r.deaths, e.Deaths...)
+	case e.Caught != nil:
+		r.catches = append(r.catches, *e.Caught)
+	case e.Unclear != nil:
+		r.unclear = append(r.unclear, *e.Unclear)
+	case e.Call != nil:
+		r.calls = append(r.calls, *e.Call)
+	case e.Audit != nil:
+		r.audit = e.Audit
+	case e.End != nil:
+		r.end, r.endedAt = e.End, e.At
+	}
+	if e.Zero != nil {
+		r.zero, r.boot, r.consentsAt, r.checksAt = *e.Zero, e.Boot, *e.Zero, *e.Zero
+	}
+}
+
+// touch tells the open screens that something changed. The caller holds the lock.
+func (r *run) touch() {
+	close(r.changed)
+	r.changed = make(chan struct{})
+	if r.series != nil {
+		r.series.touch()
+	}
+}
+
+// write stores an entry first and believes it afterwards. The lock is held while the disk works, so the
+// file and the memory keep the same order.
+func (r *run) write(e entry) error {
+	e.At = time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.journal.add(r.start.Run, e); err != nil {
+		return err
+	}
+	r.apply(e)
+	r.touch()
+	return nil
+}
+
+func (r *run) happened(ctx context.Context, e Event) {
+	if e.At.IsZero() {
+		e.At = time.Now()
+	}
+	fields := []zap.Field{zap.String("source", e.Source)}
+	if e.Channel != "" {
+		fields = append(fields, zap.String("channel", string(e.Channel)))
+	}
+	if e.Service != "" {
+		fields = append(fields, zap.String("service", e.Service))
+	}
+	if e.Fault != "" {
+		fields = append(fields, zap.String("fault", e.Fault))
+		if i := slices.IndexFunc(r.start.Faults, func(f Fault) bool { return f.ID == e.Fault }); i >= 0 {
+			fields = append(fields, zap.String("fault_title", r.start.Faults[i].spec().title))
+		}
+	}
+	if e.Reason != "" {
+		fields = append(fields, zap.String("reason", e.Reason))
+	}
+	obs.Event(ctx, r.log, e.Kind, fields...)
+	if err := r.write(entry{Event: &e}); err != nil {
+		r.log.Error("event of a run not stored", obs.Ctx(ctx), zap.Error(err))
+	}
+}
+
+func (r *run) wait(what string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.waitingFor != what {
+		r.waitingFor = what
+		r.touch()
+	}
+}
+
+func (r *run) isOver() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.end != nil
+}
+
+func (r *run) has(step string) (isBegun, isDone bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Contains(r.todo, step), slices.Contains(r.done, step)
+}
+
+// step does something outside once. It writes what it is about to do first: without the note a restarted
+// runner would not know that it has to look, so nothing is done when the note cannot be stored.
+func (r *run) step(ctx context.Context, name string, do func(context.Context) error) error {
+	return r.stepWith(ctx, name, entry{}, do)
+}
+
+func (r *run) stepWith(ctx context.Context, name string, note entry, do func(context.Context) error) error {
+	isBegun, isDone := r.has(name)
+	if isDone {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	if !isBegun {
+		note.Todo = name
+		if err := r.insist(ctx, func(context.Context) error { return r.write(note) }); err != nil {
+			return err
+		}
+	}
+	if err := r.insist(ctx, do); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	return r.write(entry{Done: name})
+}
+
+// insist repeats until it works: services are down during a run on purpose. A command on its way is not
+// cut off when the run is stopped, because its effect would then be unknown.
+func (r *run) insist(ctx context.Context, do func(context.Context) error) error {
+	for end := time.Now().Add(commandTime); ; {
+		err := do(context.WithoutCancel(ctx))
+		var final *endError
+		if err == nil || errors.As(err, &final) || time.Now().After(end) {
+			return err
+		}
+		if err := pause(ctx, readEvery); err != nil {
+			return err
+		}
+	}
+}
+
+func pause(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case <-time.After(d):
+		return nil
+	}
+}
+
+// play runs from wherever the file ends to the end of the run. When the process stops it leaves the run
+// open, and the next process goes on.
+func (r *run) play(process context.Context) {
+	process = obs.With(process, obs.Campaign(r.start.Campaign), attribute.Stringer("run_id", r.start.Run))
+	ctx, interrupt := context.WithCancelCause(process)
+	defer interrupt(nil)
+	r.mu.Lock()
+	r.interrupt = interrupt
+	r.mu.Unlock()
+	if isAsked, _ := r.has(stepStop); isAsked {
+		interrupt(errStopRequested)
+	}
+	watching, stopWatching := context.WithCancel(process)
+	defer func() {
+		if process.Err() == nil {
+			r.drawLast(process) // after the watchers, which draw too
+		}
+	}()
+	var watchers sync.WaitGroup
+	defer watchers.Wait()
+	defer stopWatching()
+	for _, look := range []func(context.Context){r.lookAtDatabase, r.lookAtProvider, r.lookAtGate, r.lookAtConsents, r.bringChecksForward, r.lookAtWork, r.draw} {
+		watchers.Go(func() {
+			for look(watching); pause(watching, readEvery) == nil; {
+				look(watching)
+			}
+		})
+	}
+
+	end, err := r.outcome(ctx)
+	if process.Err() != nil {
+		return
+	}
+	if err != nil {
+		r.log.Error("the run could not go on", obs.Ctx(ctx), zap.Error(err))
+	}
+	r.wait(waitCleanup)
+	if err := r.cleanUp(process); err != nil {
+		if process.Err() != nil {
+			return
+		}
+		r.log.Error("the run could not be cleaned up", obs.Ctx(ctx), zap.Error(err))
+	}
+	r.finish(process, end)
+}
+
+// outcome plays the run to its end and judges it. The judgement is made once: the cleaning up changes what
+// it was made of.
+func (r *run) outcome(ctx context.Context) (ending, error) {
+	r.mu.Lock()
+	made := r.audit
+	r.mu.Unlock()
+	if made != nil {
+		return ending{Status: finished, Reason: made.Reason}, nil
+	}
+	err := r.perform(ctx)
+	next := audit{}
+	var early *endError
+	switch {
+	case errors.As(err, &early):
+		next.Reason, err = early.reason, nil
+	case err != nil && !errors.Is(err, errStopRequested):
+		next.Reason = endFailed
+	}
+	if !errors.Is(err, errStopRequested) {
+		next.Verdicts = r.judged(ctx, next.Reason)
+	}
+	if errors.Is(context.Cause(ctx), errStopRequested) {
+		return ending{Status: stopped}, nil // a stopped run promises nothing
+	}
+	if ctx.Err() != nil {
+		return ending{}, context.Cause(ctx)
+	}
+	return ending{Status: finished, Reason: next.Reason}, errors.Join(err, r.write(entry{Audit: &next}))
+}
+
+func (r *run) judged(ctx context.Context, reason string) []verdict {
+	isOfAI := isOfAI(r.start.Faults)
+	isJudgeable := reason == "" || reason == endTimeLimit || isOfAI && reason == endCampaignFailed
+	if !isJudgeable {
+		return nothingTested(r.start.Faults, reason)
+	}
+	r.wait(waitAudit)
+	var found *evidence
+	if err := r.insist(ctx, func(ctx context.Context) (err error) {
+		if isOfAI {
+			found, err = r.collectAI(ctx)

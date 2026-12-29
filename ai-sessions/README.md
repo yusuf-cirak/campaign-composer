@@ -6,7 +6,7 @@ Projenin 20 oturumunun ham kayıtları, Claude Code'un diske yazdığı JSONL bi
 - `<oturum>/subagents/`: o oturumun açtığı alt ajanlar
 - `<oturum>/tool-results/`: kayda sığmayan uzun araç çıktıları ve ekran görüntüleri
 
-Ham kayıttan yalnızca şunlar değiştirildi: kişisel email adresleri `[email]`, Windows kullanıcı adı `user`, süreli bir GitHub görsel jetonu `[token]` oldu. Örnek adresler (`example.com` gibi) olduğu gibi durur. 100 MB sınırını aşan bir oturum satır sınırından ikiye bölündü; `part1` ve `part2` arka arkaya eklenince tek dosya olur. Son oturum, dışa aktarıldığı ana kadardır.
+Ham kayıttan yalnızca şunlar değiştirildi: kişisel email adresleri `[email]`, Windows kullanıcı adı `user`, süreli bir GitHub görsel jetonu `[token]`, varsa API anahtarı `[key]` oldu. Örnek adresler (`example.com` gibi) olduğu gibi durur. 100 MB sınırını aşan bir oturum satır sınırından ikiye bölündü; `part1` ve `part2` arka arkaya eklenince tek dosya olur. Son oturum, dışa aktarıldığı ana kadardır.
 
 Saatler UTC'dir.
 
@@ -31,4 +31,4 @@ Saatler UTC'dir.
 | 2026-12-27 20:29 | 2026-12-27 21:33 | Run 1 contextini değiştiren Claude modeli | 1.4 MB | [335657d1](335657d1-6472-4274-a522-9eb6840faeb0.jsonl) |
 | 2026-12-27 21:51 | 2026-12-27 22:24 | Claude primary API key kullanımı | 1.1 MB | [10b7feeb](10b7feeb-a677-417c-a0d0-821a7e1dba6a.jsonl) |
 | 2026-12-28 19:47 | 2026-12-29 13:24 | Wayfinder decision map | 77.9 MB | [00e65d5c](00e65d5c-94fe-4616-8f3f-5d68cbc28ec5.jsonl) |
-| 2026-12-29 11:59 | 2026-12-29 14:59 | bu senaryo test kısımlarını make test'den çıkartsak iyi olur, onun için ayrı komut olsun.  | 12.5 MB | [5ca9ab1d](5ca9ab1d-11e9-4447-a73b-3710a1679106.jsonl) |
+| 2026-12-29 11:59 | 2026-12-29 23:01 | Son kontroller, yerel modelle eval, prompt injection ve senaryo kanıtları | 41.9 MB | [5ca9ab1d](5ca9ab1d-11e9-4447-a73b-3710a1679106.jsonl) |

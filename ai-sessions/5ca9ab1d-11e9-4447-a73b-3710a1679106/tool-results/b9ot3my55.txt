@@ -1,0 +1,1566 @@
+ir, arayüz kaç kişiye gideceğini gösterir.
+Mesajlar üretilir
+SMS ve email içeriği ekrana stream edilerek akar.
+İnsan onaylar
+Pazarlamacı önizler, gerekirse düzenler ve onaylar.
+Gönderilir
+Mesajlar kuyruk üzerinden mock provider'a gönderilir.
+Canlı izlenir
+Dashboard gönderim durumunu gösterir.
+Gerçek kimseye mesaj gitmez. Alıcılar senin oluşturacağın sahte kullanıcılardır, gönderim de senin yazacağın mock provider'a yapılır.
+
+Fonksiyonel gereksinimler
+Kitle
+Claude'un ürettiği segment kuralı backend'de doğrulanır; LLM çıktısı doğrudan SQL olarak çalıştırılmaz.
+İzni olmayan kullanıcıya o kanaldan mesaj gönderilmez.
+İçerik
+İçerik kanal limitlerine uymalı: SMS en fazla 160 karakter, email konusu en fazla 80 karakter.
+{{first_name}} gibi kişiselleştirme değişkenleri desteklenir.
+Gönderim
+Asenkron kuyruk, kanal başına saniyede en fazla 100 mesaj.
+Aynı kişiye aynı mesaj iki kez gitmez. Retry stratejisini sen tasarla.
+Takip
+Canlı gönderim durumu, metrics ve health check endpoint'leri.
+AI gereksinimleri
+Case'in en önemli kısmı. Claude'u çağırmak yeterli değil; çıktısını güvenilir hale getirmeni bekliyoruz.
+
+Doğrulama: Claude'un çıktısı yapılandırılmış (JSON) olmalı ve backend'de kontrol edilmeli.
+Test edilebilirlik: testler gerçek API key olmadan, mock bir LLM ile çalışmalı.
+Kaynaklar
+Claude API key: Uygulama key'i .env dosyasındaki ANTHROPIC_API_KEY değişkeninden okumalı; repoya bir .env.example ekle. Geliştirme sırasında mock bir LLM ile çalışabilir, gerçek modelle denemek istersen Claude Console'dan kendi API key'ini alabilirsin.
+
+Aşağıdakileri de kendin hazırlayacaksın:
+
+Sahte kullanıcı verisi: birkaç bin kullanıcılık bir seed. Hangi alanlara ihtiyaç olduğuna (ad, email, telefon, şehir, alışveriş geçmişi, kanal izinleri gibi) sen karar ver.
+Mock SMS/email provider: gerçek bir servisi taklit eden basit bir servis. Retry ve rate limit mantığını gerçekten test edebilmek için zaman zaman hata, gecikme ve 429 döndürmeli.
+Teknoloji
+Frontend Vue.js, backend Go veya PHP. Veritabanı, kuyruk ve kütüphaneler senin seçimin.
+
+Teslim edilecekler
+GitHub veya GitLab repository
+docker compose up ile tek komutla kurulum (seed verisi ve mock provider dahil)
+make test ile çalışan testler
+README.md: kurulum ve kısa mimari özeti
+DECISIONS.md: önemli kararların ve nedenleri
+ai-sessions/: Claude session export'ların (aşağıya bakın)
+Kapsam notu: Her şeyi yapmak yerine çekirdek akışı sağlam yapmanı tercih ederiz. Yetiştiremediklerini README'de belirtmen yeterli.
+Bonus (isteğe bağlı)
+Zamanlanmış gönderim
+A/B varyantları
+Kullanıcının diline göre içerik
+CI pipeline
+</pasted_content id="44ef">
+
+bunları fazlasıyla karşıladığımızı düşünüyorum. bir eksiğimiz var mı bonuslar haricinde ana akışta problem?
+
+var specs = []spec{
+	{kind: rateLimited, title: "429, yavaşla", channels: onBoth, lasts: true, ofProvider: true, answers: true, blocks: true,
+		promises: []string{promiseNobodyFailed, promiseWaitsAsAsked}},
+	{kind: unavailable, title: "503, hizmet yok", channels: onBoth, lasts: true, ofProvider: true, answers: true, blocks: true,
+		promises: []string{promiseNobodyFailed, promiseResumes}},
+	{kind: serverError, title: "500, belirsiz hata", channels: onBoth, lasts: true, ofProvider: true, answers: true, blocks: true,
+		promises: []string{promiseNobodyFailed, promiseResumes}},
+	{kind: unreachable, title: "Provider'a ulaşılamama", lasts: true, ofProvider: true, blocks: true, losesResults: true,
+		promises: []string{promiseNobodyFailed, promiseResumes}},
+	{kind: unauthorized, title: "401, anahtar reddi", channels: onBoth, lasts: true, ofProvider: true, answers: true, blocks: true,
+		promises: []string{promiseNobodyFailed, promiseWaitsOpenly, promiseResumes}},
+	{kind: unclearRefusal, title: "Anlaşılmayan ret", channels: onBoth, lasts: true, ofProvider: true, answers: true, blocks: true,
+		promises: []string{promiseNobodyFailed, promiseWaitsOpenly, promiseResumes}},
+	{kind: noReply, title: "Alıp yanıt vermeme", channels: onBoth, lasts: true, ofProvider: true, answers: true,
+		promises: []string{promiseFoundByAsking}},
+	{kind: tooLate, title: "Çok geç işleme", channels: onBoth, lasts: true, ofProvider: true, answers: true,
+		promises: []string{promiseAtMostThree}},
+	{kind: refusedPeople, title: "Bazı kişileri reddetme", channels: onBoth, ofProvider: true, answers: true,
+		promises: []string{promiseOnlyTheyFail}},
+	{kind: refusedCampaign, title: "Kampanyayı reddetme", channels: onBoth, ofProvider: true, answers: true, blocks: true, closes: true,
+		promises: []string{promiseOnlyThisChannel}},
+	{kind: refusedText, title: "Metnin herkeste reddi", channels: onBoth, ofProvider: true, closes: true,
+		promises: []string{promiseOnlyThisChannel}},
+	{kind: phoneOff, title: "Telefon kapalı", channels: onSMS, ofProvider: true,
+		promises: []string{promiseSpacedRetries}},
+	{kind: landline, title: "Sabit hat", channels: onSMS, ofProvider: true,
+		promises: []string{promiseNotRepeated}},
+	{kind: stopReply, title: "STOP yanıtı", channels: onSMS, ofProvider: true,
+		promises: []string{promiseConsentCloses}},
+	{kind: spam, title: "Spam şikâyeti", channels: onEmail, ofProvider: true,
+		promises: []string{promiseConsentCloses}},
+	{kind: unknownError, title: "Tanınmayan hata", channels: onBoth, ofProvider: true,
+		promises: []string{promiseWaitsAMinute}},
+	{kind: webhookLate, title: "Webhook geç geliyor", channels: onBoth, lasts: true, ofProvider: true,
+		promises: []string{promiseCountedOnce}},
+	{kind: webhookTwice, title: "Webhook çift geliyor", channels: onBoth, lasts: true, ofProvider: true,
+		promises: []string{promiseCountedOnce}},
+	{kind: webhookShuffled, title: "Webhook sırasız geliyor", channels: onEmail, lasts: true, ofProvider: true,
+		promises: []string{promiseCountedOnce}},
+	{kind: webhookLost, title: "Webhook hiç gelmiyor", channels: onBoth, lasts: true, ofProvider: true, losesResults: true,
+		promises: []string{promiseResultsFound}},
+	{kind: consentClosed, title: "İzin kapanması", channels: onBoth,
+		promises: []string{promiseClosingStops}},
+	{kind: workerDeath, title: "worker ölümü", channels: onBoth, lasts: true, service: "worker", promises: []string{promiseGoesOn}},
+	{kind: apiDeath, title: "api ölümü", lasts: true, service: "api", promises: []string{promiseMissedFound, promiseNeverStops}},
+	{kind: valkeyDeath, title: "Valkey ölümü", lasts: true, service: serviceValkey, promises: []string{promiseNeverStops}},
+	{kind: postgresDeath, title: "Postgres ölümü", lasts: true, service: "postgres", promises: []string{promiseGoesOn}},
+	{kind: aiError, title: "AI hatası", ofAI: true, promises: []string{promiseErrorShown, promiseRetryWorks}},
+	{kind: aiSilence, title: "AI yanıt vermiyor", ofAI: true, promises: []string{promiseErrorShown, promiseNotByItself, promiseRetryWorks}},
+	{kind: aiBroken, title: "AI bozuk yanıt", ofAI: true, promises: []string{promiseCorrectedOnce}},
+	{kind: aiWorkerDeath, title: "AI yazarken worker ölümü", ofAI: true, service: "worker", promises: []string{promiseWritingAgain}},
+}
+
+func specOf(kind string) (spec, bool) {
+	i := slices.IndexFunc(specs, func(s spec) bool { return s.kind == kind })
+	if i < 0 {
+		return spec{}, false
+	}
+	return specs[i], true
+}
+
+func (f Fault) spec() spec {
+	s, _ := specOf(f.Kind)
+	switch f.Moment {
+	case "":
+	case momentCancelling:
+		s.closes, s.promises = true, []string{promiseCancelStops, promiseGoesOn}
+	default:
+		s.promises = []string{promiseHalfBatch, promiseGoesOn}
+	}
+	return s
+}
+
+// shares tells whether both happen on one channel. A fault that names none is on both.
+func (f Fault) shares(other Fault) bool {
+	return f.Channel == "" || other.Channel == "" || f.Channel == other.Channel
+}
+
+// hits tells whether the fault is on this channel.
+func (f Fault) hits(channel domain.Channel) bool { return f.Channel == "" || f.Channel == channel }
+
+// Reasons why faults cannot be chosen together. The screen shows the same ones.
+const (
+	conflictSameTwice   = "same_fault_twice"
+	conflictUnreachable = "unreachable_with_answer"
+	conflictTwoClosers  = "channel_closed_twice"
+	conflictLostWebhook = "webhook_lost_with_other"
+	conflictTwoDeaths   = "workers_killed_twice"
+	conflictNoRequest   = "moment_needs_acceptance"
+	conflictNoPostgres  = "moment_needs_postgres"
+	conflictTwoAI       = "ai_faults_twice"
+	conflictAISending   = "ai_with_sending"
+)
+
+// conflict tells why two faults cannot be in one run, or "". It must not matter which one comes first.
+func conflict(a, b Fault) string {
+	if reason := oneWayConflict(a, b); reason != "" {
+		return reason
+	}
+	return oneWayConflict(b, a)
+}
+
+func oneWayConflict(a, b Fault) string {
+	startsDuring := Fault{At: b.At, Seconds: 1}.overlaps(a)
+	switch {
+	case a.spec().ofAI && b.spec().ofAI:
+		return conflictTwoAI
+	case a.spec().ofAI && (b.spec().service == "" || b.Moment != ""):
+		return conflictAISending
+	case a.Kind == aiWorkerDeath && b.Kind == workerDeath:
+		return conflictTwoDeaths
+	case a.Kind == workerDeath && b.Kind == workerDeath && a.overlaps(b):
+		return conflictTwoDeaths
+	case a.Kind == postgresDeath && b.Moment != "" && startsDuring:
+		return conflictNoPostgres
+	}
+	if !a.shares(b) {
+		return ""
+	}
+	switch {
+	case a.Kind == b.Kind && a.overlaps(b):
+		return conflictSameTwice
+	case a.Kind == unreachable && b.spec().answers && a.overlaps(b):
+		return conflictUnreachable
+	case a.spec().closes && b.spec().closes:
+		return conflictTwoClosers
+	case a.Kind == webhookLost && slices.Contains([]string{webhookLate, webhookTwice, webhookShuffled}, b.Kind):
+		return conflictLostWebhook
+	case a.spec().blocks && (b.Moment == momentAccepted || b.Moment == momentAnswered) && startsDuring:
+		return conflictNoRequest
+	}
+	return ""
+}
+
+const (
+	mostFaults  = 20
+	mostWorkers = 3
+	latestAt    = 300 // seconds: the campaign is over by then
+)
+
+// durations are the seconds that a fault may last.
+var durations = []int{halfMinute, minute, fiveMinutes}
+
+var faultID = regexp.MustCompile(`^[a-z0-9_-]{1,40}$`)
+
+// check refuses faults that nobody could judge.
+func check(faults []Fault) error {
+	refused := func(code string) error { return &domain.Error{Kind: domain.Unprocessable, Code: code} }
+	if len(faults) > mostFaults {
+		return refused("too_many_faults")
+	}
+	seen := map[string]bool{}
+	for i, f := range faults {
+		s, isKnown := specOf(f.Kind)
+		hasChannel := len(s.channels) == 0 && f.Channel == "" || slices.Contains(s.channels, f.Channel)
+		hasMoment, hasCount := f.Moment == "", f.Count == 0
+		if f.Kind == workerDeath {
+			// A moment belongs to the work of one channel.
+			hasChannel = (f.Moment == "") == (f.Channel == "") && (f.Channel == "" || hasChannel)
+			hasMoment = f.Moment == "" || slices.Contains(moments, f.Moment)
+			hasCount = f.Count >= 1 && f.Count <= mostWorkers
+		}
+		hasDuration := !s.lasts && f.Seconds == 0 || s.lasts && slices.Contains(durations, f.Seconds)
+		switch {
+		case !faultID.MatchString(f.ID) || seen[f.ID]:
+			return domain.ErrInvalidRequest
+		case !isKnown:
+			return refused("unknown_fault")
+		case !hasChannel:
+			return refused("fault_not_on_channel")
+		case !hasDuration:
+			return refused("duration_not_allowed")
+		case f.At < 0 || f.At > latestAt || s.ofAI && f.At > 0:
+			return refused("start_not_allowed")
+		case !hasMoment:
+			return refused("moment_not_allowed")
+		case !hasCount:
+			return refused("count_not_allowed")
+		}
+		seen[f.ID] = true
+		for _, other := range faults[:i] {
+			if reason := conflict(f, other); reason != "" {
+				return refused(reason)
+			}
+		}
+	}
+	return nil
+}
+
+// lastEnd is when the last fault is over by the plan. A moment may take a while to come.
+func lastEnd(faults []Fault, zero time.Time) time.Time {
+	last := zero
+	for _, f := range faults {
+		end := f.ends(zero)
+		if f.Moment != "" {
+			end = end.Add(catchTime)
+		}
+		if end.After(last) {
+			last = end
+		}
+	}
+	return last
+}
+
+// isClosing tells whether a fault of the run ends this channel early. Nobody expects it to go on then.
+func isClosing(faults []Fault, channel domain.Channel) bool {
+	return slices.ContainsFunc(faults, func(f Fault) bool { return f.spec().closes && f.hits(channel) })
+}
+
+// providerFaults are those the provider makes. One without a duration stays until the plan ends.
+func providerFaults(faults []Fault, zero, planEnd time.Time) []providerFault {
+	list := []providerFault{}
+	for _, f := range faults {
+		if kind := holdKinds[f.Moment]; kind != "" {
+			list = append(list, providerFault{ID: f.ID, Channel: string(f.Channel), Kind: kind,
+				StartsAt: f.starts(zero), EndsAt: f.starts(zero).Add(catchTime)})
+			continue
+		}
+		if !f.spec().ofProvider {
+			continue
+		}
+		end := planEnd
+		if f.Seconds > 0 {
+			end = f.ends(zero)
+		}
+		list = append(list, providerFault{ID: f.ID, Channel: string(f.Channel), Kind: f.Kind, StartsAt: f.starts(zero), EndsAt: end})
+	}
+	return list
+}
+package scenario
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"sync"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/application/composer"
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+type runTag struct{}
+
+// RunID is made by the screen, so that a repeated request finds its own run.
+type RunID = domain.ID[runTag]
+
+// States of a run.
+const (
+	running  = "running"
+	finished = "finished"
+	stopped  = "stopped"
+)
+
+// What a run waits for.
+const (
+	waitCampaign = "campaign"
+	waitSending  = "sending"
+	waitResults  = "results"
+	waitAudit    = "audit"
+	waitCleanup  = "cleanup"
+)
+
+// Reasons why a run ended early.
+const (
+	endOwnerUnknown      = "owner_unknown" // the runner died before the campaign existed, and nobody asked again
+	endCampaignFailed    = "campaign_failed"
+	endCampaignLate      = "campaign_not_ready"
+	endProviderRestarted = "provider_restarted" // its records, the proof of the run, are gone
+	endTimeLimit         = "time_limit"
+	endFailed            = "failed"
+)
+
+// Steps that change something outside. Each of them may be repeated without a second effect.
+const (
+	stepOpenCampaign = "open_campaign"
+	stepSendPlan     = "send_plan"
+	stepLaunch       = "launch"
+	stepDeletePlan   = "delete_plan"
+	stepOpenServices = "open_services"
+	stepCancel       = "cancel_campaign"
+	stepStop         = "stop" // asked for by a person
+)
+
+const (
+	readEvery = time.Second
+	// readyTime is enough for two AI calls and their repeats.
+	readyTime = 5 * time.Minute
+	// ownerTime is how long a run without an owner waits for the screen to repeat its request.
+	ownerTime = time.Minute
+	// commandTime is how long a step is tried while a service is down.
+	commandTime = 6 * time.Minute
+)
+
+// Event is a turning point of a run.
+type Event struct {
+	At      time.Time      `json:"at"`
+	Source  string         `json:"source"` // runner, gate, provider or postgres
+	Kind    string         `json:"kind"`
+	Channel domain.Channel `json:"channel,omitzero"`
+	Service string         `json:"service,omitzero"`
+	Fault   string         `json:"fault,omitzero"`
+	Reason  string         `json:"reason,omitzero"` // why a channel waits
+	Until   *time.Time     `json:"until,omitzero"`
+	// Container and Job are what the event happened to.
+	Container string `json:"container,omitzero"`
+	Job       int64  `json:"job,omitzero"`
+}
+
+const (
+	sourceRunner   = "runner"
+	sourcePostgres = "postgres"
+)
+
+// Events that something looks for again.
+const (
+	eventReady        = "campaign_ready"
+	eventWaits        = "channel_waits"
+	eventChannelEnded = "channel_ended"
+	eventFaultStarted = "fault_started"
+	eventFaultEnded   = "fault_ended"
+	eventFirstEffect  = "first_effect"
+	eventAsked        = "asked"
+	eventResumed      = "resumed"
+	eventRunEnded     = "run_ended"
+
+	eventCancelled     = "channel_cancelled"
+	eventDied          = "service_died"
+	eventOpened        = "container_started"
+	eventServiceReady  = "service_ready"
+	eventInterrupted   = "job_interrupted"
+	eventRescued       = "job_rescued"
+	eventLeaderChanged = "leader_changed"
+
+	eventAIFailed = "ai_failed" // a person sees the error
+	eventRetried  = "retried"
+)
+
+// run is one scenario. Everything that has to survive a restart is an entry of its file.
+type run struct {
+	*Runner
+	series *series // nil for a run that was started alone
+
+	mu      sync.Mutex
+	start   start
+	began   time.Time
+	todo    []string
+	done    []string
+	zero    time.Time
+	boot    string
+	events  []Event
+	numbers *numbers
+	audit   *audit
+	end     *ending
+	endedAt time.Time
+	// The consents of the run's people: every change since the launch, and when they were read last.
+	consents     []consentChange
+	consentsAt   time.Time
+	consentGap   time.Duration
+	consentsKept time.Time // the last reading in the file
+	firstChecks  []firstCheck
+	checksAt     time.Time // until when messages without a result were looked for
+	closings     []closing
+	deaths       []death
+	catches      []caught
+	unclear      []domain.BatchID
+	calls        []aiCall
+	begunAt      map[string]time.Time // when a step was noted
+
+	// The rest is known only while this process lives.
+	isResumed  bool           // an earlier process began the run
+	owner      domain.OwnerID // never stored and never logged
+	campaign   snapshot
+	isBlind    bool   // the last look at Postgres failed
+	leader     string // the worker that leads River
+	provider   *providerStatus
+	providerAt time.Time
+	containers *gateStatus
+	waitingFor string
+	changed    chan struct{} // closed at the next change
+	ownerCame  chan struct{}
+	interrupt  context.CancelCauseFunc
+	telling    sync.Mutex
+	drawing    drawing
+}
+
+var errStopRequested = errors.New("scenario: a person stopped the run")
+
+// endError ends a run that cannot go on.
+type endError struct{ reason string }
+
+func (e *endError) Error() string { return "scenario: " + e.reason }
+
+func newRun(r *Runner, s start) *run {
+	return &run{Runner: r, start: s, begunAt: map[string]time.Time{}, changed: make(chan struct{}), ownerCame: make(chan struct{}, 1)}
+}
+
+// apply takes one entry over. The same entries give the same run after a restart.
+func (r *run) apply(e entry) {
+	switch {
+	case e.Start != nil:
+		r.start, r.began = *e.Start, e.At
+	case e.Todo != "":
+		r.todo = append(r.todo, e.Todo)
+		r.begunAt[e.Todo] = e.At
+	case e.Done != "":
+		r.done = append(r.done, e.Done)
+	case e.Event != nil:
+		r.events = append(r.events, *e.Event)
+	case e.Numbers != nil:
+		r.numbers = e.Numbers
+	case e.Consents != nil:
+		r.readConsents(e.Consents)
+		r.consentsKept = e.Consents.Through
+	case e.Checks != nil:
+		r.firstChecks, r.checksAt = append(r.firstChecks, e.Checks.Channels...), e.Checks.Through
+	case e.Closings != nil:
+		r.closings = append(r.closings, e.Closings...)
+	case e.Deaths != nil:
+		r.deaths = append(r.deaths, e.Deaths...)
+	case e.Caught != nil:
+		r.catches = append(r.catches, *e.Caught)
+	case e.Unclear != nil:
+		r.unclear = append(r.unclear, *e.Unclear)
+	case e.Call != nil:
+		r.calls = append(r.calls, *e.Call)
+	case e.Audit != nil:
+		r.audit = e.Audit
+	case e.End != nil:
+		r.end, r.endedAt = e.End, e.At
+	}
+	if e.Zero != nil {
+		r.zero, r.boot, r.consentsAt, r.checksAt = *e.Zero, e.Boot, *e.Zero, *e.Zero
+	}
+}
+
+// touch tells the open screens that something changed. The caller holds the lock.
+func (r *run) touch() {
+	close(r.changed)
+	r.changed = make(chan struct{})
+	if r.series != nil {
+		r.series.touch()
+	}
+}
+
+// write stores an entry first and believes it afterwards. The lock is held while the disk works, so the
+// file and the memory keep the same order.
+func (r *run) write(e entry) error {
+	e.At = time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.journal.add(r.start.Run, e); err != nil {
+		return err
+	}
+	r.apply(e)
+	r.touch()
+	return nil
+}
+
+func (r *run) happened(ctx context.Context, e Event) {
+	if e.At.IsZero() {
+		e.At = time.Now()
+	}
+	fields := []zap.Field{zap.String("source", e.Source)}
+	if e.Channel != "" {
+		fields = append(fields, zap.String("channel", string(e.Channel)))
+	}
+	if e.Service != "" {
+		fields = append(fields, zap.String("service", e.Service))
+	}
+	if e.Fault != "" {
+		fields = append(fields, zap.String("fault", e.Fault))
+		if i := slices.IndexFunc(r.start.Faults, func(f Fault) bool { return f.ID == e.Fault }); i >= 0 {
+			fields = append(fields, zap.String("fault_title", r.start.Faults[i].spec().title))
+		}
+	}
+	if e.Reason != "" {
+		fields = append(fields, zap.String("reason", e.Reason))
+	}
+	obs.Event(ctx, r.log, e.Kind, fields...)
+	if err := r.write(entry{Event: &e}); err != nil {
+		r.log.Error("event of a run not stored", obs.Ctx(ctx), zap.Error(err))
+	}
+}
+
+func (r *run) wait(what string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.waitingFor != what {
+		r.waitingFor = what
+		r.touch()
+	}
+}
+
+func (r *run) isOver() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.end != nil
+}
+
+func (r *run) has(step string) (isBegun, isDone bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Contains(r.todo, step), slices.Contains(r.done, step)
+}
+
+// step does something outside once. It writes what it is about to do first: without the note a restarted
+// runner would not know that it has to look, so nothing is done when the note cannot be stored.
+func (r *run) step(ctx context.Context, name string, do func(context.Context) error) error {
+	return r.stepWith(ctx, name, entry{}, do)
+}
+
+func (r *run) stepWith(ctx context.Context, name string, note entry, do func(context.Context) error) error {
+	isBegun, isDone := r.has(name)
+	if isDone {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	if !isBegun {
+		note.Todo = name
+		if err := r.insist(ctx, func(context.Context) error { return r.write(note) }); err != nil {
+			return err
+		}
+	}
+	if err := r.insist(ctx, do); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	return r.write(entry{Done: name})
+}
+
+// insist repeats until it works: services are down during a run on purpose. A command on its way is not
+// cut off when the run is stopped, because its effect would then be unknown.
+func (r *run) insist(ctx context.Context, do func(context.Context) error) error {
+	for end := time.Now().Add(commandTime); ; {
+		err := do(context.WithoutCancel(ctx))
+		var final *endError
+		if err == nil || errors.As(err, &final) || time.Now().After(end) {
+			return err
+		}
+		if err := pause(ctx, readEvery); err != nil {
+			return err
+		}
+	}
+}
+
+func pause(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case <-time.After(d):
+		return nil
+	}
+}
+
+// play runs from wherever the file ends to the end of the run. When the process stops it leaves the run
+// open, and the next process goes on.
+func (r *run) play(process context.Context) {
+	process = obs.With(process, obs.Campaign(r.start.Campaign), attribute.Stringer("run_id", r.start.Run))
+	ctx, interrupt := context.WithCancelCause(process)
+	defer interrupt(nil)
+	r.mu.Lock()
+	r.interrupt = interrupt
+	r.mu.Unlock()
+	if isAsked, _ := r.has(stepStop); isAsked {
+		interrupt(errStopRequested)
+	}
+	watching, stopWatching := context.WithCancel(process)
+	defer func() {
+		if process.Err() == nil {
+			r.drawLast(process) // after the watchers, which draw too
+		}
+	}()
+	var watchers sync.WaitGroup
+	defer watchers.Wait()
+	defer stopWatching()
+	for _, look := range []func(context.Context){r.lookAtDatabase, r.lookAtProvider, r.lookAtGate, r.lookAtConsents, r.bringChecksForward, r.lookAtWork, r.draw} {
+		watchers.Go(func() {
+			for look(watching); pause(watching, readEvery) == nil; {
+				look(watching)
+			}
+		})
+	}
+
+	end, err := r.outcome(ctx)
+	if process.Err() != nil {
+		return
+	}
+	if err != nil {
+		r.log.Error("the run could not go on", obs.Ctx(ctx), zap.Error(err))
+	}
+	r.wait(waitCleanup)
+	if err := r.cleanUp(process); err != nil {
+		if process.Err() != nil {
+			return
+		}
+		r.log.Error("the run could not be cleaned up", obs.Ctx(ctx), zap.Error(err))
+	}
+	r.finish(process, end)
+}
+
+// outcome plays the run to its end and judges it. The judgement is made once: the cleaning up changes what
+// it was made of.
+func (r *run) outcome(ctx context.Context) (ending, error) {
+	r.mu.Lock()
+	made := r.audit
+	r.mu.Unlock()
+	if made != nil {
+		return ending{Status: finished, Reason: made.Reason}, nil
+	}
+	err := r.perform(ctx)
+	next := audit{}
+	var early *endError
+	switch {
+	case errors.As(err, &early):
+		next.Reason, err = early.reason, nil
+	case err != nil && !errors.Is(err, errStopRequested):
+		next.Reason = endFailed
+	}
+	if !errors.Is(err, errStopRequested) {
+		next.Verdicts, next.Received = r.judged(ctx, next.Reason)
+	}
+	if errors.Is(context.Cause(ctx), errStopRequested) {
+		return ending{Status: stopped}, nil // a stopped run promises nothing
+	}
+	if ctx.Err() != nil {
+		return ending{}, context.Cause(ctx)
+	}
+	return ending{Status: finished, Reason: next.Reason}, errors.Join(err, r.write(entry{Audit: &next}))
+}
+
+func (r *run) judged(ctx context.Context, reason string) ([]verdict, []received) {
+	isOfAI := isOfAI(r.start.Faults)
+	isJudgeable := reason == "" || reason == endTimeLimit || isOfAI && reason == endCampaignFailed
+	if !isJudgeable {
+		return nothingTested(r.start.Faults, reason), nil
+	}
+	r.wait(waitAudit)
+	var found *evidence
+	if err := r.insist(ctx, func(ctx context.Context) (err error) {
+		if isOfAI {
+			found, err = r.collectAI(ctx)
+		} else {
+			found, err = r.collect(ctx)
+		}
+		return err
+	}); err != nil {
+		if ctx.Err() == nil {
+			r.log.Error("the evidence of a run is not readable", obs.Ctx(ctx), zap.Error(err))
+		}
+		return nothingTested(r.start.Faults, untestedNoEvidence), nil
+	}
+	list := judge(found)
+	r.happened(ctx, Event{Source: sourceRunner, Kind: "promises_checked"})
+	r.logProof(ctx, list)
+	return list, found.receivedBy()
+}
+
+// logProof writes one line for each group, with the people in it, so that a judgement can be followed from
+// the log to the messages of a person.
+func (r *run) logProof(ctx context.Context, list []verdict) {
+	for _, v := range list {
+		log := r.log.With(zap.String("promise", v.Promise), zap.String("fault", v.Fault), zap.String("result", v.Result))
+		log.Info("promise judged", obs.Ctx(ctx), zap.String("reason", v.Reason), zap.Int("checked", v.Checked),
+			zap.Int("broken", v.Broken), zap.Int("known", v.Known), zap.Int("undecided", v.Undecided))
+		for _, g := range v.Groups {
+			log.Info("proof of a promise", obs.Ctx(ctx), zap.String("group", g.Name), zap.String("meaning", g.Result),
+				zap.Int("count", g.Count), zap.String("delivery_ids", g.ids()))
+		}
+	}
+}
+
+func (r *run) finish(ctx context.Context, end ending) {
+	r.mu.Lock()
+	last := &numbers{ReadAt: r.campaign.at, Channels: r.campaign.channels}
+	r.mu.Unlock()
+	if len(last.Channels) > 0 {
+		if err := r.write(entry{Numbers: last}); err != nil {
+			r.log.Error("numbers of a run not stored", obs.Ctx(ctx), zap.Error(err))
+		}
+	}
+	if len(r.eventsOf(eventRunEnded)) == 0 {
+		r.happened(ctx, Event{Source: sourceRunner, Kind: eventRunEnded})
+	}
+	// Without its last line the run would start again with the next process, so this one is insisted on.
+	if err := r.insist(ctx, func(context.Context) error { return r.write(entry{End: &end}) }); err != nil {
+		r.log.Error("end of a run not stored", obs.Ctx(ctx), zap.Error(err))
+		if ctx.Err() == nil {
+			r.mu.Lock()
+			r.apply(entry{At: time.Now(), End: &end}) // otherwise no other run could start
+			r.touch()
+			r.mu.Unlock()
+		}
+	}
+}
+
+func (r *run) perform(ctx context.Context) error {
+	// A series goes on without Docker. The runs that need it are untested then.
+	isOpened, _ := r.has(stepOpenCampaign)
+	if r.series != nil && !isOpened && needsDocker(r.start.Faults) && !r.hasDocker(ctx) {
+		return &endError{errNoDocker.Code}
+	}
+	r.wait(waitCampaign)
+	if err := r.openCampaign(ctx); err != nil {
+		return err
+	}
+	if isOfAI(r.start.Faults) {
+		return r.performAI(ctx)
+	}
+	if err := r.untilReady(ctx); err != nil {
+		return err
+	}
+	if err := r.launch(ctx); err != nil {
+		return err
+	}
+	return r.follow(ctx)
+}
+
+// openCampaign uses the ordinary API, as the browser that started the run. Its ID is fixed beforehand, so
+// a repeated request finds the same campaign.
+func (r *run) openCampaign(ctx context.Context) error {
+	if _, isDone := r.has(stepOpenCampaign); isDone {
+		return r.findOwner(ctx)
+	}
+	note := entry{}
+	if isBegun, _ := r.has(stepOpenCampaign); !isBegun && isOfAI(r.start.Faults) {
+		note.Zero = new(time.Now()) // otherwise the launch is the beginning
+	}
+	return r.stepWith(ctx, stepOpenCampaign, note, func(context.Context) error {
+		if err := r.findOwner(ctx); err != nil {
+			return err
+		}
+		return r.api.call(ctx, http.MethodPost, "/api/campaigns", asVisitor(r.visitor(), r.start.Campaign.String()),
+			map[string]string{"prompt": composer.Scenario.Prompt}, nil)
+	})
+}
+
+func (r *run) visitor() domain.OwnerID {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.owner
+}
+
+// setOwner remembers who started the run, in this process only.
+func (r *run) setOwner(owner domain.OwnerID) {
+	r.mu.Lock()
+	r.owner = owner
+	r.touch()
+	r.mu.Unlock()
+	select {
+	case r.ownerCame <- struct{}{}:
+	default:
+	}
+}
+
+// findOwner learns after a restart who started the run. The campaign knows it; before the campaign exists
+// only the screen does, which repeats a request that got no answer.
+func (r *run) findOwner(ctx context.Context) error {
+	for end := time.Now().Add(r.ownerTime); r.visitor().IsZero(); {
+		owner, isFound, err := r.database.owner(ctx, r.start.Campaign)
+		if !isFound && err == nil && r.series != nil {
+			owner, isFound, err = r.series.findOwner(ctx)
+		}
+		if isFound {
+			r.setOwner(owner)
+			return nil
+		}
+		if err == nil && time.Now().After(end) {
+			return &endError{endOwnerUnknown}
+		}
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-r.ownerCame:
+		case <-time.After(readEvery):
+		}
+	}
+	return nil
+}
+
+func (r *run) untilReady(ctx context.Context) error {
+	for began := time.Now(); ; {
+		end := began.Add(readyTime)
+		if isOfAI(r.start.Faults) {
+			end = r.limit()
+		}
+		c := r.seen()
+		switch {
+		case c.isLaunched(), c.isReady():
+			return nil
+		case c.ai.status == domain.GenerationFailed && r.mayRetry(c.ai):
+			if err := r.retry(ctx, c.ai); err != nil {
+				return err
+			}
+		case c.status == domain.CampaignFailed, c.status == domain.CampaignRejected, c.ai.status == domain.GenerationFailed:
+			return &endError{endCampaignFailed}
+		case time.Now().After(end):
+			if isOfAI(r.start.Faults) {
+				return &endError{endTimeLimit}
+			}
+			return &endError{endCampaignLate}
+		}
+		if err := r.nextChange(ctx); err != nil {
+			return err
+		}
+	}
+}
+
+// mayRetry: the free AI lives in this process, so a runner that dies takes the answers with it. The next
+// one does what a person would do.
+func (r *run) mayRetry(g generation) bool {
+	const mostRuns = 4 // a runner that dies again and again gives up
+	isExpected := slices.ContainsFunc(r.start.Faults, func(f Fault) bool { return f.Kind == aiError || f.Kind == aiSilence })
+	return (r.isResumed || isExpected) && g.runs < mostRuns
+}
+
+func (r *run) retry(ctx context.Context, g generation) error {
+	step := fmt.Sprintf("retry_%s_%d", g.id, g.runs)
+	if _, isDone := r.has(step); isDone {
+		return nil // what was read is older than the retry
+	}
+	if isBegun, _ := r.has(step); !isBegun {
+		r.happened(ctx, Event{Source: sourcePostgres, Kind: eventAIFailed})
+	}
+	err := r.step(ctx, step, func(ctx context.Context) error {
+		if err := r.findOwner(ctx); err != nil {
+			return err
+		}
+		path := fmt.Sprintf("/api/campaigns/%s/generations/%s/retry", r.start.Campaign, g.id)
+		err := r.api.call(ctx, http.MethodPost, path, asVisitor(r.visitor(), ""), map[string]int{"run": g.runs}, nil)
+		if isRefused(err, domain.ErrGenerationInProgress.Code, domain.ErrStaleVersion.Code) {
+			return nil // an earlier request got through
+		}
+		return err
+	})
+	if err == nil {
+		r.happened(ctx, Event{Source: sourceRunner, Kind: eventRetried})
+	}
+	return err
+}
+
+func (r *run) seen() snapshot {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.campaign
+}
+
+// nextChange waits until something changed, or a moment has passed.
+func (r *run) nextChange(ctx context.Context) error {
+	r.mu.Lock()
+	changed := r.changed
+	r.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case <-changed:
+	case <-time.After(readEvery):
+	}
+	return nil
+}
+
+// launch sends the plan first: from then on nothing goes wrong at the provider by chance.
+func (r *run) launch(ctx context.Context) error {
+	if isBegun, _ := r.has(stepSendPlan); !isBegun {
+		var now providerStatus
+		err := r.insist(ctx, func(ctx context.Context) error {
+			return r.mock.call(ctx, http.MethodGet, "/admin/plan", nil, nil, &now)
+		})
+		if err != nil {
+			return err
+		}
+		note := entry{Zero: new(time.Now()), Boot: now.BootID}
+		if err := r.stepWith(ctx, stepSendPlan, note, r.sendPlan); err != nil {
+			return err
+		}
+	} else if err := r.step(ctx, stepSendPlan, r.sendPlan); err != nil {
+		return err
+	}
+	if _, isDone := r.has(stepLaunch); isDone {
+		return nil
+	}
+	if err := r.step(ctx, stepLaunch, func(ctx context.Context) error {
+		c := r.seen()
+		err := r.api.call(ctx, http.MethodPost, "/api/campaigns/"+r.start.Campaign.String()+"/launch",
+			asVisitor(r.visitor(), ""), map[string]int64{"version": c.version}, nil)
+		if isRefused(err, domain.ErrAlreadyLaunched.Code) {
+			return nil
+		}
+		return err
+	}); err != nil {
+		return err
+	}
+	r.happened(ctx, Event{Source: sourceRunner, Kind: "launched"})
+	return nil
+}
+
+// limit is when the run ends at the latest.
+func (r *run) limit() time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.overAt().Add(r.cfg.SettleTime)
+}
+
+func (r *run) sendPlan(ctx context.Context) error {
+	end := r.limit()
+	return r.mock.call(ctx, http.MethodPut, "/admin/plan", nil, providerPlan{
+		ID: r.start.Run.String(), EndsAt: end, Faults: providerFaults(r.start.Faults, r.zeroAt(), end),
+	}, nil)
+}
+
+func (r *run) zeroAt() time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.zero
+}
+
+// follow waits for silence: everybody has a final result and nothing is on its way any more. Faults that
+// are due later have nobody left to hit then.
+func (r *run) follow(ctx context.Context) error {
+	return r.whileMaking(ctx, func() error { return r.untilSilence(ctx) })
+}
+
+// whileMaking makes the runner's own faults next to do.
+func (r *run) whileMaking(ctx context.Context, do func() error) error {
+	making, stopMaking := context.WithCancel(ctx)
+	var makers sync.WaitGroup
+	defer makers.Wait()
+	defer stopMaking()
+	for _, f := range r.start.Faults {
+		if !f.spec().ofProvider {
+			makers.Go(func() { r.makeFault(making, f) })
+		}
+	}
+	return do()
+}
+
+func (r *run) untilSilence(ctx context.Context) error {
+	for {
+		r.mu.Lock()
+		c, provider := r.campaign, r.provider
+		isCurrent := time.Since(r.providerAt) < 5*readEvery
+		isRestarted := provider != nil && provider.BootID != r.boot
+		isWhole := r.allBack()
+		r.mu.Unlock()
+		switch isSent := c.status == domain.CampaignCompleted; {
+		case isRestarted:
+			return &endError{endProviderRestarted}
+		case isSent && c.open == 0 && c.unread == 0 && isCurrent && provider.isSilent() && isWhole && !r.isMaking() && r.isSettled(ctx):
+			return nil
+		case time.Now().After(r.limit()):
+			return &endError{endTimeLimit}
+		case isSent:
+			r.wait(waitResults)
+		default:
+			r.wait(waitSending)
+		}
+		if err := r.nextChange(ctx); err != nil {
+			return err
+		}
+	}
+}
+
+// isSettled reads again after the provider fell silent: a result may have arrived since the last look.
+func (r *run) isSettled(ctx context.Context) bool {
+	c, err := r.database.read(ctx, r.start.Campaign)
+	return err == nil && c.open == 0 && c.unread == 0
+}
+
+func (s *providerStatus) isSilent() bool {
+	return s.WaitingWebhooks == 0 && (s.Plan == nil || s.Plan.WaitingRequests == 0)
+}
+
+// cleanUp leaves the application as a run found it. A campaign that still runs would block the next run.
+func (r *run) cleanUp(ctx context.Context) error {
+	return errors.Join(
+		r.step(ctx, stepDeletePlan, func(ctx context.Context) error {
+			return r.mock.call(ctx, http.MethodDelete, "/admin/plan", nil, nil, nil)
+		}),
+		r.step(ctx, stepOpenServices, func(ctx context.Context) error {
+			err := r.gate.call(ctx, http.MethodPost, "/open", nil, nil, nil)
+			var refused *refusal
+			if errors.As(err, &refused) {
+				return nil // without Docker nothing was closed
+			}
+			return err
+		}),
+		r.step(ctx, stepCancel, r.cancelCampaign),
+	)
+}
+
+func (r *run) cancelCampaign(ctx context.Context) error {
+	c, err := r.database.read(ctx, r.start.Campaign)
+	if err != nil {
+		return err
+	}
+	switch c.status {
+	case domain.CampaignQueued:
+		return errors.New("the campaign has no recipients yet")
+	case domain.CampaignSending:
+	default:
+		return nil // never launched, or complete
+	}
+	if err := r.findOwner(ctx); err != nil {
+		return err
+	}
+	for _, channel := range c.channels {
+		if channel.Status != domain.ChannelSending {
+			continue
+		}
+		path := fmt.Sprintf("/api/campaigns/%s/channels/%s/cancel", r.start.Campaign, channel.Channel)
+		err := r.api.call(ctx, http.MethodPost, path, asVisitor(r.visitor(), ""), struct{}{}, nil)
+		if err != nil && !isRefused(err, domain.ErrChannelStateChanged.Code) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *run) lookAtDatabase(ctx context.Context) {
+	next, err := r.database.read(ctx, r.start.Campaign)
+	if err != nil {
+		r.mu.Lock()
+		isNew := !r.isBlind
+		r.isBlind = true
+		r.mu.Unlock()
+		if isNew { // once for each outage: Postgres dies during runs on purpose
+			r.log.Warn("campaign of the run not readable", obs.Ctx(ctx), zap.Error(err))
+		}
+		return
+	}
+	r.mu.Lock()
+	r.isBlind = false
+	r.campaign = next
+	if len(next.channels) > 0 {
+		r.numbers = &numbers{ReadAt: next.at, Channels: next.channels}
+	}
+	r.touch()
+	r.mu.Unlock()
+	r.tell(ctx, next)
+}
+
+// tell turns what a read found into events, each of them once.
+func (r *run) tell(ctx context.Context, after snapshot) {
+	if after.isReady() && len(r.eventsOf(eventReady)) == 0 {
+		r.happened(ctx, Event{Source: sourcePostgres, Kind: eventReady})
+	}
+	for _, c := range after.channels {
+		r.tellWait(ctx, c)
+		if c.Status == domain.ChannelSending || c.Status == domain.ChannelCancelling {
+			continue
+		}
+		isKnown := slices.ContainsFunc(r.eventsOf(eventChannelEnded), func(e Event) bool { return e.Channel == c.Channel })
+		if !isKnown {
+			r.happened(ctx, Event{Source: sourcePostgres, Kind: eventChannelEnded, Channel: c.Channel})
+		}
+	}
+}
+
+// tellWait notes that a channel stands still. A limit of the provider is renewed every second or two, so
+// the same reason is written once in a while only.
+func (r *run) tellWait(ctx context.Context, c channelNumbers) {
+	const often = 15 * time.Second
+	if c.Wait == nil {
+		return
+	}
+	for _, e := range slices.Backward(r.eventsOf(eventWaits)) {
+		if e.Channel != c.Channel {
+			continue
+		}
+		if e.Reason == string(c.Wait.Reason) && (time.Since(e.At) < often || e.Until.Equal(c.Wait.Until)) {
+			return
+		}
+		break
+	}
+	r.happened(ctx, Event{
+		Source: sourcePostgres, Kind: eventWaits, Channel: c.Channel, Reason: string(c.Wait.Reason), Until: new(c.Wait.Until),
+	})
+}
+
+// tellFaults turns what the provider reports into events, each of them once.
+func (r *run) tellFaults(ctx context.Context, s *providerStatus) {
+	if s.Plan == nil || s.Plan.ID != r.start.Run.String() {
+		return
+	}
+	r.telling.Lock() // the watcher and the judgement may both have news
+	defer r.telling.Unlock()
+	once := func(e Event) {
+		isKnown := slices.ContainsFunc(r.eventsOf(e.Kind), func(old Event) bool { return old.Fault == e.Fault && old.Channel == e.Channel })
+		if !isKnown {
+			e.Source = "provider"
+			r.happened(ctx, e)
+		}
+	}
+	zero := r.zeroAt()
+	resumed := func(f Fault, channel domain.Channel, over time.Time) {
+		if at, isResumed := acceptedAfter(s.Plan.Requests, channel, over); isResumed {
+			once(Event{At: at, Kind: eventResumed, Channel: channel, Fault: f.ID})
+		}
+	}
+	for _, f := range r.start.Faults {
+		if f.Kind == workerDeath || f.Kind == postgresDeath {
+			r.mu.Lock()
+			dead := r.deathsOf(f)
+			r.mu.Unlock()
+			for _, channel := range domain.Channels {
+				if len(dead) == 0 || !f.hits(channel) {
+					continue
+				}
+				over := dead[len(dead)-1].At
+				if f.Kind == postgresDeath {
+					over = dead[0].ReopenAt
+				}
+				resumed(f, channel, over)
+			}
+			continue
+		}
+		i := slices.IndexFunc(s.Plan.Faults, func(known faultFacts) bool { return known.ID == f.ID })
+		if i < 0 {
+			continue
+		}
+		facts := s.Plan.Faults[i]
+		if facts.StartedAt != nil {
+			once(Event{At: *facts.StartedAt, Kind: eventFaultStarted, Channel: f.Channel, Fault: f.ID})
+		}
+		if facts.FirstEffectAt != nil {
+			once(Event{At: *facts.FirstEffectAt, Kind: eventFirstEffect, Channel: f.Channel, Fault: f.ID})
+		}
+		if facts.EndedAt != nil && f.Seconds > 0 {
+			once(Event{At: *facts.EndedAt, Kind: eventFaultEnded, Channel: f.Channel, Fault: f.ID})
+		}
+		for _, channel := range domain.Channels {
+			if !f.spec().blocks || f.Seconds == 0 || !f.hits(channel) || facts.Effects == 0 {
+				continue
+			}
+			resumed(f, channel, f.ends(zero))
+		}
+	}
+	for _, channel := range domain.Channels {
+		if i := slices.IndexFunc(s.Plan.Questions, func(q question) bool { return q.Channel == channel }); i >= 0 {
+			once(Event{At: s.Plan.Questions[i].At, Kind: eventAsked, Channel: channel})
+		}
+	}
+}
+
+func (r *run) eventsOf(kind string) (list []Event) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, e := range r.events {
+		if e.Kind == kind {
+			list = append(list, e)
+		}
+	}
+	return list
+}
+
+func (r *run) lookAtProvider(ctx context.Context) {
+	var next providerStatus
+	if err := r.mock.call(ctx, http.MethodGet, "/admin/plan", nil, nil, &next); err != nil {
+		r.log.Debug("provider not readable", obs.Ctx(ctx), zap.Error(err))
+		return
+	}
+	r.mu.Lock()
+	r.provider, r.providerAt = &next, time.Now()
+	isJudged := r.audit != nil
+	r.mu.Unlock()
+	if !isJudged {
+		r.tellFaults(ctx, &next)
+	}
+}
+
+func (r *run) lookAtGate(ctx context.Context) {
+	var next gateStatus
+	if err := r.gate.call(ctx, http.MethodGet, "/status", nil, nil, &next); err != nil {
+		r.log.Debug("gate not readable", obs.Ctx(ctx), zap.Error(err))
+		return
+	}
+	r.mu.Lock()
+	r.containers = &next
+	isJudged := r.audit != nil
+	r.touch()
+	r.mu.Unlock()
+	if !isJudged {
+		r.tellServices(ctx, &next)
+	}
+}
+package scenario
+
+import (
+	"slices"
+	"strings"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// proof is what a judgement rests on. Everything that was looked at lies in one of the groups, and the
+// numbers are added up from them, so the list that a person reads cannot say something else.
+type proof struct {
+	Checked   int   `json:"checked"`
+	Broken    int   `json:"broken"`
+	Undecided int   `json:"undecided"` // may have happened before or after the last check
+	Known     int   `json:"known"`     // people within a known limit
+	TookMS    int64 `json:"took_ms,omitzero"`
+	LimitMS   int64 `json:"limit_ms,omitzero"`
+	PlannedMS int64 `json:"planned_ms,omitzero"` // what the application would have waited
+	// IsLeaderDead: one of the dead workers led River, which finds the lost jobs.
+	IsLeaderDead bool    `json:"is_leader_dead,omitzero"`
+	Groups       []group `json:"groups"`
+}
+
+// group holds everything that came out the same way.
+type group struct {
+	Name string `json:"name"`
+	// Result is what the group means for the promise; empty when it is only told.
+	Result string `json:"result"`
+	Count  int    `json:"count"`
+	Items  []item `json:"items"` // the first ones
+}
+
+// item is one person, request, channel or number. A person is only a delivery id.
+type item struct {
+	Delivery domain.DeliveryID `json:"delivery,omitzero"`
+	Batch    domain.BatchID    `json:"batch,omitzero"`
+	Channel  domain.Channel    `json:"channel,omitzero"`
+	Status   string            `json:"status,omitzero"`
+	Reason   string            `json:"reason,omitzero"`
+	Name     string            `json:"name,omitzero"`   // of a number
+	Values   []int64           `json:"values,omitzero"` // that were compared
+	TookMS   int64             `json:"took_ms,omitzero"`
+	Steps    []step            `json:"steps,omitzero"`
+}
+
+// step is something that happened to an item.
+type step struct {
+	At     time.Time `json:"at"`
+	Kind   string    `json:"kind"`
+	Detail string    `json:"detail,omitzero"`
+	Code   string    `json:"code,omitzero"`
+}
+
+const (
+	stepAccepted  = "accepted"  // by the provider, with the result that it sent
+	stepRequested = "requested" // with what the provider did
+	stepAsked     = "asked"     // what became of a request
+	stepClosed    = "consent_closed"
+	stepOpened    = "consent_opened"
+	stepAllowed   = "allowed_again"
+	stepOver      = "obstacle_over"
+	stepSentAgain = "sent_again"
+	stepWaits     = "waits"
+	stepDied      = "died"
+	stepCall      = "ai_call"
+	stepError     = "error_shown"
+	stepRetried   = "retried"
+)
+
+const (
+	undecided = "undecided"
+	told      = ""
+)
+
+type outcome struct{ name, result string }
+
+// outcomes are the groups of each promise, in the order in which they are shown.
+var outcomes = map[string][]outcome{
+	promiseNobodyLost: {
+		{"lost", broken}, {"stranger", broken}, {"target_differs", broken},
+		{"delivered", kept}, {"failed", kept}, {"skipped", kept}, {"judged_elsewhere", told},
+	},
+	promiseNoSecond: {{"needless_second", broken}, {"one_message", kept}, {"allowed_repeat", kept}, {"judged_elsewhere", told}},
+	promiseNumbers: {
+		{"rows_differ", broken}, {"screen_differs", broken}, {"rows_match", kept}, {"screen_matches", kept},
+	},
+	promiseConsent: {
+		{"closed_before", broken}, {"consent_open", kept}, {"stopped_by_consent", kept}, {"closed_on_the_way", undecided},
+	},
+	promiseCompletes: {{"completed", kept}, {"not_completed", broken}},
+
+	promiseNobodyFailed: {
+		{"gave_up", broken}, {"delivered", kept}, {"failed", kept}, {"skipped", kept}, {"no_result", kept}, {"refused_by_plan", told},
+	},
+	promiseWaitsAsAsked:  {{"too_early", broken}, {"waited", kept}},
+	promiseResumes:       goingOn,
+	promiseGoesOn:        goingOn,
+	promiseWaitsOpenly:   {{"cancelled", broken}, {"silent", broken}, {"not_cancelled", kept}, {"reason_shown", kept}},
+	promiseFoundByAsking: {{"not_found", broken}, {"found_by_asking", kept}},
+	promiseMissedFound:   {{"not_found", broken}, {"found_by_asking", kept}},
+	promiseResultsFound: {
+		{"not_found", broken}, {"planned_wrong", broken}, {"found_by_asking", kept}, {"planned_right", kept},
+	},
+	promiseAtMostThree: {
+		{"one_message", kept}, {"two_messages", knownLimit}, {"three_messages", knownLimit}, {"more_messages", broken},
+		{"no_result", broken}, {"wrong_result", knownLimit}, {"not_hit", told},
+	},
+	promiseOnlyTheyFail: {{"refused_not_failed", broken}, {"refused_and_failed", kept}, {"not_hit", told}},
+	promiseOnlyThisChannel: {
+		{"cancelled_wrong", broken}, {"stopped_too", broken}, {"cancelled_right", kept}, {"went_on", kept},
+	},
+	promiseSpacedRetries: {
+		{"retried_early", broken}, {"fourth_repeat", broken}, {"others_waited", broken},
+		{"reached_on_retry", kept}, {"not_reached", kept}, {"one_try", kept},
+	},
+	promiseNotRepeated:   {{"tried_again", broken}, {"address_open", broken}, {"one_try_closed", kept}},
+	promiseConsentCloses: {{"consent_still_open", broken}, {"consent_closed", kept}},
+	promiseWaitsAMinute:  {{"did_not_wait", broken}, {"waited_a_minute", kept}},
+	promiseCountedOnce:   {{"counted_wrong", broken}, {"counted_right", kept}},
+	promiseClosingStops:  {{"not_stopped", broken}, {"skipped_in_time", kept}, {"sent_anyway", undecided}},
+	promiseHalfBatch: {
+		{"batch_unsettled", broken}, {"person_unsettled", broken}, {"asked_for_nothing", broken},
+		{"person_settled", kept}, {"nothing_to_ask", kept}, {"batch_settled", told},
+	},
+	promiseNeverStops: {{"long_pause", broken}, {"short_pause", kept}},
+	promiseCancelStops: {
+		{"sent_after_cancel", broken}, {"still_waits", broken}, {"cancelled_wrong", broken},
+		{"skipped", kept}, {"cancelled_right", told}, {"sent_before", told},
+	},
+
+	promiseReady:         readiness,
+	promiseRetryWorks:    readiness,
+	promiseNoNeedless:    {{"needless_call", broken}, {"needed_call", kept}},
+	promiseErrorShown:    {{"error_late", broken}, {"error_never", broken}, {"wrong_repeats", broken}, {"error_in_time", kept}},
+	promiseNotByItself:   {{"repeated_by_itself", broken}, {"not_repeated", kept}},
+	promiseCorrectedOnce: {{"not_corrected", broken}, {"corrected", kept}},
+	promiseWritingAgain:  goingOn,
+}
+
+var (
+	goingOn   = []outcome{{"too_late", broken}, {"never_again", broken}, {"in_time", kept}, {"nobody_left", told}}
+	readiness = []outcome{{"not_ready", broken}, {"ready", kept}}
+)
+
+// found puts something into a group. Only its first items are kept: the file of a run stays small.
+func (p *proof) found(name string, i item) {
+	const mostItems = 50
+	at := slices.IndexFunc(p.Groups, func(g group) bool { return g.Name == name })
+	if at < 0 {
+		at = len(p.Groups)
+		p.Groups = append(p.Groups, group{Name: name, Items: []item{}})
+	}
+	g := &p.Groups[at]
+	g.Count++
+	if len(g.Items) < mostItems {
+		g.Items = append(g.Items, i)
+	}
+}
+
+func (p *proof) count(names ...string) (n int) {
+	for _, g := range p.Groups {
+		if slices.Contains(names, g.Name) {
+			n += g.Count
+		}
+	}
+	return n
+}
+
+// addUp gives every group its meaning and counts. A group that nobody described breaks the promise: an
+// audit that does not know what it saw must not be green.
+func (p *proof) addUp(promise string) {
+	order := outcomes[promise]
+	place := func(name string) int {
+		return slices.IndexFunc(order, func(o outcome) bool { return o.name == name })
+	}
+	p.Checked, p.Broken, p.Known, p.Undecided = 0, 0, 0, 0
+	for i := range p.Groups {
+		g := &p.Groups[i]
+		g.Result = broken
+		if at := place(g.Name); at >= 0 {
+			g.Result = order[at].result
+		}
+		switch g.Result {
+		case told:
+			continue
+		case undecided:
+			p.Undecided += g.Count
+			continue
+		case broken:
+			p.Broken += g.Count
+		case knownLimit:
+			p.Known += g.Count
+		}
+		p.Checked += g.Count
+	}
+	if p.Checked > 0 { // that nobody is in a bad group is part of the proof
+		for _, o := range order {
+			if (o.result == broken || o.result == knownLimit) && p.count(o.name) == 0 {
+				p.Groups = append(p.Groups, group{Name: o.name, Result: o.result, Items: []item{}})
+			}
+		}
+	}
+	slices.SortStableFunc(p.Groups, func(a, b group) int { return place(a.Name) - place(b.Name) })
+}
+
+// tellStories adds to every person in the lists what the witnesses saw of them.
+func (e *evidence) tellStories(list []verdict) {
+	people, stories := map[domain.DeliveryID]person{}, map[domain.DeliveryID][]step{}
+	for _, d := range e.people {
+		people[d.ID] = d
+	}
+	arrivals, questions := map[domain.BatchID][]step{}, map[domain.BatchID][]step{}
+	for _, r := range e.requests {
+		if r.Answer != answerAccepted { // the acceptance itself says the same
+			arrivals[r.Batch] = append(arrivals[r.Batch], r.step())
+		}
+	}
+	for _, q := range e.questions {
+		questions[q.Batch] = append(questions[q.Batch], q.step())
+	}
+	for _, r := range e.records {
+		stories[r.Delivery] = slices.Concat(stories[r.Delivery], arrivals[r.Batch],
+			[]step{{At: r.AcceptedAt, Kind: stepAccepted, Detail: string(r.Status), Code: r.ErrorCode}}, questions[r.Batch])
+	}
+	for _, c := range e.consents {
+		kind := stepClosed
+		if c.Allowed {
+			kind = stepOpened
+		}
+		stories[c.Delivery] = append(stories[c.Delivery], step{At: c.At, Kind: kind})
+	}
+	for _, v := range list {
+		for _, g := range v.Groups {
+			for i := range g.Items {
+				one := &g.Items[i]
+				if one.Delivery.IsZero() {
+					continue
+				}
+				if d, isOurs := people[one.Delivery]; isOurs {
+					one.Channel, one.Status, one.Reason = d.Channel, string(d.Status), d.Reason
+				}
+				one.Steps = slices.SortedStableFunc(slices.Values(stories[one.Delivery]), byTime)
+			}
+		}
+	}
+}
+
+func byTime(a, b step) int { return a.At.Compare(b.At) }
+
+func (r arrival) step() step { return step{At: r.At, Kind: stepRequested, Detail: r.Answer} }
+
+func (q question) step() step {
+	detail := "unknown"
+	if q.Found > 0 {
+		detail = "found"
+	}
+	return step{At: q.At, Kind: stepAsked, Detail: detail}
+}
+
+// batch is a request with the questions that followed it.
+func (e *evidence) batch(id domain.BatchID, channel domain.Channel) item {
+	i := item{Batch: id, Channel: channel}
+	for _, r := range e.requests {
+		if r.Batch == id {
+			i.Steps = append(i.Steps, r.step())
+		}
+	}
+	for _, q := range e.questions {
+		if q.Batch == id {
+			i.Steps = append(i.Steps, q.step())
+		}
+	}
+	slices.SortStableFunc(i.Steps, byTime)
+	return i
+}
+
+// received tells how many people of a channel got how many messages.
+type received struct {
+	Channel domain.Channel `json:"channel"`
+	// People got none, one, two, three, and more messages.
+	People [5]int `json:"people"`
+}
+
+// receivedBy counts only what was delivered. The witness is the provider.
+func (e *evidence) receivedBy() (list []received) {
+	copies := map[domain.DeliveryID]int{}
+	for _, r := range e.records {
+		if r.Status == domain.ResultDelivered {
+			copies[r.Delivery]++
+		}
+	}
+	for _, channel := range domain.Channels {
+		next := received{Channel: channel}
+		n := 0
+		for _, d := range e.people {
+			if d.Channel == channel {
+				n++
+				next.People[min(copies[d.ID], len(next.People)-1)]++
+			}
+		}
+		if n > 0 {
+			list = append(list, next)
+		}
+	}
+	return list
+}
+
+// ids names the people of a group for the log.
+func (g group) ids() string {
+	var list []string
+	for _, i := range g.Items {
+		if !i.Delivery.IsZero() {
+			list = append(list, i.Delivery.String())
+		}
+	}
+	return strings.Join(list, " ")
+}

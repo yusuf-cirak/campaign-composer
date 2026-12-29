@@ -1,0 +1,908 @@
+prompt old schema old
+    groups=3 empty=0 where=0 beh=2 unsup=0
+    groups=3 empty=0 where=2 beh=2 unsup=0
+    groups=3 empty=0 where=0 beh=2 unsup=0
+    groups=3 empty=0 where=0 beh=2 unsup=0
+prompt old schema new
+    groups=3 empty=0 where=0 beh=2 unsup=0
+    groups=3 empty=0 where=0 beh=2 unsup=0
+    groups=3 empty=0 where=0 beh=2 unsup=0
+    groups=3 empty=0 where=0 beh=2 unsup=0
+prompt new schema old
+    groups=3 empty=0 where=2 beh=2 unsup=0
+    groups=3 empty=0 where=0 beh=2 unsup=0
+    groups=3 empty=0 where=2 beh=2 unsup=0
+    groups=3 empty=0 where=0 beh=2 unsup=0
+prompt new schema new
+    groups=3 empty=0 where=2 beh=2 unsup=0
+    groups=3 empty=0 where=0 beh=2 unsup=0
+Traceback (most recent call last):
+  File "C:\Users\user\AppData\Local\Temp\claude\s\196785264343\scratchpad\where.py", line 12, in <module>
+    print("prompt",a,"schema",b); [print("   ",run(a,b),flush=True) for _ in range(4)]
+                                               ~~~^^^^^
+  File "C:\Users\user\AppData\Local\Temp\claude\s\196785264343\scratchpad\where.py", line 8, in run
+    x=json.loads(r["choices"][0]["message"]["content"]); g=x["rule"]["all"]
+  File "C:\Users\user\AppData\Local\Python\pythoncore-3.14-64\Lib\json\__init__.py", line 352, in loads
+    return _default_decoder.decode(s)
+           ~~~~~~~~~~~~~~~~~~~~~~~^^^
+  File "C:\Users\user\AppData\Local\Python\pythoncore-3.14-64\Lib\json\decoder.py", line 345, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\user\AppData\Local\Python\pythoncore-3.14-64\Lib\json\decoder.py", line 361, in raw_decode
+    obj, end = self.scan_once(s, idx)
+               ~~~~~~~~~~~~~~^^^^^^^^
+json.decoder.JSONDecodeError: Unterminated string starting at: line 44 column 30 (char 1350)
+
+real	2m24.376s
+user	0m0.031s
+sys	0m0.015s
+
+[exited with code 1]
+package scenario
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"go.uber.org/zap"
+
+	"smart-campaign-composer/internal/domain"
+	"smart-campaign-composer/internal/obs"
+)
+
+// evidence is everything the judgement is made of. It stays in memory: the run's file keeps the verdicts.
+type evidence struct {
+	status   domain.CampaignStatus
+	stats    []channelNumbers // from campaign_stats, when the api was asked
+	tallies  map[tally]int64  // the same counters, one by one
+	counted  map[tally]int64  // counted from the deliveries
+	shown    []channelNumbers // what the api shows
+	people   []person
+	records  []record            // the witness: what the provider accepted, the oldest first
+	refused  []domain.DeliveryID // whom the provider refused by plan
+	consents []consentChange
+	// consentGap is the longest time in which nobody read the consents.
+	consentGap time.Duration
+
+	faults      []Fault
+	facts       map[string]faultFacts // what the provider says about its faults
+	zero        time.Time
+	lastEnd     time.Time // of all faults
+	requests    []arrival // to the provider, in their order
+	questions   []question
+	waits       []waitSeen
+	blocked     []domain.DeliveryID // whose address the campaign closed
+	firstChecks []firstCheck
+	closings    []closing
+	deaths      []death
+	catches     []caught
+	unclear     []domain.BatchID // half batches that were unclear for a while
+	cancelledAt time.Time        // by a fault that cancels
+
+	// Of a run whose faults are the AI's.
+	calls     []aiCall
+	isWritten bool        // the texts are there
+	failedAt  time.Time   // the first error that a person sees
+	retriedAt []time.Time // by the runner, as a person would
+}
+
+// waitSeen is a channel that stood still and told why.
+type waitSeen struct {
+	Channel domain.Channel
+	Reason  string
+	At      time.Time
+}
+
+// firstCheck is when the application planned to ask about messages without a result, before the run brought
+// the question forward.
+type firstCheck struct {
+	Channel    domain.Channel `json:"channel"`
+	People     int64          `json:"people"`
+	ShortestMS int64          `json:"shortest_ms"`
+	LongestMS  int64          `json:"longest_ms"`
+}
+
+// closing is a consent that the run closed itself.
+type closing struct {
+	Fault    string            `json:"fault"`
+	Delivery domain.DeliveryID `json:"delivery"`
+	At       time.Time         `json:"at"`
+}
+
+type tally struct {
+	channel domain.Channel
+	status  domain.DeliveryStatus
+	reason  string
+}
+
+type person struct {
+	ID      domain.DeliveryID
+	Channel domain.Channel
+	Status  domain.DeliveryStatus
+	Reason  string
+	// Attempts is how many acceptances we counted.
+	Attempts int
+}
+
+// record is one acceptance by the provider.
+type record struct {
+	Channel     domain.Channel      `json:"channel"`
+	Delivery    domain.DeliveryID   `json:"delivery_id"`
+	Batch       domain.BatchID      `json:"batch_id"`
+	AddressHash string              `json:"address_hash"`
+	Status      domain.ResultStatus `json:"status"`
+	ErrorCode   string              `json:"error_code"`
+	AcceptedAt  time.Time           `json:"accepted_at"`
+}
+
+// consentChange is a consent that somebody gave or closed during the run.
+type consentChange struct {
+	Delivery domain.DeliveryID `json:"delivery"`
+	Allowed  bool              `json:"allowed"`
+	At       time.Time         `json:"at"`
+}
+
+// collect reads all evidence.
+func (r *run) collect(ctx context.Context) (*evidence, error) {
+	e, err := r.database.evidence(ctx, r.start.Campaign)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.compareWithScreen(ctx, e); err != nil {
+		return nil, err
+	}
+	err = r.mock.call(ctx, http.MethodGet, "/admin/campaign/"+r.start.Campaign.String(), nil, nil, &e.records)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(e.records, func(a, b record) int { return a.AcceptedAt.Compare(b.AcceptedAt) })
+	// The last look is up to a second old, and many questions may have been asked since then.
+	var provider providerStatus
+	if err := r.mock.call(ctx, http.MethodGet, "/admin/plan", nil, nil, &provider); err != nil {
+		return nil, err
+	}
+	r.tellFaults(ctx, &provider)
+	if err := r.updateConsents(ctx); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if provider.Plan != nil {
+		for _, f := range provider.Plan.Faults {
+			e.facts[f.ID] = f
+			if f.Kind == refusedPeople {
+				e.refused = append(e.refused, f.People...)
+			}
+		}
+		e.requests, e.questions = provider.Plan.Requests, provider.Plan.Questions
+	}
+	e.consents, e.consentGap = slices.Clone(r.consents), r.consentGap
+	e.faults, e.zero, e.lastEnd = r.start.Faults, r.zero, r.overAt()
+	e.deaths, e.catches, e.unclear = slices.Clone(r.deaths), slices.Clone(r.catches), slices.Clone(r.unclear)
+	e.firstChecks, e.closings = slices.Clone(r.firstChecks), slices.Clone(r.closings)
+	for _, event := range r.events {
+		switch event.Kind {
+		case eventWaits:
+			e.waits = append(e.waits, waitSeen{Channel: event.Channel, Reason: event.Reason, At: event.At})
+		case eventCancelled:
+			e.cancelledAt = event.At
+		}
+	}
+	return e, nil
+}
+
+// compareWithScreen reads what the api shows. The api and the database cannot be asked at the same moment,
+// so the numbers of a campaign that moves in between are left out: they would prove nothing.
+func (r *run) compareWithScreen(ctx context.Context, e *evidence) error {
+	const mostTries = 10
+	for range mostTries {
+		before, err := r.database.read(ctx, r.start.Campaign)
+		if err != nil {
+			return err
+		}
+		var screen struct {
+			Channels []struct {
+				Channel  domain.Channel `json:"channel"`
+				Delivery *struct {
+					Target int64  `json:"target"`
+					Counts counts `json:"counts"`
+				} `json:"delivery"`
+			} `json:"channels"`
+		}
+		err = r.api.call(ctx, http.MethodGet, "/api/campaigns/"+r.start.Campaign.String(), asVisitor(r.visitor(), ""), nil, &screen)
+		if err != nil {
+			return err
+		}
+		after, err := r.database.read(ctx, r.start.Campaign)
+		if err != nil {
+			return err
+		}
+		if slices.EqualFunc(before.channels, after.channels, sameNumbers) {
+			e.stats = after.channels
+			for _, c := range screen.Channels {
+				if c.Delivery != nil {
+					e.shown = append(e.shown, channelNumbers{Channel: c.Channel, Target: c.Delivery.Target, Counts: c.Delivery.Counts})
+				}
+			}
+			return nil
+		}
+		if err := pause(ctx, readEvery); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func sameNumbers(a, b channelNumbers) bool {
+	return a.Channel == b.Channel && a.Target == b.Target && a.Counts == b.Counts
+}
+
+func (r *run) lookAtConsents(ctx context.Context) {
+	if err := r.updateConsents(ctx); err != nil {
+		r.log.Debug("consents not readable", obs.Ctx(ctx), zap.Error(err))
+	}
+}
+
+// updateConsents keeps the history that the application does not: customer_consents holds the newest value
+// only. The people are read again and again, so nothing is read before they exist.
+func (r *run) updateConsents(ctx context.Context) error {
+	r.mu.Lock()
+	since, last := r.consentsAt, r.consentsKept
+	r.mu.Unlock()
+	if since.IsZero() || r.isOver() {
+		return nil // not launched yet
+	}
+	// A change becomes visible at its commit, a little after the time that it carries.
+	const overlap = 30 * time.Second
+	next, err := r.database.consents(ctx, r.start.Campaign, since.Add(-overlap))
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	next.Changes = slices.DeleteFunc(next.Changes, func(c consentChange) bool { return slices.Contains(r.consents, c) })
+	r.mu.Unlock()
+	// A reading without news is written down now and then, so that a new process knows how long nobody read.
+	if len(next.Changes) == 0 && next.Through.Sub(last) < overlap {
+		r.mu.Lock()
+		r.readConsents(next)
+		r.mu.Unlock()
+		return nil
+	}
+	if err := r.write(entry{Consents: next}); err != nil {
+		return fmt.Errorf("storing the consents: %w", err)
+	}
+	return nil
+}
+
+// readConsents takes a reading over. The caller holds the lock.
+func (r *run) readConsents(c *consentReading) {
+	r.consentGap = max(r.consentGap, c.Through.Sub(r.consentsAt))
+	r.consentsAt = c.Through
+	r.consents = append(r.consents, c.Changes...)
+}
+
+// consentReading is what changed until Through, by the clock of Postgres.
+type consentReading struct {
+	Through time.Time       `json:"through"`
+	Changes []consentChange `json:"changes,omitzero"`
+}
+
+func (d *database) consents(ctx context.Context, id domain.CampaignID, since time.Time) (*consentReading, error) {
+	ctx, cancel := context.WithTimeout(ctx, databasePatience)
+	defer cancel()
+	next := &consentReading{}
+	batch := &pgx.Batch{}
+	batch.Queue("SELECT clock_timestamp()").QueryRow(func(row pgx.Row) error { return row.Scan(&next.Through) })
+	batch.Queue(`SELECT d.id, k.allowed, k.updated_at FROM customer_consents k
+			JOIN deliveries d ON d.customer_id = k.customer_id AND d.channel = k.channel
+		WHERE k.updated_at > $2 AND d.campaign_id = $1 ORDER BY k.updated_at`, id.String(), since).
+		Query(func(rows pgx.Rows) error {
+			var c consentChange
+			_, err := pgx.ForEachRow(rows, []any{&c.Delivery, &c.Allowed, &c.At}, func() error {
+				next.Changes = append(next.Changes, c)
+				return nil
+			})
+			return err
+		})
+	if err := d.pool.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, fmt.Errorf("reading the consents: %w", err)
+	}
+	return next, nil
+}
+
+// evidence reads the people and the counters as they were at one moment.
+func (d *database) evidence(ctx context.Context, id domain.CampaignID) (*evidence, error) {
+	const patience = 15 * time.Second // thousands of rows, once
+	ctx, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	e := &evidence{tallies: map[tally]int64{}, counted: map[tally]int64{}, facts: map[string]faultFacts{}}
+	count := func(into map[tally]int64) func(pgx.Rows) error {
+		return func(rows pgx.Rows) error {
+			var key tally
+			var n int64
+			_, err := pgx.ForEachRow(rows, []any{&key.channel, &key.status, &key.reason, &n}, func() error {
+				into[key] = n
+				return nil
+			})
+			return err
+		}
+	}
+	batch := &pgx.Batch{}
+	batch.Queue("SELECT status FROM campaigns WHERE id = $1", id.String()).
+		QueryRow(func(row pgx.Row) error { return row.Scan(&e.status) })
+	batch.Queue("SELECT channel, status, reason, count FROM campaign_stats WHERE campaign_id = $1", id.String()).Query(count(e.tallies))
+	batch.Queue(`SELECT channel, status, reason, count(*) FROM deliveries WHERE campaign_id = $1
+		GROUP BY 1, 2, 3`, id.String()).Query(count(e.counted))
+	batch.Queue("SELECT id, channel, status, reason, attempts FROM deliveries WHERE campaign_id = $1", id.String()).
+		Query(func(rows pgx.Rows) error {
+			var p person
+			_, err := pgx.ForEachRow(rows, []any{&p.ID, &p.Channel, &p.Status, &p.Reason, &p.Attempts}, func() error {
+				e.people = append(e.people, p)
+				return nil
+			})
+			return err
+		})
+	batch.Queue(`SELECT d.id FROM address_blocks b JOIN deliveries d USING (campaign_id, customer_id, channel)
+		WHERE b.campaign_id = $1 AND b.blocked_at IS NOT NULL`, id.String()).
+		Query(func(rows pgx.Rows) (err error) {
+			e.blocked, err = pgx.CollectRows(rows, pgx.RowTo[domain.DeliveryID])
+			return err
+		})
+	err := pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		return tx.SendBatch(ctx, batch).Close()
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reading the evidence: %w", err)
+	}
+	return e, nil
+}
+package scenario
+
+import (
+	"bytes"
+	"cmp"
+	"maps"
+	"slices"
+	"time"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// Results of a promise, the worst first.
+const (
+	broken     = "broken"
+	untested   = "untested"
+	knownLimit = "known_limit"
+	kept       = "kept"
+)
+
+var worstFirst = []string{broken, untested, knownLimit, kept}
+
+// Reasons why a promise could not be tested, next to the reasons why a run ends early.
+const (
+	untestedNoEvidence = "no_evidence"
+	untestedConsentGap = "consents_not_read"
+)
+
+// Promises that every run keeps.
+const (
+	promiseNobodyLost = "nobody_lost"
+	promiseNoSecond   = "no_second_message"
+	promiseNumbers    = "numbers_match"
+	promiseConsent    = "consent_respected"
+	promiseCompletes  = "completes_itself"
+)
+
+// verdict is the judgement on one promise, with its proof.
+type verdict struct {
+	Promise string `json:"promise"`
+	Fault   string `json:"fault,omitzero"` // empty for what every run promises
+	Result  string `json:"result"`
+	Reason  string `json:"reason,omitzero"` // why it is untested
+	proof
+}
+
+// proof counts what was compared. A person is only a delivery id.
+type proof struct {
+	Checked   int   `json:"checked"`
+	Broken    int   `json:"broken"`
+	Undecided int   `json:"undecided"` // may have happened before or after the last check
+	Known     int   `json:"known"`     // people within a known limit
+	TookMS    int64 `json:"took_ms,omitzero"`
+	LimitMS   int64 `json:"limit_ms,omitzero"`
+	PlannedMS int64 `json:"planned_ms,omitzero"` // what the application would have waited
+	// IsLeaderDead: one of the dead workers led River, which finds the lost jobs.
+	IsLeaderDead bool                `json:"is_leader_dead,omitzero"`
+	Samples      []domain.DeliveryID `json:"samples"`
+}
+
+// against notes a person who proves that the promise was broken.
+func (p *proof) against(person domain.DeliveryID) {
+	const mostSamples = 20
+	p.Broken++
+	if len(p.Samples) < mostSamples {
+		p.Samples = append(p.Samples, person)
+	}
+}
+
+// promise judges the evidence and changes nothing. It returns a reason when the evidence is not enough.
+type promise struct {
+	name  string
+	judge func(*evidence) (p proof, reason string)
+}
+
+// catalog holds every promise that the runner knows.
+var catalog = []promise{
+	{promiseNobodyLost, nobodyLost},
+	{promiseNoSecond, noSecondMessage},
+	{promiseNumbers, numbersMatch},
+	{promiseConsent, consentRespected},
+	{promiseCompletes, completesItself},
+}
+
+// judge never answers "kept" without proof: nothing checked means that nothing was tested. A violation
+// that was proven counts even when the rest of the evidence is missing.
+func judge(e *evidence) []verdict {
+	list := promised(e.faults)
+	for i := range list {
+		var found proof
+		var reason string
+		if v := &list[i]; v.Fault == "" {
+			common := commonOf(e.faults)
+			at := slices.IndexFunc(common, func(p promise) bool { return p.name == v.Promise })
+			found, reason = common[at].judge(e)
+		} else {
+			f := e.faults[slices.IndexFunc(e.faults, func(f Fault) bool { return f.ID == v.Fault })]
+			found, reason = faultJudges[v.Promise](e, f)
+			if f.spec().ofProvider && e.facts[f.ID].Effects == 0 {
+				found, reason = proof{}, untestedNoEffect // what did not happen can break nothing
+			}
+		}
+		list[i].conclude(found, reason)
+	}
+	return list
+}
+
+func (v *verdict) conclude(found proof, reason string) {
+	v.proof, v.Result, v.Reason = found, kept, reason
+	if v.Reason == "" && v.Checked == 0 {
+		v.Reason = untestedNoEvidence
+	}
+	switch {
+	case v.Broken > 0:
+		v.Result, v.Reason = broken, ""
+	case v.Reason != "":
+		v.Result = untested
+	case v.Known > 0:
+		v.Result = knownLimit
+	}
+	if v.Samples == nil {
+		v.Samples = []domain.DeliveryID{}
+	}
+}
+
+// commonOf are the promises that do not depend on a single fault.
+func commonOf(faults []Fault) []promise {
+	if isOfAI(faults) {
+		return aiCatalog
+	}
+	return catalog
+}
+
+// limits are those that a person can watch while they run out.
+var limits = map[string]time.Duration{promiseResumes: resumeLimit, promiseGoesOn: goOnLimit, promiseErrorShown: errorLimit}
+
+// promised lists what a run with these faults has to keep, still without a result.
+func promised(faults []Fault) []verdict {
+	list := []verdict{}
+	for _, p := range commonOf(faults) {
+		list = append(list, verdict{Promise: p.name, proof: proof{Samples: []domain.DeliveryID{}}})
+	}
+	for _, f := range faults {
+		if isOfAI(faults) && !f.spec().ofAI {
+			continue // its promises are about the sending
+		}
+		for _, p := range f.spec().promises {
+			// A channel that a fault closes does not have to go on.
+			isEnded := !slices.ContainsFunc(domain.Channels[:], func(c domain.Channel) bool {
+				return (f.hits(c) || p == promiseGoesOn) && !isClosing(faults, c)
+			})
+			if isEnded && (p == promiseResumes || p == promiseGoesOn) || len(faults) > 1 && p == promiseNeverStops {
+				continue
+			}
+			list = append(list, verdict{Promise: p, Fault: f.ID, proof: proof{
+				Samples: []domain.DeliveryID{}, LimitMS: limits[p].Milliseconds(),
+			}})
+		}
+	}
+	return list
+}
+
+// nothingTested is the judgement on a run whose evidence is gone.
+func nothingTested(faults []Fault, reason string) []verdict {
+	list := promised(faults)
+	for i := range list {
+		list[i].conclude(proof{}, reason)
+	}
+	return list
+}
+
+// worst is the result of the whole run.
+func worst(list []verdict) string {
+	for _, result := range worstFirst {
+		if slices.ContainsFunc(list, func(v verdict) bool { return v.Result == result }) {
+			return result
+		}
+	}
+	return ""
+}
+
+// nobodyLost compares every person with the provider's records. Equal totals would hide that one person got
+// two messages and another none.
+func nobodyLost(e *evidence) (p proof, reason string) {
+	if len(e.people) == 0 || e.records == nil {
+		return p, untestedNoEvidence
+	}
+	records := map[domain.DeliveryID][]record{}
+	for _, r := range e.records {
+		records[r.Delivery] = append(records[r.Delivery], r)
+	}
+	late := e.lateDeliveries()
+	found := map[domain.Channel]int64{}
+	for _, d := range e.people {
+		p.Checked++
+		found[d.Channel]++
+		isElsewhere := late[d.ID] || d.gaveUp() && e.has(d.Channel, promiseNobodyFailed) // another promise judges it
+		if !isElsewhere && !d.agrees(records[d.ID], slices.Contains(e.refused, d.ID)) {
+			p.against(d.ID)
+		}
+		delete(records, d.ID)
+	}
+	for _, id := range slices.SortedFunc(maps.Keys(records), func(a, b domain.DeliveryID) int { return bytes.Compare(a[:], b[:]) }) {
+		p.against(id) // the provider knows somebody whom we do not
+	}
+	for _, c := range e.stats {
+		if c.Target != found[c.Channel] {
+			p.Broken++
+		}
+	}
+	return p, ""
+}
+
+// The provider's codes, written down a second time on purpose: the audit does not trust the table that the
+// application uses.
+const (
+	codeUnreachable = "30003"
+	codeStop        = "21610"
+)
+
+var reasonOf = map[domain.Channel]map[string]domain.FailReason{
+	domain.SMS: {
+		codeUnreachable: domain.Unreachable, "30005": domain.UnknownNumber, "30006": domain.Landline,
+		"30007": domain.ContentRejected, "21211": domain.InvalidFormat, "21614": domain.InvalidFormat,
+	},
+	domain.Email: {
+		"5.1.1": domain.MailboxNotFound, "5.1.3": domain.InvalidFormat, "5.2.2": domain.MailboxFull, "5.7.1": domain.ContentRejected,
+	},
+}
+
+func failReason(channel domain.Channel, code string) domain.FailReason {
+	return cmp.Or(reasonOf[channel][code], domain.UnrecognizedError)
+}
+
+// agrees tells whether our final state of a person is what the provider's records say.
+func (d person) agrees(records []record, isRefused bool) bool {
+	isDelivered, isOpen := false, false
+	for _, r := range records {
+		isDelivered = isDelivered || r.Status == domain.ResultDelivered
+		isOpen = isOpen || r.Status != domain.ResultDelivered && !r.hasFailed()
+	}
+	switch d.Status {
+	case domain.Delivered:
+		return isDelivered
+	case domain.Skipped:
+		return !isDelivered && !isOpen
+	case domain.Failed:
+		if isDelivered || isOpen {
+			return false
+		}
+		if len(records) == 0 {
+			reason := domain.FailReason(d.Reason)
+			return reason == domain.RecipientRejected && isRefused || reason == domain.UnresolvedVariable
+		}
+		last := records[len(records)-1]
+		return last.ErrorCode != codeStop && failReason(d.Channel, last.ErrorCode) == domain.FailReason(d.Reason)
+	default:
+		return false // no final state
+	}
+}
+
+func (r record) hasFailed() bool {
+	return r.Status == domain.ResultUndelivered || r.Status == domain.ResultFailed
+}
+
+type addressKey struct {
+	channel domain.Channel
+	hash    string
+}
+
+// noSecondMessage counts every acceptance after the first one, delivered or not. Only a phone that was off
+// makes a second one right.
+func noSecondMessage(e *evidence) (p proof, reason string) {
+	last, late := map[addressKey]record{}, e.lateDeliveries()
+	for _, r := range e.records {
+		if late[r.Delivery] {
+			continue // atMostThree judges them
+		}
+		key := addressKey{r.Channel, r.AddressHash}
+		before, isSecond := last[key]
+		if isSecond && (!before.hasFailed() || before.ErrorCode != codeUnreachable) {
+			p.against(r.Delivery)
+		}
+		p.Checked++
+		last[key] = r
+	}
+	return p, ""
+}
+
+// numbersMatch compares the three places that count people.
+func numbersMatch(e *evidence) (p proof, reason string) {
+	if len(e.stats) == 0 || len(e.shown) == 0 || len(e.counted) == 0 {
+		return p, untestedNoEvidence
+	}
+	stored := maps.Clone(e.tallies)
+	for key, n := range e.counted {
+		p.Checked++
+		if stored[key] != n {
+			p.Broken++
+		}
+		delete(stored, key)
+	}
+	for _, n := range stored {
+		if n != 0 {
+			p.Broken++
+		}
+	}
+	for _, c := range e.stats {
+		p.Checked++
+		isShown := slices.ContainsFunc(e.shown, func(s channelNumbers) bool {
+			return s.Channel == c.Channel && s.Target == c.Target && s.Counts == c.Counts
+		})
+		if !isShown {
+			p.Broken++
+		}
+	}
+	return p, ""
+}
+
+const (
+	// mostConsentGap: a consent that was changed is changed back after two minutes, so a longer gap may hide it.
+	mostConsentGap = 2 * time.Minute
+	// commitTime: a change carries the time at which it was made, but others see it only once it is committed.
+	commitTime = time.Second
+)
+
+// consentRespected looks for messages to people whose consent was closed before the last check. The batch
+// got its ID right before that check, and the ID holds the time.
+func consentRespected(e *evidence) (p proof, reason string) {
+	changes := map[domain.DeliveryID][]consentChange{}
+	for _, c := range e.consents {
+		changes[c.Delivery] = append(changes[c.Delivery], c)
+	}
+	for _, r := range e.records {
+		p.Checked++
+		closed, isClosed := closedAt(changes[r.Delivery], r.AcceptedAt)
+		switch {
+		case !isClosed:
+		case closed.Before(r.Batch.Time().Add(-commitTime)):
+			p.against(r.Delivery)
+		default:
+			p.Undecided++
+		}
+	}
+	if e.consentGap > mostConsentGap {
+		return p, untestedConsentGap
+	}
+	return p, ""
+}
+
+// closedAt tells since when the consent was closed at that moment. Whoever never changed it had given it.
+func closedAt(changes []consentChange, at time.Time) (since time.Time, isClosed bool) {
+	var last consentChange
+	for _, c := range changes {
+		if !c.At.After(at) && c.At.After(last.At) {
+			last = c
+		}
+	}
+	return last.At, !last.At.IsZero() && !last.Allowed
+}
+
+// completesItself: the campaign ended before the run lost its patience and cancelled it.
+func completesItself(e *evidence) (p proof, reason string) {
+	if e.status == "" {
+		return p, untestedNoEvidence
+	}
+	p.Checked = 1
+	if e.status != domain.CampaignCompleted {
+		p.Broken = 1
+	}
+	return p, ""
+}
+package scenario
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"smart-campaign-composer/internal/domain"
+)
+
+// database reads the application's tables directly: a run must see what happens while api is dead.
+type database struct{ pool *pgxpool.Pool }
+
+// databasePatience is shorter than the pause between two reads would feel: Postgres dies during runs,
+// and a connection to a killed container hangs.
+const databasePatience = 3 * time.Second
+
+func openDatabase(ctx context.Context, url string) (*database, error) {
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, errors.New("invalid database url") // pgx's message may hold the password
+	}
+	const maxConns = 5
+	cfg.MaxConns, cfg.ConnConfig.ConnectTimeout = maxConns, databasePatience
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("creating pool: %w", err)
+	}
+	return &database{pool: pool}, nil
+}
+
+// isBusy tells whether a campaign is being prepared or sent, or has a call of the AI running.
+func (d *database) isBusy(ctx context.Context) (isBusy bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, databasePatience)
+	defer cancel()
+	err = d.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM campaigns WHERE status IN ('queued', 'sending'))
+		OR EXISTS (SELECT 1 FROM ai_calls WHERE status IN ('queued', 'running'))`).Scan(&isBusy)
+	if err != nil {
+		return false, fmt.Errorf("looking for running campaigns: %w", err)
+	}
+	return isBusy, nil
+}
+
+// owner reads who started the campaign. It reports false when there is no such campaign.
+func (d *database) owner(ctx context.Context, id domain.CampaignID) (owner domain.OwnerID, isFound bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, databasePatience)
+	defer cancel()
+	var text string
+	err = d.pool.QueryRow(ctx, "SELECT owner_id::text FROM campaigns WHERE id = $1", id.String()).Scan(&text)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return owner, false, nil
+	}
+	if err == nil {
+		err = owner.UnmarshalText([]byte(text))
+	}
+	if err != nil {
+		return owner, false, fmt.Errorf("reading the owner of a campaign: %w", err)
+	}
+	return owner, true, nil
+}
+
+// snapshot is the run's campaign at one moment.
+type snapshot struct {
+	at       time.Time
+	status   domain.CampaignStatus // empty before the campaign exists
+	version  int64
+	ai       generation // the newest one
+	channels []channelNumbers
+	// open is the number of people without a final result, and unread the results not applied yet.
+	open, unread int
+}
+
+type generation struct {
+	id     string
+	status domain.GenerationStatus
+	runs   int
+}
+
+func (s snapshot) isLaunched() bool {
+	return s.status == domain.CampaignQueued || s.status == domain.CampaignSending || s.status == domain.CampaignCompleted
+}
+
+func (s snapshot) isReady() bool {
+	return s.status == domain.CampaignReady && s.ai.status == domain.GenerationSucceeded
+}
+
+// numbers are the counters of the campaign when they were last read.
+type numbers struct {
+	ReadAt   time.Time        `json:"read_at"`
+	Channels []channelNumbers `json:"channels"`
+}
+
+type channelNumbers struct {
+	Channel      domain.Channel       `json:"channel"`
+	Status       domain.ChannelStatus `json:"status"`
+	Target       int64                `json:"target"`
+	Counts       counts               `json:"counts"`
+	Wait         *wait                `json:"wait"`
+	CancelReason *domain.CancelReason `json:"cancel_reason"`
+}
+
+// counts always add up to the target.
+type counts struct {
+	Delivered   int64 `json:"delivered"`
+	Awaiting    int64 `json:"awaiting"`
+	Pending     int64 `json:"pending"`
+	Retry       int64 `json:"retry"`
+	Skipped     int64 `json:"skipped"`
+	Failed      int64 `json:"failed"`
+	Unconfirmed int64 `json:"unconfirmed"`
+}
+
+type wait struct {
+	Reason domain.PauseReason `json:"reason"`
+	Until  time.Time          `json:"until"`
+}
+
+// read looks at everything in one round trip.
+func (d *database) read(ctx context.Context, id domain.CampaignID) (s snapshot, err error) {
+	ctx, cancel := context.WithTimeout(ctx, databasePatience)
+	defer cancel()
+	batch := &pgx.Batch{}
+	batch.Queue(`SELECT now(), c.status, c.version, a.id::text, a.status, a.runs
+			FROM campaigns c, LATERAL (SELECT * FROM ai_calls WHERE campaign_id = c.id 
+				ORDER BY created_at DESC, id DESC LIMIT 1) a WHERE c.id = $1`, id.String()).
+		QueryRow(func(row pgx.Row) error {
+			err := row.Scan(&s.at, &s.status, &s.version, &s.ai.id, &s.ai.status, &s.ai.runs)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		})
+	batch.Queue(`SELECT c.channel, c.status, c.target_count, c.cancel_reason,
+			coalesce(sum(s.count) FILTER (WHERE s.status = 'delivered'), 0)::bigint,
+			coalesce(sum(s.count) FILTER (WHERE s.status IN ('sending', 'unknown', 'provider_sent')), 0)::bigint,
+			coalesce(sum(s.count) FILTER (WHERE s.status = 'pending' AND s.reason = ''), 0)::bigint,
+			coalesce(sum(s.count) FILTER (WHERE s.status = 'pending' AND s.reason = 'retry'), 0)::bigint,
+			coalesce(sum(s.count) FILTER (WHERE s.status = 'skipped'), 0)::bigint,
+			coalesce(sum(s.count) FILTER (WHERE s.status = 'failed'), 0)::bigint,
+			coalesce(sum(s.count) FILTER (WHERE s.status = 'unconfirmed'), 0)::bigint,
+			p.pause_reason, p.paused_until
+		FROM campaign_channels c LEFT JOIN campaign_stats s USING (campaign_id, channel)
+			LEFT JOIN channel_state p ON p.channel = c.channel AND p.paused_until > now()
+		WHERE c.campaign_id = $1 GROUP BY c.campaign_id, c.channel, p.channel ORDER BY c.channel DESC`, id.String()).
+		Query(func(rows pgx.Rows) error {
+			for rows.Next() {
+				var c channelNumbers
+				var reason *domain.PauseReason
+				var until *time.Time
+				if err := rows.Scan(&c.Channel, &c.Status, &c.Target, &c.CancelReason, &c.Counts.Delivered,
+					&c.Counts.Awaiting, &c.Counts.Pending, &c.Counts.Retry, &c.Counts.Skipped, &c.Counts.Failed,
+					&c.Counts.Unconfirmed, &reason, &until); err != nil {
+					return err
+				}
+				if reason != nil && until != nil && c.Status == domain.ChannelSending {
+					c.Wait = &wait{Reason: *reason, Until: *until}
+				}
+				s.channels = append(s.channels, c)
+			}
+			return rows.Err()
+		})
+	batch.Queue(`SELECT count(*) FILTER (WHERE d.status IN ('pending', 'sending', 'unknown', 'provider_sent')),
+			count(*) FILTER (WHERE EXISTS (SELECT 1 FROM webhook_events e WHERE e.delivery_id = d.id AND e.processed_at IS NULL))
+		FROM deliveries d WHERE d.campaign_id = $1`, id.String()).
+		QueryRow(func(row pgx.Row) error { return row.Scan(&s.open, &s.unread) })
+	if err := d.pool.SendBatch(ctx, batch).Close(); err != nil {
+		return snapshot{}, fmt.Errorf("reading the campaign of the run: %w", err)
+	}
+	return s, nil
+}
