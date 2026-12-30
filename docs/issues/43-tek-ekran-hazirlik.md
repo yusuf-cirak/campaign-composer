@@ -29,5 +29,6 @@ Kitle, Mesajlar ve Kontrol adımları kalkar. Pazarlamacı metni yazıldığı k
 
 ## Sınırlar
 
+- Gerçek AI akışı yerel `gemma4:12b` ile denendi (30 Aralık 2026, 1366×768): metin canlı yazıldı, SMS düzenlenirken eski metin soldu, yazım bitince sayfa kaymadı.
 - Gerçek telefon, Firefox, Safari ve gerçek ekran okuyucu denenmedi.
 - Düzenleme beklenirken eski metnin solması ayrı bir testle sınanmaz.

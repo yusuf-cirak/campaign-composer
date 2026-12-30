@@ -1,6 +1,6 @@
 # 07: Gerçek LLM ile çalışma ve maliyet koruması
 
-Status: ready-for-agent
+Status: done
 
 **Kaynak:** [spec](../spec.md) ve [DECISIONS.md](../../DECISIONS.md): spec §5 (Maliyet ve retry); D11, D23, D29, D35
 
@@ -19,7 +19,8 @@ Status: ready-for-agent
 
 ## Kabul kriterleri
 
-- [ ] Case'teki İstanbul isteği gerçek LLM ile uçtan uca taslak üretir
+- [x] Case'teki İstanbul isteği gerçek LLM ile uçtan uca taslak üretir
+  - 30 Aralık 2026, yerel `gemma4:12b`: kural, SMS ve email tarayıcıda canlı yazıldı, taslak başlatmaya hazır oldu. Canlı modu kullanıcı da denedi
 - [x] 429 ve 5xx'te en fazla bir tekrar yapılır, `Retry-After` uygulanır
   - `TestWrite_RepeatsOnlyARefusalToStart`, `TestLiveMode_FreeTextBecomesADraftAndItsPriceIsKept` (429, 2 sn), `TestLiveMode_FailuresAreRepeatedAtMostOnce`
 - [x] Timeout veya akış başladıktan sonraki hatada tekrar yapılmaz
@@ -39,6 +40,6 @@ Status: ready-for-agent
 
 ## Comments
 
-- İlk kriter gerçek `AI_API_KEY` ister (01). Kod hazırdır; key `.env` dosyasına yazılınca denenir.
+- **Yerel modelin kural hatası:** Case'teki istek ayakkabıdan söz etmez, ama `gemma4:12b` 4 denemenin 3'ünde kurala "kategori ayakkabı" ekledi. Benzer eval cümlesinde 3 denemenin hiçbirinde eklemedi. Claude ile denenmedi. Ekran kuralı düz cümleyle gösterdiği için pazarlamacı hatayı başlatmadan önce görebilir.
 - Kesilen veya zaman aşımına uğrayan çağrının gerçek fiyatı bilinmez; en yüksek fiyatı harcanmış sayılır.
 - İstek limitleri tek `api` sürecinin belleğinde tutulur. İkinci bir `api` süreci açılırsa ortak bir yere taşınmalıdır.
