@@ -747,7 +747,8 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 - **Paralellik:** Aynı anda en fazla 24 test koşar (24 çekirdekte ölçüldü; daha küçük bilgisayarda `PARALLEL=12`). Gönderim gerçek saniyelik sıralar kullanır; fazlası bilgisayarı yavaşlatıp sıra kaçırtır. Kesin sıra bekleyen testler kaçan sıraları hesaba katar.
 - **Süreler** testte kısaltılır. Gerçek ayarla çökme `make test-e2e` içinde, ekranla aynı yoldan çalıştırılan üç senaryo koşusuyla sınanır: kesintide ölen `worker`, 30 saniyelik `api` ölümü, bozuk AI yanıtı. ✗ da "denenmedi" de testi düşürür. Uçtan uca testler dört gruba ayrılır ve her grup kendi Compose projesinde, aynı anda koşar. Adı hiçbir grupta geçmeyen test son grupta koşar, unutulamaz.
 - **Saat atlaması:** Sanal makinenin saati saniyelerce atlayabilir (Docker Desktop'ta 3 saniyeye kadar ölçüldü). `make test-e2e`, gönderim sürerken veritabanındaki sıra zamanlarını kaydırarak bunu üretir ve kimsenin mesajsız kalmadığını veya iki mesaj almadığını sınar. Makinenin saatine dokunulmaz.
-- **Uçtan uca** test ayrı komuttur: `make test-e2e`. `docker compose` ortamıyla HTTP ve SSE üzerinden konuşan Go testidir, tarayıcı kullanmaz. `make test` onu çalıştırmaz. `make check` linter'ı, `make test`'i ve `make test-e2e`'yi birlikte koşar; hedef en çok 5 dakikadır.
+- **Uçtan uca** test (`make test-e2e`), `docker compose` ortamıyla HTTP ve SSE üzerinden konuşan Go testidir, tarayıcı kullanmaz.
+- **Tek komut:** `make test` linter'ı, backend, arayüz ve uçtan uca testleri birlikte koşar; hedef en çok 5 dakikadır. Ayırmak zaman kazandırmıyordu ([ADR 0035](docs/adr/0035-test-yaklasimi.md)). Parçalar tek başına da çalışır: `make lint`, `make test-go`, `make test-web`, `make test-e2e`. Her uçtan uca grubun da kendi komutu vardır: `make test-e2e-outage`, `-clock`, `-dashboard`, `-rest`.
 - **Ortak kontrol:** Gönderim yapan her testin sonunda sayaçlar, açık kanalın işi, kişi başına mesaj sayısı ve izinler denetlenir.
 - **Kanıt:** Beş kritik koruma bir kez bilerek bozulur ve testin düştüğü görülür. Kabul kriteri, onu kanıtlayan testin adıyla işaretlenir.
 
@@ -802,7 +803,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 - **ID:** Standart `uuid` paketi ve tek generic tip, `ID[T]`.
 - **Valkey** kapalıyken de client kurulur ve sonra kendisi bağlanır. Kütüphanenin retry'ı kapalıdır.
 - **Provider istemcisi:** `net/http`. `Idempotency-Key` başlığı yollanmaz ve yönlendirme izlenmez; ikisi de POST'u kendiliğinden tekrarlatabilir.
-- **Test ve linter:** `testing`, `testing/synctest`, `go-cmp`, `testcontainers-go`. `golangci-lint` ayrı `make lint` komutundadır, `make test`'i etkilemez.
+- **Test ve linter:** `testing`, `testing/synctest`, `go-cmp`, `testcontainers-go`. `golangci-lint` `make lint` komutundadır, `make test` onu da koşar.
 
 **Neden:** Sessizce 0 olan bir limit veya gizli bir HTTP tekrarı, yanlış veya çift gönderime yol açar. İnternete açık süreçte AI anahtarı bulunmamalıdır. Provider'ın gövdeye alan eklemesi sonuçları kaybettirmemelidir.
 

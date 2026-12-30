@@ -432,11 +432,16 @@ Her arızanın sözü [docs/spec.md §14](docs/spec.md) içindedir.
 
 | Komut | Ne yapar |
 |---|---|
-| `make test` | Backend (race detector ile) ve arayüz testleri. Gerçek Postgres ve Valkey açar, bitince siler |
-| `make test-e2e` | Bütün servisleri dört ayrı Compose projesinde açar: üç senaryo koşusu, saat atlaması, canlı yayın, dashboard. Yaklaşık 4 dakika |
-| `make check` | Linter, `make test` ve `make test-e2e` birlikte. Yaklaşık 5 dakika, 7 GB bellek |
-| `make eval` | 40 Türkçe örneği gerçek modelle ölçer. **Para harcar:** önce tahmini yazar, onay bekler. Anahtar ister |
+| `make test` | Aşağıdaki linter ve testlerin hepsi, aynı anda. Yaklaşık 5 dakika, 7 GB bellek |
 | `make lint` | golangci-lint |
+| `make test-go` | Backend testleri, race detector ile. Gerçek Postgres ve Valkey açar, bitince siler |
+| `make test-web` | Arayüz testleri |
+| `make test-e2e` | Aşağıdaki dört uçtan uca grup, aynı anda. Her grup bütün servisleri kendi Compose projesinde açar, bitince siler. Yaklaşık 4 dakika |
+| `make test-e2e-outage` | Senaryo koşusu: gönderim sırasında `worker`'lar ve `runner` ölür |
+| `make test-e2e-clock` | Gönderim sırasında saat atlar |
+| `make test-e2e-dashboard` | Grafana panelleri kampanyanın sayılarını gösterir |
+| `make test-e2e-rest` | Kalanlar: sayfalar, canlı yayın, `api` ölümü, bozuk AI yanıtı, yabancı sayfadan gelen istek |
+| `make eval` | 40 Türkçe örneği gerçek modelle ölçer. **Para harcar:** önce tahmini yazar, onay bekler. Anahtar ister |
 
 İlk koşu imajları ve bağımlılıkları indirdiği için uzun sürer.
 

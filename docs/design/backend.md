@@ -158,7 +158,7 @@ func (p *Preparer) PrepareRecipients(ctx context.Context, id domain.CampaignID) 
 
 ## Testler
 
-- Domain ve use case testleri kendi paketinde, süreç testleri `internal/test/`, uçtan uca testler `internal/test/e2e/` altındadır. `make test` ikincisini çalıştırmaz. Ortak yardımcılar `internal/test/testkit`'tedir: şablondan veritabanı, kilitle yarış, worker süreci, ortak son kontrol. Yalnızca `_test.go` dosyaları import eder.
+- Domain ve use case testleri kendi paketinde, süreç testleri `internal/test/`, uçtan uca testler `internal/test/e2e/` altındadır. `make test-go` uçtan uca testleri çalıştırmaz, `make test` hepsini çalıştırır. Ortak yardımcılar `internal/test/testkit`'tedir: şablondan veritabanı, kilitle yarış, worker süreci, ortak son kontrol. Yalnızca `_test.go` dosyaları import eder.
 - Türler ve kurallar [spec §12](../spec.md)'dedir.
 
 ## Kütüphane ayarları

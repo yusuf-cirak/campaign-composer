@@ -621,9 +621,9 @@ Satırdan ilgili ize gidilir. Tempo araması varsayılan olarak 20 iz döner; sa
 
 ## 12. Testler
 
-- `make test`: bütün backend ve arayüz testleri. Yalnızca Docker gerekir, API key gerekmez. Go testleri `golang` container'ında `-race` ile, arayüz testleri `node` container'ında jsdom ile, aynı anda koşar. Açılan container, ağ ve volume'lar silinir; derleme önbelleği repodaki `.cache/` klasöründedir ve git'e girmez.
-- `make test-e2e`: dört ayrı `docker compose` projesi açar, uçtan uca Go testlerini gruplar halinde aynı anda koşar ve açtıklarını siler. Yalnızca Docker gerekir, tarayıcı kullanılmaz.
-- `make check`: linter, `make test` ve `make test-e2e` birlikte. Hedef en çok 5 dakika.
+- `make test`: linter, backend, arayüz ve uçtan uca testler birlikte. Hedef en çok 5 dakika. Yalnızca Docker gerekir, API key gerekmez.
+- `make test-go` ve `make test-web`: Go testleri `golang` container'ında `-race` ile, arayüz testleri `node` container'ında jsdom ile koşar. Açılan container, ağ ve volume'lar silinir; derleme önbelleği repodaki `.cache/` klasöründedir ve git'e girmez.
+- `make test-e2e`: dört ayrı `docker compose` projesi açar, uçtan uca Go testlerini gruplar halinde aynı anda koşar ve açtıklarını siler. Yalnızca Docker gerekir, tarayıcı kullanılmaz. Gruplar tek başına da çalışır: `make test-e2e-outage`, `make test-e2e-clock`, `make test-e2e-dashboard`, `make test-e2e-rest`.
 - `make eval`: gerçek LLM, 40 örnek (`backend/internal/test/eval_cases_test.go`). API key ister, tahmini maliyeti yazar ve onay bekler; `ONAY=e` onayı baştan verir, `MODEL` modeli seçer. Örnekler uygulamanın kendi use case'lerinden geçer: düzeltme çağrısı, kontroller ve 5 $ harcama sınırı ölçüme dahildir. AI yanıt vermezse örnek başarısız sayılır. Aynı kod `make test` içinde sahte Claude sunucusuyla sınanır.
 
 | Tür | Neyi kanıtlar | Dış servis |

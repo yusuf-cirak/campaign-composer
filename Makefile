@@ -14,14 +14,23 @@ GO_RUN := docker run --rm --init -v "$(CURDIR)/backend:/src" -v "$(CURDIR)/compo
 	-v /var/run/docker.sock:/var/run/docker.sock \
 	--add-host=host.docker.internal:host-gateway -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal
 
-.PHONY: check test test-go test-web test-e2e eval lint
+# Each group has its own Compose project, because a scenario run needs a system without other campaigns.
+# The last group takes every test that no other group names, so none can be forgotten.
+E2E_TESTS     := $(addprefix test-e2e-,outage clock dashboard rest)
+e2e_outage    := -run '^TestOutage'
+e2e_clock     := -run '^TestClock'
+e2e_dashboard := -run '^TestDashboard'
+e2e_rest      := -skip '^(TestOutage|TestClock|TestDashboard)'
 
-# Everything that has to pass, side by side.
-check:
-	@$(MAKE) --no-print-directory -j3 -k --output-sync=target lint test test-e2e
+.PHONY: test lint test-go test-web test-e2e e2e-images $(E2E_TESTS) eval
 
+# Everything that has to pass, side by side. Each part also runs alone.
+SIDE_BY_SIDE := --no-print-directory -j7 -k --output-sync=target
 test:
-	@$(MAKE) --no-print-directory -j2 --output-sync=target test-go test-web
+	@$(MAKE) $(SIDE_BY_SIDE) lint test-go test-web $(E2E_TESTS)
+
+test-e2e:
+	@$(MAKE) $(SIDE_BY_SIDE) $(E2E_TESTS)
 
 PKG ?= ./cmd/... ./internal/...
 # Each test has its own database and sends in real time slots. A computer that runs too many of them at
@@ -34,20 +43,11 @@ test-web:
 	docker build -q --target test -t scc-web-test -f web/Dockerfile .
 	docker run --rm --init scc-web-test
 
-# Each group has its own Compose project, because a scenario run needs a system without other campaigns.
-# The last group takes every test that no other group names, so none can be forgotten.
-E2E_GROUPS    := outage clock dashboard rest
-e2e_outage    := -run '^TestOutage'
-e2e_clock     := -run '^TestClock'
-e2e_dashboard := -run '^TestDashboard'
-e2e_rest      := -skip '^(TestOutage|TestClock|TestDashboard)'
+e2e-images:
+	docker compose -p $(E2E) build -q
 
 # The AI settings of .env are emptied, so the run never spends money and does not depend on them.
-test-e2e:
-	docker compose -p $(E2E) build -q
-	@$(MAKE) --no-print-directory -j4 -k --output-sync=target $(E2E_GROUPS:%=e2e-%)
-
-e2e-%:
+$(E2E_TESTS): test-e2e-%: e2e-images
 	@export AI_API_KEY= SCC_AI_PROVIDER= SCC_AI_MODEL= WEB_PORT=0 GRAFANA_PORT=0; \
 	cleanup() { docker compose -p $(E2E)-$* down -v --remove-orphans; }; \
 	trap cleanup EXIT; trap 'exit 130' INT TERM; \

@@ -42,3 +42,5 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D62 ve D28.
 
 - **Uzun testleri kısaltmak veya silmek:** Seçilmedi. En uzun ikisi gerçek süreleri bekler (AI sessizliği 105 saniye, boş duran sistem 1 dakika); kısaltılırsa sınanan söz değişir.
 - **Uçtan uca koşuları tek ortamda aynı anda koşmak:** Seçilmedi. Koşu, süren başka kampanya varken başlamaz ve arızalar öbür testleri bozar.
+
+**Sonradan değişti (30 Aralık 2026):** Uçtan uca testi `make test` dışında tutmanın nedeni süreydi. Testler aynı anda koşmaya başlayınca bu neden kalktı: `make test` 291, her şeyi koşan `make check` 290 saniye sürüyordu. `make check` kaldırıldı, `make test` artık linter ve uçtan uca testlerle birlikte her şeyi koşuyor. Bedeli bellektir: yaklaşık 7 GB. Yeterli belleği olmayan makinede parçalar tek tek koşulur (`make test-go`, `make test-web`, `make test-e2e`).

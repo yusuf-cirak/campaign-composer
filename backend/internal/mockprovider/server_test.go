@@ -57,7 +57,10 @@ func start(t *testing.T, change func(*config.MockProvider)) *fixture {
 	t.Helper()
 	f := &fixture{t: t, status: http.StatusOK}
 	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return // the test ended and closed the provider while it was sending
+		}
 		h := hook{at: time.Now(), channel: strings.TrimPrefix(r.URL.Path, "/webhooks/"), body: body,
 			timestamp: r.Header.Get(timestampHeader), signature: r.Header.Get(signatureHeader)}
 		if err := json.Unmarshal(body, &h.events); err != nil {

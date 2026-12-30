@@ -234,7 +234,7 @@ func TestValkey_SendingDoesNotNeedIt(t *testing.T) {
 					accepted++
 				}
 			}
-			const longest = 6 * time.Second // four slots of 1.05 seconds, and one that a busy computer missed
+			const longest = 7 * time.Second // four slots of 1.05 seconds, and two that a busy computer missed; missing every slot takes over 8
 			// A jump of the clock may get a request refused. The pause after it says nothing about Valkey.
 			wasPaused := accepted < len(posts)
 			if took := posts[len(posts)-1].at.Sub(posts[0].at); accepted != 5 || took > longest && !wasPaused {

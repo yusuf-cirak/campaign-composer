@@ -56,8 +56,8 @@ Status: done
   - `TestMeta_TellsTheModeAndGivesAnIdentity`; key `api` container'ına hiç gitmez
 - [x] `make test` yalnızca Docker kurulu makinede çalışır; `-race` açıktır (D62)
   - `make test`, `golang:1.27` container'ında `go test -race`
-- [x] `make test-e2e` ayrı bir compose projesinde `api`'ye ulaşır, sonra container, ağ ve volume bırakmaz; `make test` onu çalıştırmaz
-  - `make test-e2e` sonrasında e2e adlı container, ağ ve volume kalmadı; `make test` içinde `TestWeb_ReachesAPIAndServesPages` atlanır
+- [x] `make test-e2e` ayrı bir compose projesinde `api`'ye ulaşır, sonra container, ağ ve volume bırakmaz; `make test-go` onu çalıştırmaz
+  - `make test-e2e` sonrasında e2e adlı container, ağ ve volume kalmadı; `make test-go` içinde `TestWeb_ReachesAPIAndServesPages` atlanır
 - [x] Aynı anda koşan iki test birbirinin satırını görmez
   - `TestNewDB_TestsDoNotSeeEachOther`
 - [x] `make test` sonrasında, testler yarıda kesilse bile, testin açtığı container, ağ ve volume kalmaz

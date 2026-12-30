@@ -22,7 +22,7 @@ Bu komutlar case'in şartıdır; adları ve davranışları korunur.
 | Komut | Davranış |
 |---|---|
 | `docker compose up` | Tek komutla her şeyi açar: servisler, migration, 10.000 müşterilik seed, mock provider |
-| `make test` | Bütün backend ve arayüz testleri. Docker yeterlidir, API key gerekmez. Bitince açtığı container, ağ ve volume'ları siler |
+| `make test` | Linter, bütün backend ve arayüz testleri ve `make test-e2e`, birlikte. Docker yeterlidir, API key gerekmez. Bitince açtığı container, ağ ve volume'ları siler |
 | `make test-e2e` | `docker compose` ortamına karşı uçtan uca Go testi. Docker yeterlidir, tarayıcı kullanmaz. Aynı temizliği yapar |
 | `make eval` | Gerçek LLM ile eval. Para harcar: çalıştırmadan önce tahmini maliyeti söyle ve onay al |
 
