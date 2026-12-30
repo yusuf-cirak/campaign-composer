@@ -25,9 +25,9 @@ Pazarlamacı Başlat'a basar. Kampanya sıraya girer, alıcılar hazırlanır ve
   - `TestLaunch_RefusesAnUnfinishedCampaign`
 - [x] Hazırlama bitince `unique_recipient_count`, `deliveries` satırlarındaki farklı müşteri sayısına eşittir
   - `TestPrepare_WritesTheAudienceOnceAWorkerIsThere`
-- [x] Kontrol adımı kanal başına kişi sayısını, farklı kişi sayısını, ret metni dahil son metinleri ve uyarıları gösterir (D50)
+- [x] Hazırlık ekranı kanal başına kişi sayısını, farklı kişi sayısını ve ret metni dahil son metinleri, onay penceresi sayıları ve uyarıları gösterir (D50)
   - ekran: `review shows the numbers, the final texts and every warning`
-- [x] Onay penceresi kanal başına kişi sayısını ve mesajın geri alınamayacağını gösterir; **Kontrole geç** düğmesine çift tıklamak gönderimi başlatmaz
+- [x] Onay penceresi kanal başına kişi sayısını ve mesajın geri alınamayacağını gösterir; odak **Vazgeç**'te başlar
   - ekran: `double clicking to the review never launches; the dialog starts on cancel`, `a double click on send launches once`
 - [x] Başlatma yanıtı kaybolunca ekran kampanyanın gerçek durumunu gösterir; başlatma otomatik tekrarlanmaz
   - ekran: `a lost launch answer shows what really happened, without a second launch`, `a launch that never arrived is reported and not repeated`

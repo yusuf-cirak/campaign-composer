@@ -104,33 +104,51 @@ export const issueTexts = (channel: Channel, severity: Issue['severity']) =>
     .filter((issue) => issue.severity === severity)
     .map((issue) => issueText(channel, issue))
 
-/** Why the marketer cannot leave the audience step yet. */
-export function audienceBlockers(campaign: Campaign): string[] {
-  if (!campaign.audience) return ['İstek okunuyor.']
-  if (needsAcknowledgement(campaign)) return ['Uygulanamayan koşulu onayla veya kitleyi değiştir.']
-  if (campaign.generation?.kind === 'audience_revision' && isRunning(campaign))
-    return ['Kitle değiştiriliyor.']
-  const enabled = campaign.channels.filter((c) => c.enabled)
-  if (enabled.length > 0 && enabled.every((c) => c.recipients === 0))
-    return ['Bu kitlede kimse yok. Kitleyi değiştir.']
-  return []
+/** The channel the AI is on. It writes SMS first; email starts with its first letter. */
+export function channelBeingWritten(
+  campaign: Campaign,
+  fields: Record<string, string> | null,
+): ChannelName | null {
+  if (campaign.status !== 'ready' || !isRunning(campaign)) return null
+  if (campaign.generation?.kind === 'sms_revision') return 'sms'
+  if (campaign.generation?.kind === 'email_revision') return 'email'
+  if (campaign.generation?.kind === 'audience_revision') return null
+  if (Object.keys(fields ?? {}).some((field) => field.startsWith('email.'))) return 'email'
+  return missingTexts(campaign)[0]?.channel ?? null
 }
 
-/** Why the campaign cannot be launched yet, most important first. The server checks all again. */
-export function launchBlockers(campaign: Campaign, editing: readonly ChannelName[]): string[] {
-  const reasons = audienceBlockers(campaign)
-  const busy = busyWith(campaign)
-  if (busy && reasons.length === 0) reasons.push(`${busy}, bitmesini bekle.`)
+/** `part` is the card where the marketer can solve it. */
+export type Blocker = { part: Part; text: string }
+
+function audienceBlocker(campaign: Campaign): string | null {
+  if (!campaign.audience) return 'İstek okunuyor.'
+  if (needsAcknowledgement(campaign)) return 'Uygulanamayan koşulu onayla veya kitleyi değiştir.'
   const enabled = campaign.channels.filter((c) => c.enabled)
-  if (campaign.audience && enabled.length === 0) reasons.push('En az bir kanal aç.')
+  if (enabled.length > 0 && enabled.every((c) => c.recipients === 0))
+    return 'Bu kitlede kimse yok. Kitleyi değiştir.'
+  return null
+}
+
+/**
+ * What the marketer has to solve before the launch, most important first. A running generation also
+ * closes the launch, but nobody can solve that one. The server checks all again.
+ */
+export function launchBlockers(campaign: Campaign, editing: readonly ChannelName[]): Blocker[] {
+  const reasons: Blocker[] = []
+  const audience = audienceBlocker(campaign)
+  if (audience) reasons.push({ part: 'audience', text: audience })
+  const enabled = campaign.channels.filter((c) => c.enabled)
+  if (campaign.audience && enabled.length === 0)
+    reasons.push({ part: 'sms', text: 'En az bir kanal aç.' })
   for (const channel of enabled) {
-    const name = channelNames[channel.channel]
-    if (channel.recipients === 0) reasons.push(`${name} alacak kimse yok. Kanalı kapat.`)
-    else if (editing.includes(channel.channel))
-      reasons.push(`${name} değişikliğini kaydet veya vazgeç.`)
+    const part = channel.channel
+    const name = channelNames[part]
+    const add = (text: string) => reasons.push({ part, text })
+    if (channel.recipients === 0) add(`${name} alacak kimse yok. Kanalı kapat.`)
+    else if (editing.includes(part)) add(`${name} değişikliğini kaydet veya vazgeç.`)
     else if (!channel.content) {
-      if (!busy && !needsAcknowledgement(campaign)) reasons.push(`${name} metni eksik.`)
-    } else reasons.push(...issueTexts(channel, 'error'))
+      if (!needsAcknowledgement(campaign)) add(`${name} metni eksik.`)
+    } else issueTexts(channel, 'error').forEach(add)
   }
   return reasons
 }

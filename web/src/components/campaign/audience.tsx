@@ -1,3 +1,5 @@
+import { ChevronDownIcon, UsersIcon } from 'lucide-react'
+import { useState } from 'react'
 import { acknowledgeUnsupported, sendChange, setIncludeBlocked } from '@/api/actions'
 import type { Campaign } from '@/api/schema'
 import { Button } from '@/components/ui/button'
@@ -10,65 +12,112 @@ import {
   busyWith,
   failedGeneration,
   isRunning,
-  missingTexts,
 } from '@/lib/preparation'
+import { cn } from '@/lib/utils'
 import { AudienceBars } from './audience-bars'
-import { ActionError } from './card'
+import { ActionError, Card, cardId } from './card'
 import { InstructionBox, InstructionToggle } from './instruction'
-import { Notice } from './notice'
+import { Notice, Placeholder } from './notice'
 import { usePreparation } from './preparation-context'
 import { RetryNotice } from './retry-notice'
 import { useCampaignAction } from './use-campaign-action'
 
-/** The rule in words, its open questions, and the way to change it. */
-export function AudienceRule() {
+/** Who gets the campaign: the request, the rule made from it, the numbers and the way to change it. */
+export function AudienceCard() {
   const { campaign, instructions } = usePreparation()
   const { audience } = campaign
-  if (!audience) return null
   const failed = failedGeneration(campaign, 'audience_revision')
+  const recounting = isRunning(campaign) && campaign.generation?.kind === 'audience_revision'
   return (
-    <>
-      <p className="text-lg leading-snug font-medium text-pretty wrap-anywhere">
-        {audience.description}
-      </p>
-      {audience.unsupported.length > 0 ? <Unsupported audience={audience} /> : null}
-      {failed ? (
-        <RetryNotice
-          campaignId={campaign.id}
-          generation={failed}
-          title="Kitle değiştirilemedi"
-          kept="Önceki kitle duruyor."
-        />
-      ) : null}
-      {instructions.audience.open || !isRunning(campaign) ? (
+    <Card
+      id={cardId('audience')}
+      title="Kitle"
+      icon={<UsersIcon />}
+      state={!audience || recounting ? 'busy' : undefined}
+    >
+      <Request text={campaign.prompt} />
+      {audience ? (
         <>
-          <div className="-ml-2">
-            <InstructionToggle part="audience" />
+          <div
+            className={cn(
+              'grid gap-4 transition-opacity duration-200',
+              recounting && 'opacity-50',
+            )}
+          >
+            <p className="text-lg leading-snug font-medium text-pretty wrap-anywhere">
+              {audience.description}
+            </p>
+            {audience.unsupported.length > 0 ? <Unsupported audience={audience} /> : null}
+            <AudienceBars campaign={campaign} />
+            <BlockedAddresses />
           </div>
+          {failed ? (
+            <RetryNotice
+              campaignId={campaign.id}
+              generation={failed}
+              title="Kitle değiştirilemedi"
+              kept="Önceki kitle duruyor."
+            />
+          ) : null}
+          {instructions.audience.open || !isRunning(campaign) ? (
+            <div className="-ml-2">
+              <InstructionToggle part="audience" />
+            </div>
+          ) : null}
           <InstructionBox part="audience" />
         </>
+      ) : (
+        <Placeholder>
+          <p className="shimmer">İstek okunuyor</p>
+        </Placeholder>
+      )}
+    </Card>
+  )
+}
+
+const LONG_REQUEST = 200
+
+/** A long request must not push the rule and the numbers out of the card. */
+function Request({ text }: { text: string }) {
+  const [open, setOpen] = useState(false)
+  const long = text.length > LONG_REQUEST || text.split('\n').length > 4
+  return (
+    <div className="grid justify-items-start text-sm">
+      <p
+        className={cn(
+          'whitespace-pre-line text-muted-foreground wrap-anywhere',
+          long && !open && 'line-clamp-4',
+        )}
+      >
+        {text}
+      </p>
+      {long ? (
+        <Button
+          variant="ghost"
+          size="quiet"
+          className="-ml-2"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          {open ? 'İsteği kısalt' : 'İsteğin tamamı'}
+        </Button>
       ) : null}
-    </>
+    </div>
   )
 }
 
 function Unsupported({ audience }: { audience: NonNullable<Campaign['audience']> }) {
-  const { campaign, showLive } = usePreparation()
+  const { campaign } = usePreparation()
   const withKey = useIntentKey()
-  const acknowledge = useCampaignAction(
-    campaign.id,
-    () =>
-      withKey(audience.unsupported.join('|'), (key) =>
-        // The marketer accepts this rule and this number of people, nothing else.
-        sendChange(
-          campaign,
-          ({ audience }) => [audience?.description, audience?.unsupported],
-          (c) => acknowledgeUnsupported(c, key),
-        ),
+  const acknowledge = useCampaignAction(campaign.id, () =>
+    withKey(audience.unsupported.join('|'), (key) =>
+      // The marketer accepts this rule and this number of people, nothing else.
+      sendChange(
+        campaign,
+        ({ audience }) => [audience?.description, audience?.unsupported],
+        (c) => acknowledgeUnsupported(c, key),
       ),
-    () => {
-      if (missingTexts(campaign).length > 0) showLive()
-    },
+    ),
   )
   return (
     <Notice tone="warning" title={`Bu koşul uygulanamıyor: ${audience.unsupported.join(', ')}`}>
@@ -109,12 +158,18 @@ function BlockedAddresses() {
   if (channels.length === 0) return null
   const busy = busyWith(campaign)
   return (
-    <div className="grid justify-items-start gap-2">
-      <p className="font-medium">
-        {channels.map(blockedText).join(' ve ')}{' '}
-        {included ? 'bu kampanyada denenecek' : 'kitleye girmedi'}
-      </p>
-      <ul className="text-sm">
+    <details className="group text-sm">
+      <summary className="flex min-h-9 cursor-pointer list-none items-center gap-2 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
+        <span className="min-w-0 flex-1">
+          {channels.map(blockedText).join(' ve ')}{' '}
+          {included ? 'bu kampanyada denenecek' : 'kitleye girmedi'}
+        </span>
+        <ChevronDownIcon
+          aria-hidden="true"
+          className="size-4 shrink-0 transition-transform duration-200 group-open:rotate-180"
+        />
+      </summary>
+      <ul className="pt-1">
         {channels.flatMap(({ channel, blocked }) =>
           blocked.map(({ reason, count }) => (
             <li key={`${channel}-${reason}`} className="flex gap-2">
@@ -133,31 +188,9 @@ function BlockedAddresses() {
         Kapalı adresleri de dene
       </label>
       {busy ? (
-        <p className="text-sm text-muted-foreground">{busy}, bitince değiştirebilirsin.</p>
+        <p className="text-muted-foreground">{busy}, bitince değiştirebilirsin.</p>
       ) : null}
       <ActionError error={change.error} />
-    </div>
-  )
-}
-
-export function AudienceStep() {
-  const { campaign } = usePreparation()
-  return (
-    <section
-      aria-label="Kitle"
-      tabIndex={-1}
-      className="grid content-start gap-x-10 gap-y-6 rounded-2xl bg-card p-5 outline-none lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] fit:max-h-full fit:self-start fit:overflow-auto"
-    >
-      <div className="flex min-w-0 flex-col gap-3">
-        <h2 className="font-semibold">İsteğin</h2>
-        <p className="text-muted-foreground wrap-anywhere">{campaign.prompt}</p>
-        <h2 className="font-semibold">Bundan çıkan kitle</h2>
-        <AudienceRule />
-      </div>
-      <div className="flex min-w-0 flex-col gap-6">
-        <AudienceBars campaign={campaign} />
-        <BlockedAddresses />
-      </div>
-    </section>
+    </details>
   )
 }

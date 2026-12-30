@@ -78,7 +78,7 @@ Bu dosya geçerli son kararları ve kısa nedenlerini içerir. Projeyi ilk kez g
 - [D47](#d47-arayüz-hazır-template-üzerine-kurulmaz): Arayüz hazır template üzerine kurulmaz
 - [D48](#d48-hazırlık-ekranı-üretim-bitene-kadar-bekler): Hazırlık ekranı üretim bitene kadar bekler
 - [D49](#d49-görsel-yön-sayımdır-yalnızca-açık-tema-vardır): Görsel yön "Sayım"dır, yalnızca açık tema vardır
-- [D50](#d50-hazırlık-önce-canlı-yazılır-sonra-üç-adımda-kontrol-edilir): Hazırlık önce canlı yazılır, sonra üç adımda kontrol edilir
+- [D50](#d50-hazırlık-tek-ekrandadır-metin-yazıldığı-yerde-düzeltilir): Hazırlık tek ekrandadır, metin yazıldığı yerde düzeltilir
 - [D51](#d51-takip-ekranında-her-kanalın-kendi-kartı-vardır): Takip ekranında her kanalın kendi kartı vardır
 - [D52](#d52-canlı-veri-tek-bağlantıdan-gelir-bağlantı-her-açılışta-kendine-yeter): Canlı veri tek bağlantıdan gelir, bağlantı her açılışta kendine yeter
 - [D60](#d60-api-sözleşmesi-spectedir-iki-taraf-aynı-örnekleri-okur): API sözleşmesi spec'tedir, iki taraf aynı örnekleri okur
@@ -596,7 +596,7 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 - **"Sonuç bekleniyor"** sayısı kabul edilenleri (`provider_sent`), yoldakileri (`sending`) ve belirsizleri (`unknown`) birlikte gösterir.
 - **Tema:** Yalnızca açık. Renkler anlamlarıyla adlandırılır, koyu tema sonradan ekran kodu değişmeden eklenebilir.
 - **Yazı tipi:** Geologica. `@fontsource-variable/geologica` paketiyle uygulamanın içinden yüklenir.
-- **Hareket:** Yalnızca bir değişikliği anlatır. Rakamlar sayarak artmaz, sayfa açılışında animasyon yoktur.
+- **Hareket:** Yalnızca bir değişikliği anlatır. AI yazarken görünen efektler de böyledir (D50); hareketi azaltmayı seçen kullanıcıda kapanır. Rakamlar sayarak artmaz, sayfa açılışında animasyon yoktur.
 
 **Neden:** Gönderim binlerce kişiye gider ve geri alınamaz; pazarlamacı kimin ne olduğunu eksiksiz görmelidir. "Kabul edildi" müşterinin kabulü, "gönderildi" ise ulaştı sanılır. Yoldaki kişi "gönderilecek" sayılsaydı **İptal et** penceresi, mesajı alabilecek kişiler için "gönderilmeyecek" derdi. Tek tema, her durumun iki kez denetlenmesini önler.
 
@@ -608,18 +608,21 @@ Kanalı seed değil prompt belirler. İzinleri rastgele değiştiren worker değ
 
 **Elenen seçenekler:** [ADR 0019](docs/adr/0019-gorsel-yon-sayim.md)
 
-### D50. Hazırlık önce canlı yazılır, sonra üç adımda kontrol edilir
+### D50. Hazırlık tek ekrandadır, metin yazıldığı yerde düzeltilir
 **Karar:**
-- **Canlı yazım:** İstek gönderilince kitle, SMS ve email aynı ekranda açılır ve sırayla dolar: önce kitle, sonra SMS, sonra email. Yazılan metin hep görünür; dar ekranda sayfa yazıyı izler, pazarlamacı kaydırınca bırakır. Yazım bitince ekran kendiliğinden değişmez.
-- **Daktilo görünümü:** Gelen metin parçası ekrana birkaç harflik adımlarla dökülür. Gelmemiş metin gösterilmez.
-- **Üç adım:** 1 Kitle, 2 Mesajlar (SMS ve email yan yana), 3 Kontrol. Adımların durumu üstte hep görünür, geri dönmek serbesttir. İleri gidilemiyorsa nedeni düğmenin yanında yazar.
-- **Kart düğmeleri:** Metnin altında **Düzenleme iste** ve **Elle düzelt** durur; kitle kartında yalnızca **Düzenleme iste** vardır. Talimat kutusu ve örnekleri **Düzenleme iste**'ye basınca açılır, kapatılınca yazılan kaybolmaz. Düğmeler yazım bitince canlı ekranda da görünür.
+- **Tek ekran:** Kitle, SMS ve email kartları yan yana durur ve sırayla dolar: önce kitle, sonra SMS, sonra email. Pazarlamacı aynı kartta okur, düzeltir, kanalı açıp kapatır ve aynı ekrandan başlatır. Ayrı kontrol adımı yoktur.
+- **Yazılma görünümü:** Gelen metin birkaç harflik adımlarla dökülür, her yeni kelime yumuşakça belirir, sonunda imleç yanıp söner. Yazılan kart çerçeveyle öne çıkar, sırası gelmeyen kart soluk durur, beklenen işin yazısından ışık geçer. Gelmemiş metin gösterilmez.
+- **Yazım bitince yerleşim oynamaz:** Düğmelerin yeri yazım sürerken de ayrılmıştır, email kutusu kaydırıldığı yerde kalır. Dar ekranda sayfa yazıyı izler, pazarlamacı kaydırınca bırakır.
+- **Kart düğmeleri:** Metnin altında **Düzenleme iste** ve **Elle düzelt** durur; kitle kartında yalnızca **Düzenleme iste** vardır. Talimat kutusu basınca açılır, kapatılınca yazılan kaybolmaz. Düzenleme beklenirken eski metin soluk görünür, hata olursa eski haliyle kalır.
+- **Kitle kartı:** Kapalı adresler tek satırdır, dökümü ve anahtarı tıklayınca açılır. Uzun istek kısaltılır, düğmeyle tamamı görünür.
 - **Kaydırma:** Masaüstünde sayfa kaymaz, uzun içerik kendi kartında kayar. Küçük pencerede ve telefonda sayfa kayabilir.
-- **Başlatma:** Son metinler, sayılar ve uyarılar Kontrol adımındadır. Onay penceresi yalnızca sayıyı, mesajın geri alınamayacağını, gönderimin iptal edilebileceğini ve **Vazgeç** ile **Gönder** düğmelerini gösterir.
+- **Başlatma:** Alt çubuk kişi sayılarını ve başlatmaya engel olan ilk nedeni gösterir; nedene basınca ilgili kart öne gelir. Onay penceresi sayıları, uyarıları, mesajın geri alınamayacağını ve gönderimin iptal edilebileceğini yazar.
 
-**Neden:** Metnin yazılışı canlı görünmelidir; yalnızca adımlar olsaydı pazarlamacı 1. adımdayken metinler görünmeden yazılırdı. Sıralı akış tek AI çağrısıyla olur. Onay penceresi kalır, çünkü **Kontrole geç** ve **Gönderimi başlat** aynı yerdedir; çift tıklama gönderimi başlatmamalıdır.
+**Neden:** Üç adım, yazılırken okunan içeriği yeniden gösterip yeniden onaylatıyordu; düzenleme de iki ayrı yerde yapılabiliyordu. Adımlara özel üç şey (kapalı adresler, kanal anahtarları, uyarılar) kartlara ve onay penceresine sığar. Onay penceresi kalır, çünkü giden mesaj geri alınamaz.
 
-**Artifact:** [Hazırlık ekranı taslakları](https://claude.ai/artifact/DWNYxjddKg6VxA4eaAWh1S). Masa, Odak ve Belge taslaklarından doğan, seçilen **Adım** yerleşimini tıklanabilir gösterir.
+**Bilinen sınır:** Uyarıların toplu listesi yalnızca onay penceresindedir.
+
+**Artifact:** [Hazırlık ekranı taslakları](https://claude.ai/artifact/DWNYxjddKg6VxA4eaAWh1S). Masa, Odak, Belge ve önce seçilen **Adım** yerleşimini gösterir. Bugünkü ekran, Adım taslağının canlı yazım görünümünden doğdu.
 
 **Elenen seçenekler:** [ADR 0023](docs/adr/0023-hazirlik-yerlesimi.md)
 

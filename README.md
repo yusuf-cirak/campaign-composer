@@ -36,7 +36,7 @@ Yukarıdaki isteğin ekranları, test modunda:
 ## Nasıl çalışır
 
 1. **İstek:** AI önce kitle kuralını, sonra her kanalın metnini üretir; metin ekrana canlı akar. Kuralı backend doğrular ve SQL'i kendisi kurar.
-2. **Kontrol:** Pazarlamacı kitleyi ve metinleri üç adımda inceler, elle düzeltir veya AI'a talimat verir. Her kanalın gerçek kişi sayısını görür.
+2. **Kontrol:** Pazarlamacı kitleyi ve metinleri yazıldıkları ekranda inceler, elle düzeltir veya AI'a talimat verir. Her kanalın gerçek kişi sayısını görür.
 3. **Gönderim:** Üç `worker` mesajları kanal başına saniyede en fazla 100 kişiyle yollar. İzin ve kural her gönderimden hemen önce yeniden kontrol edilir.
 4. **Takip:** Teslim, hata, tekrar ve belirsiz sonuçlar ekranda canlı görünür. Her kampanyanın hikâyesi Grafana'da tek sayfadadır.
 5. **Kanıt:** Senaryo modu sistemi gerçekten bozar ve verdiği sözleri denetler. 29 Aralık 2026'daki seride 18 hazır senaryonun 18'i "Tutuldu" ([sonuçlar](docs/issues/41-hepsini-calistir.md)).
@@ -86,7 +86,7 @@ Tasarım sırasında hazırlanan etkileşimli sayfalar. Kararın yazılı hali s
 |---|---|---|---|
 | [Kampanya akış haritası](https://claude.ai/artifact/7Gr5SEDdSDf6eRnaYsARyW) | Kampanyanın ve tek bir kişinin durumları, verilen kararlar, "Neyi neden seçmedik" listesi | Bütün akış | [DECISIONS.md](DECISIONS.md), [docs/adr/](docs/adr/) |
 | [Görsel yön karşılaştırması](https://claude.ai/artifact/KSqKyjkYa6rvutoCVKRcJK) | Aynı gönderimin üç görsel yönü: Sayım, İki hat, Mesajın kendisi | **Sayım:** kitledeki her kişinin hesabını veren çubuk; hem hazırlıkta hem takipte işe yarayan tek yön | [D49](DECISIONS.md#d49-görsel-yön-sayımdır-yalnızca-açık-tema-vardır), [ADR 0019](docs/adr/0019-gorsel-yon-sayim.md) |
-| [Hazırlık ekranı taslakları](https://claude.ai/artifact/DWNYxjddKg6VxA4eaAWh1S) | Masa, Odak ve Belge taslaklarından doğan son yerleşim | **Adım:** metin canlı yazılır, sonra üç adımda kontrol edilir; tek sayfada email ekrana sığmıyordu | [D50](DECISIONS.md#d50-hazırlık-önce-canlı-yazılır-sonra-üç-adımda-kontrol-edilir), [ADR 0023](docs/adr/0023-hazirlik-yerlesimi.md) |
+| [Hazırlık ekranı taslakları](https://claude.ai/artifact/DWNYxjddKg6VxA4eaAWh1S) | Masa, Odak, Belge ve Adım yerleşimleri | **Tek ekran:** metin yazıldığı kartta düzeltilir ve oradan başlatılır. Önce seçilen Adım, aynı içeriği tekrar onaylattığı için bırakıldı | [D50](DECISIONS.md#d50-hazırlık-tek-ekrandadır-metin-yazıldığı-yerde-düzeltilir), [ADR 0023](docs/adr/0023-hazirlik-yerlesimi.md) |
 | [Canlı takip taslakları](https://claude.ai/artifact/AQGG2a9Z5Pzn7Jh3ASUyjX) | Hatlar, Tablo ve Sonuçlar yerleşimleri | **Hatlar:** her kanalın kendi kartı; kanallar ayrı iptal edilir ve ayrı biter | [D51](DECISIONS.md#d51-takip-ekranında-her-kanalın-kendi-kartı-vardır), [ADR 0024](docs/adr/0024-takip-yerlesimi.md) |
 
 ## Kurulum

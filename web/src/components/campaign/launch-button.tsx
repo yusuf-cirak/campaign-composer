@@ -10,8 +10,9 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
-import { requestError } from '@/lib/messages'
-import { messageCounts } from '@/lib/preparation'
+import { formatNumber, requestError } from '@/lib/messages'
+import { launchWarnings, messageCounts } from '@/lib/preparation'
+import { Notice } from './notice'
 import { usePreparation } from './preparation-context'
 import { useCampaignAction } from './use-campaign-action'
 
@@ -31,6 +32,7 @@ export function LaunchButton({ blocked, describedBy }: Props) {
   const cancel = useRef<HTMLButtonElement>(null)
   const start = useCampaignAction<number>(campaign.id, (version) => launch(campaign.id, version))
 
+  const warnings = launchWarnings(campaign)
   const outdated = confirming !== null && (confirming !== campaign.version || blocked)
   const open =
     start.isPending || (confirming !== null && !outdated && !start.error && !start.isSuccess)
@@ -67,9 +69,20 @@ export function LaunchButton({ blocked, describedBy }: Props) {
           <AlertDialogHeader>
             <AlertDialogTitle>{messageCounts(campaign)} gönderilsin mi?</AlertDialogTitle>
             <AlertDialogDescription>
-              Giden mesaj geri alınamaz. Gönderimi istediğin an iptal edebilirsin.
+              {formatNumber(campaign.audience?.unique_recipients ?? 0)} farklı kişiye gidecek. Giden
+              mesaj geri alınamaz, metin ve kural artık değişmez. Gönderimi istediğin an iptal
+              edebilirsin.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {warnings.length > 0 ? (
+            <Notice tone="warning" title="Göndermeden önce bil">
+              <ul className="grid max-h-[40dvh] list-disc gap-1.5 overflow-auto pl-4 text-sm">
+                {warnings.map((warning) => (
+                  <li key={warning}>{warning}</li>
+                ))}
+              </ul>
+            </Notice>
+          ) : null}
           <AlertDialogFooter>
             <AlertDialogCancel ref={cancel} disabled={start.isPending}>
               Vazgeç

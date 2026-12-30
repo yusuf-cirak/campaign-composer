@@ -2,14 +2,21 @@ import { type Channel, smsSize, subjectSize } from '@/lib/preparation'
 import { cn } from '@/lib/utils'
 import { EmailPreview, SmsPreview } from './message-preview'
 
-export function FinalText({ channel }: { channel: Channel }) {
+/**
+ * A function, not a component: where the text was just written, React keeps the same preview and the
+ * email box does not jump back to its top.
+ */
+export function finalText(channel: Channel, outdated = false) {
   if (!channel.content) return null
+  const { opt_out_text: optOut } = channel.content
   return channel.channel === 'sms' ? (
-    <SmsPreview text={channel.content.text} optOut={channel.content.opt_out_text} />
+    <SmsPreview text={channel.content.text} optOut={optOut} outdated={outdated} />
   ) : (
-    <EmailPreview email={channel.content} optOut={channel.content.opt_out_text} />
+    <EmailPreview email={channel.content} optOut={optOut} outdated={outdated} />
   )
 }
+
+export const FinalText = ({ channel }: { channel: Channel }) => finalText(channel)
 
 const over = (size: { characters: number; limit: number }) =>
   cn(size.characters > size.limit && 'font-medium text-destructive')

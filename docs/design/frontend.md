@@ -24,10 +24,10 @@ Bu dosya her ekranın backend'den istediği veriyi ve spec'teki eksikleri tutar.
 | Kart başına 2 örnek talimat (`GET /api/meta`) | Tıklanınca talimat kutusunu doldurur |
 | 422 `test_mode_example_only` | Talimat kutusunda kalan metnin altında açıklama ve örnekler |
 | Farklı kişi sayısı | Kitle kartında ve başlatma penceresinde: "3.000 SMS, 5.000 email, 6.200 farklı kişi" |
-| Kanal başına kişi sayısı, nedene göre kapalı adres sayısı, `include_blocked` | Kitle ve Kontrol adımları, başlatma penceresi |
+| Kanal başına kişi sayısı, nedene göre kapalı adres sayısı, `include_blocked` | Kitle kartı, alt çubuk, başlatma penceresi |
 | Desteklenmeyen koşullar ve onay durumu | Onay ve başlatma uyarısı |
 | Seçili kanallar; kapalı kanalın saklanan metni | Kanal geri açılınca metni göstermek |
-| Metinler, ret metni, alan başına doğrulama hataları ve uyarıları | Canlı yazım, Mesajlar ve Kontrol adımları |
+| Metinler, ret metni, alan başına doğrulama hataları ve uyarıları | SMS ve Email kartları |
 | Email düğmesinin adresi (`button_url`) | Kesin email önizlemesinde düğmenin altında; pazarlamacı bağlantının nereye gittiğini başlatmadan görür |
 
 ## `/campaigns/$id`, takip

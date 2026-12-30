@@ -1,17 +1,16 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { expect, test } from 'vitest'
-import { audienceBlockers, launchBlockers, smsSize } from '@/lib/preparation'
+import { launchBlockers, smsSize } from '@/lib/preparation'
 import { audience, campaign, email, meta, sms } from '@/mocks/fixtures'
 import type { ScenarioName } from '@/mocks/scenarios'
 import { button, card, changes, play, showApp } from '@/test/app'
 import { server } from '@/test/server'
 
-async function open(scenario: ScenarioName, step: 1 | 2 | 3 = 1) {
+async function open(scenario: ScenarioName) {
   play(scenario)
   const { user } = showApp()
-  if (step >= 2) await user.click(await button('Mesajlara geç'))
-  if (step === 3) await user.click(await button('Kontrole geç'))
+  await screen.findByRole('region', { name: 'Kitle' })
   const click = async (name: string) => user.click(await button(name))
   const clickIn = async (where: 'SMS' | 'Email', name: string) =>
     user.click((await card(where)).getByRole('button', { name }))
@@ -29,33 +28,44 @@ const shows = (name: 'SMS' | 'Email', text: string | RegExp) =>
 const dialogGone = () =>
   waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
 
-test('writing leads to the steps', async () => {
-  const { click } = await open('sorunsuz-yazim')
-  expect(await button('Kitleyi kontrol et')).toBeDisabled()
+test('the text stays where it was written and is corrected and launched there', async () => {
+  await open('sorunsuz-yazim')
+  expect(await button('Gönderimi başlat')).toBeDisabled()
+  await waitFor(() => expect(document.querySelector('[data-caret]')).not.toBeNull())
+  const cards = screen.getAllByRole('region')
   await screen.findByText('Metinler hazır.', {}, { timeout: 15_000 })
-  await click('Kitleyi kontrol et')
-  expect(await screen.findByRole('heading', { name: 'Bundan çıkan kitle' })).toBeVisible()
-  expect(screen.getByRole('group', { name: '1. adım' })).toHaveFocus()
+  expect(screen.getAllByRole('region')).toEqual(cards)
+  expect(document.querySelector('[data-caret]')).toBeNull()
+  for (const name of ['SMS', 'Email'] as const)
+    expect((await card(name)).getByRole('button', { name: 'Elle düzelt' })).toBeVisible()
+  expect(await button('Gönderimi başlat')).toBeEnabled()
 })
 
-test('the reason for not going on is next to the button', async () => {
-  await open('uzun-sms', 2)
-  expect(await button('Kontrole geç')).toBeDisabled()
+test('the email box keeps its place when the writing ends', async () => {
+  await open('sorunsuz-yazim')
+  const box = await screen.findByRole('group', { name: 'Email önizlemesi' }, { timeout: 15_000 })
+  await screen.findByText('Metinler hazır.', {}, { timeout: 15_000 })
+  expect(screen.getByRole('group', { name: 'Email önizlemesi' })).toBe(box)
+})
+
+test('the reason for not launching is next to the button and leads to its card', async () => {
+  const { user } = await open('uzun-sms')
+  expect(await button('Gönderimi başlat')).toBeDisabled()
   expect(screen.getByRole('status')).toHaveTextContent(
     /^SMS \d+ karakter\. \d+ karakter kısalt\.$/,
   )
+  await user.click(within(screen.getByRole('status')).getByRole('button'))
+  expect(screen.getByRole('region', { name: 'SMS' })).toHaveFocus()
 })
 
-test('an instruction survives closing the box, moving between steps and a 422', async () => {
-  const { click, clickIn, fill } = await open('kapali-adresler', 2)
+test('an instruction survives closing the box and a 422', async () => {
+  const { clickIn, fill } = await open('kapali-adresler')
   const box = async () => (await card('SMS')).getByRole('textbox')
   await clickIn('SMS', 'Düzenleme iste')
   expect(await box()).toHaveFocus()
   await fill(await box(), 'Emoji ekle')
   await clickIn('SMS', 'Düzenleme iste')
   expect((await card('SMS')).queryByRole('textbox')).not.toBeInTheDocument()
-  await click('Geri')
-  await click('Mesajlara geç')
   await clickIn('SMS', 'Düzenleme iste')
   expect(await box()).toHaveValue('Emoji ekle')
   await clickIn('SMS', 'Gönder')
@@ -64,20 +74,20 @@ test('an instruction survives closing the box, moving between steps and a 422', 
 })
 
 test('an open edit closes the launch and the instruction of its card', async () => {
-  const { clickIn } = await open('kapali-adresler', 2)
+  const { clickIn } = await open('kapali-adresler')
   const sms = await card('SMS')
-  expect(await button('Kontrole geç')).toBeEnabled()
+  expect(await button('Gönderimi başlat')).toBeEnabled()
   expect(sms.getByRole('button', { name: 'Düzenleme iste' })).toBeVisible()
   await clickIn('SMS', 'Elle düzelt')
-  expect(await button('Kontrole geç')).toBeDisabled()
+  expect(await button('Gönderimi başlat')).toBeDisabled()
   expect(screen.getByText('SMS değişikliğini kaydet veya vazgeç.')).toBeVisible()
   expect(sms.queryByRole('button', { name: 'Düzenleme iste' })).not.toBeInTheDocument()
   await clickIn('SMS', 'Vazgeç')
-  expect(await button('Kontrole geç')).toBeEnabled()
+  expect(await button('Gönderimi başlat')).toBeEnabled()
 })
 
 test('an instruction longer than 500 letters cannot be sent', async () => {
-  const { user, clickIn } = await open('kapali-adresler', 2)
+  const { user, clickIn } = await open('kapali-adresler')
   await clickIn('SMS', 'Düzenleme iste')
   const sms = await card('SMS')
   await user.paste('ş'.repeat(500))
@@ -91,7 +101,7 @@ test('an instruction longer than 500 letters cannot be sent', async () => {
 })
 
 test('an instruction rewrites only its own message; others can be typed in but not saved', async () => {
-  const { clickIn, fill } = await open('kapali-adresler', 2)
+  const { clickIn, fill } = await open('kapali-adresler')
   await clickIn('Email', 'Elle düzelt')
   const email = await card('Email')
   const sms = await card('SMS')
@@ -111,7 +121,7 @@ test('an instruction rewrites only its own message; others can be typed in but n
 })
 
 test('a live update keeps unsaved text and shows both versions', async () => {
-  const { clickIn, fill } = await open('baska-sekme', 2)
+  const { clickIn, fill } = await open('baska-sekme')
   await clickIn('SMS', 'Elle düzelt')
   const sms = await card('SMS')
   const box = sms.getByLabelText('SMS metni')
@@ -125,7 +135,7 @@ test('a live update keeps unsaved text and shows both versions', async () => {
 })
 
 test('stale version: another field changed, so the save is repeated once', async () => {
-  const { clickIn, fill } = await open('eski-version', 2)
+  const { clickIn, fill } = await open('eski-version')
   await clickIn('SMS', 'Elle düzelt')
   await fill((await card('SMS')).getByLabelText('SMS metni'), 'Benim metnim')
   await clickIn('SMS', 'Kaydet')
@@ -135,7 +145,7 @@ test('stale version: another field changed, so the save is repeated once', async
 })
 
 test('stale version: the same text changed, so the marketer chooses', async () => {
-  const { clickIn, fill } = await open('ayni-metin', 2)
+  const { clickIn, fill } = await open('ayni-metin')
   await clickIn('SMS', 'Elle düzelt')
   const sms = await card('SMS')
   await fill(sms.getByLabelText('SMS metni'), 'Benim metnim')
@@ -149,7 +159,7 @@ test('stale version: the same text changed, so the marketer chooses', async () =
 })
 
 test('a lost answer while saving keeps the text', async () => {
-  const { clickIn, fill } = await open('kapali-adresler', 2)
+  const { clickIn, fill } = await open('kapali-adresler')
   server.use(http.patch('/api/campaigns/:id/content/:channel', () => HttpResponse.error()))
   await clickIn('SMS', 'Elle düzelt')
   const box = (await card('SMS')).getByLabelText('SMS metni')
@@ -169,11 +179,12 @@ test('switches do not call the AI; a missing text is written on request', async 
 })
 
 test('turning a channel off keeps its text; blocked addresses change the count', async () => {
-  const { user, click } = await open('kapali-adresler')
+  const { user } = await open('kapali-adresler')
+  expect(screen.getByText(/Sabit hat, SMS alamaz/)).not.toBeVisible()
+  await user.click(screen.getByText(/kitleye girmedi/))
   expect(await screen.findByText(/Sabit hat, SMS alamaz/)).toBeVisible()
   await user.click(screen.getByRole('switch', { name: 'Kapalı adresleri de dene' }))
   await (await card('Kitle')).findByText('3.184')
-  await click('Mesajlara geç')
   const sms = await card('SMS')
   await user.click(sms.getByRole('switch', { name: 'SMS kanalı' }))
   await sms.findByText(/Metin saklanıyor/)
@@ -183,10 +194,10 @@ test('turning a channel off keeps its text; blocked addresses change the count',
 })
 
 test('nobody for SMS: the channel must be turned off first', async () => {
-  const { clickIn } = await open('sifir-kisi', 2)
+  const { clickIn } = await open('sifir-kisi')
   expect(screen.getByRole('status')).toHaveTextContent(/SMS alacak kimse yok/)
   await clickIn('SMS', "SMS'i kapat")
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Kontrole geç' })).toBeEnabled())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Gönderimi başlat' })).toBeEnabled())
 })
 
 test('nobody in the whole audience: the screen says so and the launch stays closed', () => {
@@ -194,12 +205,14 @@ test('nobody in the whole audience: the screen says so and the launch stays clos
     audience: { ...audience, unique_recipients: 0 },
     channels: [sms({ recipients: 0, content: null }), email({ recipients: 0, content: null })],
   })
-  expect(audienceBlockers(empty)).toEqual(['Bu kitlede kimse yok. Kitleyi değiştir.'])
-  expect(launchBlockers(empty, [])).toContain('Bu kitlede kimse yok. Kitleyi değiştir.')
+  expect(launchBlockers(empty, [])[0]).toEqual({
+    part: 'audience',
+    text: 'Bu kitlede kimse yok. Kitleyi değiştir.',
+  })
 })
 
 test('a failed instruction keeps the old text and can be retried', async () => {
-  const { clickIn } = await open('talimat-basarisiz', 2)
+  const { clickIn } = await open('talimat-basarisiz')
   const sms = await card('SMS')
   expect(sms.getByText(/yarıda kesildi\. Önceki metin duruyor/)).toBeVisible()
   expect(sms.getByText(/Sepetindeki ürünler/)).toBeVisible()
@@ -214,14 +227,15 @@ test('SMS length includes the opt-out text and letters outside the GSM alphabet'
 })
 
 test('HTML in a message stays text; the variable shows a sample name', async () => {
-  await open('uyarilar', 2)
+  await open('uyarilar')
   expect((await card('Email')).getByText(/<img src=x/)).toHaveTextContent(/<b>Merhaba<\/b> Elif/)
   expect(document.querySelector('main img')).toBeNull()
 })
 
-test('review shows the numbers, the final texts and every warning', async () => {
-  await open('uyarilar', 3)
-  const review = within(await screen.findByRole('region', { name: 'Kontrol' }))
+test('the confirmation shows the numbers and every warning', async () => {
+  const { click } = await open('uyarilar')
+  await click('Gönderimi başlat')
+  const dialog = await screen.findByRole('alertdialog')
   for (const text of [
     /bütün müşterilere gidiyor/,
     /Uygulanamayan koşul: Kedisi olan müşteriler/,
@@ -229,17 +243,13 @@ test('review shows the numbers, the final texts and every warning', async () => 
     /SMS metnindeki indirim/,
     /3\.000 SMS ve 5\.000 email/,
     /6\.200 farklı kişi/,
-    /RET yaz 1234/,
-    /aboneliğini buradan kapatabilirsin/,
   ])
-    expect(await review.findByText(text)).toBeVisible()
+    expect(dialog).toHaveTextContent(text)
 })
 
-test('double clicking to the review never launches; the dialog starts on cancel', async () => {
-  const { user } = await open('kapali-adresler', 2)
-  // The launch button takes the place of the clicked one, so the second click lands on it.
-  await user.click(await button('Kontrole geç'))
-  await user.click(screen.getByRole('button', { name: 'Gönderimi başlat' }))
+test('the dialog starts on cancel and cancelling sends nothing', async () => {
+  const { user, click } = await open('kapali-adresler')
+  await click('Gönderimi başlat')
   const dialog = await screen.findByRole('alertdialog')
   expect(dialog).toHaveTextContent(/3\.000 SMS ve 5\.000 email gönderilsin mi/)
   await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Vazgeç' })).toHaveFocus())
@@ -249,7 +259,7 @@ test('double clicking to the review never launches; the dialog starts on cancel'
 })
 
 test('a double click on send launches once', async () => {
-  const { click } = await open('kapali-adresler', 3)
+  const { click } = await open('kapali-adresler')
   await click('Gönderimi başlat')
   const send = await button('Gönder')
   send.click()
@@ -259,7 +269,7 @@ test('a double click on send launches once', async () => {
 })
 
 test('launching an outdated campaign asks again', async () => {
-  const { click } = await open('eski-version', 3)
+  const { click } = await open('eski-version')
   await click('Gönderimi başlat')
   await click('Gönder')
   expect(await screen.findByRole('alert')).toHaveTextContent(/bu arada değişti/)
@@ -272,7 +282,7 @@ test('launching an outdated campaign asks again', async () => {
 })
 
 test('a change while the dialog is open closes it', async () => {
-  const { click } = await open('baska-sekme', 3)
+  const { click } = await open('baska-sekme')
   await click('Gönderimi başlat')
   await screen.findByRole('alertdialog')
   expect(await screen.findByRole('alert', {}, { timeout: 12_000 })).toHaveTextContent(
@@ -283,7 +293,7 @@ test('a change while the dialog is open closes it', async () => {
 })
 
 test('a lost launch answer shows what really happened, without a second launch', async () => {
-  const { click } = await open('baslatma-yaniti-kayboldu', 3)
+  const { click } = await open('baslatma-yaniti-kayboldu')
   await click('Gönderimi başlat')
   await click('Gönder')
   await screen.findByRole('heading', { name: 'Alıcılar hazırlanıyor' })
@@ -291,7 +301,7 @@ test('a lost launch answer shows what really happened, without a second launch',
 })
 
 test('a launch that never arrived is reported and not repeated', async () => {
-  const { click } = await open('kapali-adresler', 3)
+  const { click } = await open('kapali-adresler')
   server.use(http.post('/api/campaigns/:id/launch', () => HttpResponse.error()))
   await click('Gönderimi başlat')
   await click('Gönder')

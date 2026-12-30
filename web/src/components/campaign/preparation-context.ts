@@ -16,10 +16,9 @@ type Preparation = {
   setInstruction: (part: Part, change: Partial<Instruction>) => void
   edits: Partial<Record<ChannelName, Edit>>
   setEdit: (channel: ChannelName, edit: Edit | null) => void
-  showLive: () => void
 }
 
-/** Unsaved text lives above the steps, so moving between them never loses it. */
+/** Unsaved text lives above the cards, so a live update never loses it. */
 export const PreparationContext = createContext<Preparation | null>(null)
 
 export function usePreparation(): Preparation {

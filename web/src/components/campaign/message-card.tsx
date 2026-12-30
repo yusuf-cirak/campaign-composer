@@ -12,15 +12,17 @@ import {
   type ChannelName,
   failedGeneration,
   findChannel,
+  isRunning,
   issueTexts,
   missingTexts,
   textOf,
 } from '@/lib/preparation'
-import { ActionError, Card } from './card'
+import { cn } from '@/lib/utils'
+import { ActionError, Card, cardId } from './card'
 import { InstructionBox, InstructionToggle } from './instruction'
 import { MessageEditor } from './message-editor'
 import { EmailPreview, type EmailText, SmsPreview } from './message-preview'
-import { FinalText, SmsMeter, SubjectMeter } from './message-text'
+import { finalText, SmsMeter, SubjectMeter } from './message-text'
 import { Placeholder } from './notice'
 import { usePreparation } from './preparation-context'
 import { RetryNotice } from './retry-notice'
@@ -28,18 +30,23 @@ import { useCampaignAction } from './use-campaign-action'
 
 const accusative = { sms: "SMS'i", email: "Email'i" } as const
 
-type Props = { name: ChannelName; action?: ReactNode; ref?: Ref<HTMLElement> }
+type Props = { name: ChannelName; ref?: Ref<HTMLElement> }
 
-export function MessageCard({ name, action, ref }: Props) {
-  const { campaign, writing } = usePreparation()
+export function MessageCard({ name, ref }: Props) {
+  const { campaign, typed, writing } = usePreparation()
   const channel = findChannel(campaign, name)
+  const hasText = channel?.content || typed?.[name === 'sms' ? 'sms.text' : 'email.subject']
+  const waits =
+    !hasText &&
+    (campaign.status === 'generating' || isRunning(campaign) || needsAcknowledgement(campaign))
   return (
     <Card
       ref={ref}
+      id={cardId(name)}
       title={channelNames[name]}
       icon={name === 'sms' ? <MessageSquareIcon /> : <MailIcon />}
-      action={action}
-      busy={writing === name}
+      action={<ChannelSwitch name={name} />}
+      state={writing === name ? 'busy' : waits ? 'waiting' : undefined}
     >
       {channel ? (
         <Message channel={channel} />
@@ -51,7 +58,7 @@ export function MessageCard({ name, action, ref }: Props) {
 }
 
 function Message({ channel }: { channel: Channel }) {
-  const { campaign, typed, writing, edits, instructions } = usePreparation()
+  const { campaign, typed, writing, edits } = usePreparation()
   const { channel: id } = channel
   const name = channelNames[id]
   const edit = edits[id]
@@ -66,22 +73,34 @@ function Message({ channel }: { channel: Channel }) {
   if (channel.recipients === 0) return <NoRecipients channel={channel} />
   // Unsaved text stays on screen even while the AI rewrites this message from another tab.
   if (edit) return <MessageEditor channel={channel} edit={edit} />
-  if (writing === id) {
-    const text = typed && draftOf(id, typed, writing)
+  const isWriting = writing === id
+  if (isWriting || channel.content) {
     return (
       <>
-        {text || <Placeholder>AI yazmaya başlıyor.</Placeholder>}
-        {instructions[id].open ? <InstructionBox part={id} /> : null}
+        {(isWriting && typed && draftOf(id, typed, writing)) || finalText(channel, isWriting) || (
+          <Placeholder>
+            <p className="shimmer">AI yazmaya başlıyor</p>
+          </Placeholder>
+        )}
+        {/* Keeps its place while the AI writes, so the text above does not move when it ends. */}
+        <div
+          className={cn(
+            'grid min-h-9 shrink-0 gap-3 transition-opacity duration-200 pointer-coarse:min-h-11',
+            isWriting && 'opacity-0',
+          )}
+        >
+          {isWriting ? null : <TextActions channel={channel} />}
+        </div>
+        <InstructionBox part={id} />
       </>
     )
   }
-  if (channel.content) return <ReadyText channel={channel} />
   if (needsAcknowledgement(campaign)) {
     return <Placeholder>Kitle onayını bekliyor. Onaylayınca metin yazılır.</Placeholder>
   }
   if (writing) {
     return (
-      (typed && draftOf(id, typed, writing)) || <Placeholder>SMS bitince yazılacak.</Placeholder>
+      (typed && draftOf(id, typed, writing)) ?? <Placeholder>SMS bitince yazılacak.</Placeholder>
     )
   }
   const failed = failedGeneration(campaign, 'content')
@@ -106,7 +125,7 @@ function Message({ channel }: { channel: Channel }) {
   )
 }
 
-function ReadyText({ channel }: { channel: Channel }) {
+function TextActions({ channel }: { channel: Channel }) {
   const { campaign, setEdit } = usePreparation()
   const { channel: id, content } = channel
   const text = textOf(channel)
@@ -114,7 +133,6 @@ function ReadyText({ channel }: { channel: Channel }) {
   const failed = failedGeneration(campaign, `${id}_revision`)
   return (
     <>
-      <FinalText channel={channel} />
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <div className="-ml-2 flex flex-wrap gap-x-1">
           <InstructionToggle part={id} />
@@ -142,7 +160,6 @@ function ReadyText({ channel }: { channel: Channel }) {
           kept="Önceki metin duruyor."
         />
       ) : null}
-      <InstructionBox part={id} />
     </>
   )
 }
@@ -186,7 +203,7 @@ function useChannelSwitch(name: ChannelName) {
   )
 }
 
-export function ChannelSwitch({ name }: { name: ChannelName }) {
+function ChannelSwitch({ name }: { name: ChannelName }) {
   const { campaign } = usePreparation()
   const change = useChannelSwitch(name)
   const channel = findChannel(campaign, name)
@@ -196,9 +213,10 @@ export function ChannelSwitch({ name }: { name: ChannelName }) {
   return (
     <div className="grid justify-items-end">
       <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-sm has-data-disabled:cursor-not-allowed has-data-disabled:text-muted-foreground">
-        {busy ? `${busy}, bekle` : checked ? 'Açık' : 'Kapalı'}
+        {checked ? 'Açık' : 'Kapalı'}
         <Switch
           aria-label={`${channelNames[name]} kanalı`}
+          aria-describedby={busy ? 'launch-status' : undefined}
           checked={checked}
           disabled={!!busy}
           onCheckedChange={(next) => change.run(next)}

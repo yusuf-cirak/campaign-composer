@@ -27,7 +27,6 @@ const click = async (user: User, name: string) => user.click(await button(name))
 const clickIn = async (user: User, where: 'SMS' | 'Email' | 'Kitle', name: string) =>
   user.click((await card(where)).getByRole('button', { name }))
 async function edit(user: User, where: 'SMS' | 'Email', texts: Record<string, string>) {
-  await click(user, 'Mesajlara geç')
   await clickIn(user, where, 'Elle düzelt')
   for (const [label, text] of Object.entries(texts)) {
     const box = (await card(where)).getByLabelText(label)
@@ -54,8 +53,10 @@ const sends: Record<string, Send> = {
   },
   audience: {
     scenario: 'kapali-adresler',
-    act: async (user) =>
-      user.click(await screen.findByRole('switch', { name: 'Kapalı adresleri de dene' })),
+    async act(user) {
+      await user.click(await screen.findByText(/kitleye girmedi/))
+      await user.click(screen.getByRole('switch', { name: 'Kapalı adresleri de dene' }))
+    },
   },
   'audience-revise': {
     scenario: 'kapali-adresler',
@@ -68,8 +69,7 @@ const sends: Record<string, Send> = {
   channels: {
     scenario: 'kapali-adresler',
     async act(user) {
-      await click(user, 'Mesajlara geç')
-      await user.click(screen.getByRole('switch', { name: 'SMS kanalı' }))
+      await user.click(await screen.findByRole('switch', { name: 'SMS kanalı' }))
     },
   },
   'content-generate': {
@@ -79,7 +79,6 @@ const sends: Record<string, Send> = {
   'content-revise': {
     scenario: 'kapali-adresler',
     async act(user) {
-      await click(user, 'Mesajlara geç')
       await clickIn(user, 'SMS', 'Düzenleme iste')
       await clickIn(user, 'SMS', meta.example_instructions.sms[0]!)
       await clickIn(user, 'SMS', 'Gönder')
@@ -101,8 +100,6 @@ const sends: Record<string, Send> = {
   launch: {
     scenario: 'kapali-adresler',
     async act(user) {
-      await click(user, 'Mesajlara geç')
-      await click(user, 'Kontrole geç')
       await click(user, 'Gönderimi başlat')
       await click(user, 'Gönder')
     },

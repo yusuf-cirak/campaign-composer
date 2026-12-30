@@ -46,6 +46,5 @@ Bilerek bırakılanlar:
 
 - **Gönder düğmesi boş metinde kapalıdır.** Boş istek AI çağrısı başlatmamalıdır.
 - **Durum çubuğu `width` ile hareket eder.** En fazla yedi parçadır ve saniyede bir değişir; `transform` parçaları birbirinden ayırır.
-- **Adım numarası adreste değildir.** Hangi adımın açık olduğu kampanyanın durumundan çıkar (D50).
 - **50 satırlık geçmiş sanallaştırılmaz.** Liste sunucuda 50 ile sınırlıdır.
 - **Yarım kalan istek metni sayfadan çıkınca uyarı vermez.** Uyarı yalnızca elle düzeltilen mesajlardadır.

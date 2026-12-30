@@ -1,4 +1,5 @@
 import { type ReactNode, useLayoutEffect, useRef } from 'react'
+import { cn } from '@/lib/utils'
 
 const SAMPLE_NAMES: Record<string, string> = { first_name: 'Elif', last_name: 'Yılmaz' }
 
@@ -17,15 +18,38 @@ function withSampleNames(text: string): ReactNode[] {
 }
 
 const Caret = () => (
-  <span data-caret aria-hidden="true" className="ml-0.5 inline-block h-[1.05em] w-0.5 bg-foreground align-[-.15em]" />
+  <span
+    data-caret
+    aria-hidden="true"
+    className="ml-0.5 inline-block h-[1.05em] w-0.5 animate-caret-blink bg-foreground align-[-.15em]"
+  />
 )
 
-type SmsProps = { text: string; optOut?: string; writing?: boolean }
+/** Each word fades in once. Text only grows at its end, so the position is a stable key. */
+const Arriving = ({ text }: { text: string }) =>
+  text.match(/\S+\s*|\s+/g)?.map((word, index) => (
+    <span key={index} className="animate-in duration-200 fade-in-30">
+      {withSampleNames(word)}
+    </span>
+  ))
 
-export function SmsPreview({ text, optOut, writing = false }: SmsProps) {
+type SmsProps = {
+  text: string
+  optOut?: string
+  writing?: boolean
+  /** The AI is about to replace this text. */
+  outdated?: boolean
+}
+
+export function SmsPreview({ text, optOut, writing = false, outdated = false }: SmsProps) {
   return (
-    <div className="rounded-xl border bg-background px-4 py-3.5 whitespace-pre-line wrap-anywhere">
-      {text}
+    <div
+      className={cn(
+        'rounded-xl border bg-background transition-opacity duration-200 px-4 py-3.5 whitespace-pre-line wrap-anywhere',
+        outdated && 'opacity-50',
+      )}
+    >
+      {writing ? <Arriving text={text} /> : text}
       {writing ? <Caret /> : null}
       {optOut ? <span className="text-muted-foreground">{optOut}</span> : null}
     </div>
@@ -41,8 +65,10 @@ export type EmailText = {
   button_url?: string
 }
 
+type EmailProps = { email: EmailText; optOut?: string; outdated?: boolean }
+
 /** Without `optOut` the text is still being written. */
-export function EmailPreview({ email, optOut }: { email: EmailText; optOut?: string }) {
+export function EmailPreview({ email, optOut, outdated = false }: EmailProps) {
   const writing = optOut === undefined
   const box = useRef<HTMLDivElement>(null)
   const atEnd = useRef(true)
@@ -63,31 +89,34 @@ export function EmailPreview({ email, optOut }: { email: EmailText; optOut?: str
       tabIndex={writing ? undefined : 0}
       role="group"
       aria-label="Email önizlemesi"
-      className="min-h-0 overflow-auto rounded-xl border bg-background wrap-anywhere"
+      className={cn(
+        'min-h-0 overflow-auto rounded-xl border bg-background wrap-anywhere transition-opacity duration-200',
+        outdated && 'opacity-50',
+      )}
     >
       <div className="sticky top-0 grid gap-0.5 border-b bg-background px-4 py-2">
         <span className="text-sm text-muted-foreground">Konu</span>
         <strong className="font-semibold">
-          {subject}
+          {writing ? <Arriving text={subject} /> : subject}
           {writing && last === 'subject' ? <Caret /> : null}
         </strong>
       </div>
       <div className="grid justify-items-start gap-2.5 px-4 py-3">
         {heading ? (
           <h3 className="text-xl leading-tight font-semibold text-balance">
-            {heading}
+            {writing ? <Arriving text={heading} /> : heading}
             {writing && last === 'heading' ? <Caret /> : null}
           </h3>
         ) : null}
         {paragraphs.map((paragraph, index) => (
           <p key={index} className="whitespace-pre-line">
-            {withSampleNames(paragraph)}
+            {writing ? <Arriving text={paragraph} /> : withSampleNames(paragraph)}
             {writing && last === 'text' && index === paragraphs.length - 1 ? <Caret /> : null}
           </p>
         ))}
         {button_text ? (
           <span className="rounded-md bg-primary px-4 py-2 font-medium text-primary-foreground">
-            {button_text}
+            {writing ? <Arriving text={button_text} /> : button_text}
           </span>
         ) : null}
         {button_url ? (
