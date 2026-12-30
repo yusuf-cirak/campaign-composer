@@ -45,7 +45,7 @@ const (
 )
 
 // lateFactor is how much longer a late webhook takes than a usual one.
-const lateFactor = 15
+const lateFactor = 6
 
 var answerFaults = []string{
 	rateLimited, unavailable, serverError, unauthorized, unclearRefusal, refusedCampaign, refusedPeople, noReply, connectionLost, tooLate,

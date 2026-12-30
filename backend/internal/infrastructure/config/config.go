@@ -154,7 +154,7 @@ func LoadMockProvider(environ []string) (MockProvider, error) {
 		RateLimited:   0.02,
 		PersonErrors:  0.08,
 		WebhookFaults: 0.05,
-		WebhookDelay:  2 * time.Second,
+		WebhookDelay:  5 * time.Second, // long enough to see on the screen that an accepted message is not delivered yet
 	}
 	problems := load(environ, &c)
 	if !c.WebhookSecret.IsSet() {
