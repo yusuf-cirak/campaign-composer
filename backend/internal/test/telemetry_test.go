@@ -386,7 +386,7 @@ func TestTelemetry_ResultBeforeTheAnswerCountsAsAccepted(t *testing.T) {
 	}
 	o.provider.mu.Lock()
 	o.provider.beforeAnswer = func() {
-		for wait := time.Now().Add(5 * time.Second); delivered() < 100 && time.Now().Before(wait); {
+		for wait := time.Now().Add(8 * time.Second); delivered() < 100 && time.Now().Before(wait); {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}

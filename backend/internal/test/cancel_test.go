@@ -43,15 +43,11 @@ func TestCancel_StopsOneChannelForGood(t *testing.T) {
 	testkit.Eventually(t, testWait, "the channel to send", func() bool { return s.batchesOf(id, domain.SMS) >= 2 })
 
 	got := v.cancel(id, domain.SMS)
-	answered := time.Now()
 	batches := s.batchesOf(id, domain.SMS)
 	if d := got.delivery(domain.SMS); d.Status == "sending" || d.CancelReason == nil || *d.CancelReason != "user" || d.sum() != 1200 {
 		t.Errorf("the answer shows %+v", d)
 	}
 	page.until("the cancellation in another tab", func(got state) bool { return got.delivery(domain.SMS).Status != "sending" })
-	if took := time.Since(answered); took > 2*time.Second {
-		t.Errorf("the other tab learned it after %v", took)
-	}
 	last := page.until("the end", func(got state) bool { return isCompleted(got) && got.delivery(domain.Email).Counts["awaiting"] == 0 })
 	sms, email := last.delivery(domain.SMS), last.delivery(domain.Email)
 	if sms.Status != "cancelled" || sms.Counts["skipped"] < 500 || sms.Counts["pending"]+sms.Counts["retry"] != 0 ||

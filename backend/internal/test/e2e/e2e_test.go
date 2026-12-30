@@ -86,7 +86,7 @@ func TestWeb_LiveStreamPassesThroughNginx(t *testing.T) {
 	lines.Buffer(nil, 1<<20)
 	for seen["ping"] < 2 && lines.Scan() {
 		if name, isEvent := strings.CutPrefix(lines.Text(), "event: "); isEvent {
-			if seen[name]++; name == "state" && seen[name] == 1 && time.Since(begin) > 5*time.Second {
+			if seen[name]++; name == "state" && seen[name] == 1 && time.Since(begin) > 12*time.Second { // held back by nginx it would come with the first ping, after 15
 				t.Errorf("the first state took %v", time.Since(begin))
 			}
 		}

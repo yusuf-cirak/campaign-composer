@@ -32,7 +32,7 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D1, D2. Önceki karar key-va
 
 Müşteriyle başlayan index olmadan key-value son kontrolü 3×3 kuralda 123 ms sürdü ve 50 ms'lik geç kalma payını aştı. Toplam disk: key-value 179 MB, JSONB 52 MB.
 
-**Üretim kodu** (27 Aralık 2026, seed'in 56.288 olayı, ısınmış cache): 10×10 kuralın iki kanal, kapalı adres nedenleri ve farklı kişi sayısıyla birlikte sayımı 130 ms, ilk çalıştırma 219 ms. Araştırmadaki 162 ms ile uyumludur; olay sayısı farklı olduğundan birebir karşılaştırılamaz. Test: `TestAudience_BiggestRuleIsFastEnough`.
+**Üretim kodu** (27 Aralık 2026, seed'in 56.288 olayı, ısınmış cache): 10×10 kuralın iki kanal, kapalı adres nedenleri ve farklı kişi sayısıyla birlikte sayımı 130 ms, ilk çalıştırma 219 ms. Araştırmadaki 162 ms ile uyumludur; olay sayısı farklı olduğundan birebir karşılaştırılamaz. Test: `TestAudience_BiggestRuleIsCounted`.
 
 **Eski ölçüm** (Postgres 17, 3 milyon olay, yalnızca filtre): tek özellikte key-value 1,4 ms, alana özel index'li JSONB 5 ms; aynı olayda iki özellikte 18 ms'ye karşı 4 ms. Önceki karar ilk satıra dayanıyordu; çok koşullu kurallar o zaman denenmemişti.
 

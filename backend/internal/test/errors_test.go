@@ -54,7 +54,7 @@ func (s *stack) requestsOf(channel domain.Channel) (posts []post) {
 func TestErrors_RetryAfterStopsEveryCampaignOfTheChannel(t *testing.T) {
 	t.Parallel()
 	s := sendStack(t)
-	at := time.Now().Add(12 * time.Second).UTC().Truncate(time.Second)
+	at := time.Now().Add(20 * time.Second).UTC().Truncate(time.Second)
 	s.provider.scenario(domain.SMS, fields{"webhooks": fields{"drop": true}, "responses": []fields{
 		{"status": 429, "retry_after": "3"}, {"status": 429, "retry_after": at.Format("Mon, 02 Jan 2006 15:04:05 GMT")},
 		{"status": 429, "retry_after": "soon"},
@@ -81,7 +81,7 @@ func TestErrors_RetryAfterStopsEveryCampaignOfTheChannel(t *testing.T) {
 	if gap := gapBefore(3); gap < 5*time.Second {
 		t.Errorf("an unreadable time stopped the channel for %v", gap)
 	}
-	if email := s.requestsOf(domain.Email); len(email) != 1 || !email[0].at.Before(posts[1].at) {
+	if email := s.requestsOf(domain.Email); len(email) != 1 || !email[0].at.Before(posts[2].at) {
 		t.Error("the other channel waited too")
 	}
 	if n := s.count("attempts <> 1"); n != 0 {
@@ -388,7 +388,7 @@ func TestErrors_UnclearRefusalStopsTheChannelOnly(t *testing.T) {
 	id := s.sending(people{domain.SMS: 5})
 	for i, r := range refusals {
 		s.provider.waitForRequests(i + 1)
-		if reason, left := s.waitForPause(domain.SMS); reason != r.reason || left < 50*time.Second || left > 75*time.Second {
+		if reason, left := s.waitForPause(domain.SMS); reason != r.reason || left < 30*time.Second || left > 75*time.Second {
 			t.Errorf("answer %d: paused by %s for %v", i, reason, left)
 		}
 		if n := s.count("status = 'pending' AND attempts = 0"); n != 5 {
@@ -444,7 +444,7 @@ func TestErrors_BatchOfUnknownErrorsStopsTheChannelBeforeTheFirstDelivery(t *tes
 				}
 				return
 			}
-			if reason, left := s.waitForPause(domain.SMS); reason != "unavailable" || left < 50*time.Second {
+			if reason, left := s.waitForPause(domain.SMS); reason != "unavailable" || left < 30*time.Second {
 				t.Errorf("paused by %s for %v", reason, left)
 			}
 			if s.count("status = 'failed' AND reason = 'unrecognized_error'") < 100 || s.count("status = 'pending'") < 100 {

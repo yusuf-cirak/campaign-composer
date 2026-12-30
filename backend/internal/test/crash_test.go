@@ -234,14 +234,15 @@ func TestValkey_SendingDoesNotNeedIt(t *testing.T) {
 					accepted++
 				}
 			}
-			const longest = 7 * time.Second // four slots of 1.05 seconds, and two that a busy computer missed; missing every slot takes over 8
-			// A jump of the clock may get a request refused. The pause after it says nothing about Valkey.
-			wasPaused := accepted < len(posts)
-			if took := posts[len(posts)-1].at.Sub(posts[0].at); accepted != 5 || took > longest && !wasPaused {
-				t.Errorf("%d of %d requests were accepted in %v", accepted, len(posts), took)
+			if accepted != 5 {
+				t.Errorf("%d of %d requests were accepted", accepted, len(posts))
 			}
-			if !strings.Contains(s.logged.String(), "receipt not written") {
-				t.Error("the lost receipts are not logged")
+			want := "receipt not written"
+			if breaks {
+				want = "writing receipt: context deadline exceeded" // our own limit ended the wait, not Valkey
+			}
+			if !strings.Contains(s.logged.String(), want) {
+				t.Errorf("the log does not say %q", want)
 			}
 			stop()
 		})
@@ -449,10 +450,10 @@ func TestPostgres_HangingConnectionDoesNotHoldItsRequest(t *testing.T) {
 	}
 	defer pool.Close()
 	resume := proxy.Stall()
-	begin := time.Now()
-	err = pool.Ping(t.Context())
-	if took := time.Since(begin); err == nil || took > 10*time.Second {
-		t.Errorf("the request ended after %v with %v", took, err)
+	ctx, cancel := context.WithTimeout(t.Context(), testWait)
+	defer cancel()
+	if err := pool.Ping(ctx); err == nil || ctx.Err() != nil {
+		t.Errorf("the request did not end by itself: %v", err)
 	}
 	resume()
 	if err := pool.Ping(t.Context()); err != nil {

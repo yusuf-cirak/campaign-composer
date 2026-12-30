@@ -180,7 +180,7 @@ func TestKill_OpensAgainWithoutTheCaller(t *testing.T) {
 	if _, containers := readStatus(t, g); containers[named].IsRunning || containers[named].IsHealthy {
 		t.Error("the killed worker still runs")
 	}
-	testkit.Eventually(t, 20*time.Second, "the worker to be healthy again", func() bool {
+	testkit.Eventually(t, time.Minute, "the worker to be healthy again", func() bool {
 		_, containers := readStatus(t, g)
 		return containers[named].IsHealthy
 	})
@@ -213,7 +213,7 @@ func TestReopen_NewGateOpensWhatTheOldOneLeft(t *testing.T) {
 		t.Fatal("api was not closed, the test proves nothing")
 	}
 	run(t, next)
-	testkit.Eventually(t, 20*time.Second, "api to run again", func() bool {
+	testkit.Eventually(t, time.Minute, "api to run again", func() bool {
 		_, containers := readStatus(t, next)
 		return containers[api].IsRunning
 	})
@@ -276,7 +276,7 @@ func TestKill_LostAnswerStillOpensAgain(t *testing.T) {
 	if got := post(g, "/kill", `{"service":"postgres","count":1,"seconds":1}`); got.Code != http.StatusServiceUnavailable {
 		t.Fatalf("%d %s, want 503", got.Code, got.Body)
 	}
-	testkit.Eventually(t, 20*time.Second, "postgres to run again", func() bool {
+	testkit.Eventually(t, time.Minute, "postgres to run again", func() bool {
 		_, containers := readStatus(t, g)
 		return containers[id].IsRunning && !containers[id].DiedAt.IsZero()
 	})

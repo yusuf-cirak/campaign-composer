@@ -44,3 +44,8 @@ Geçerli karar: [DECISIONS.md](../../DECISIONS.md), D62 ve D28.
 - **Uçtan uca koşuları tek ortamda aynı anda koşmak:** Seçilmedi. Koşu, süren başka kampanya varken başlamaz ve arızalar öbür testleri bozar.
 
 **Sonradan değişti (30 Aralık 2026):** Uçtan uca testi `make test` dışında tutmanın nedeni süreydi. Testler aynı anda koşmaya başlayınca bu neden kalktı: `make test` 291, her şeyi koşan `make check` 290 saniye sürüyordu. `make check` kaldırıldı, `make test` artık linter ve uçtan uca testlerle birlikte her şeyi koşuyor. Bedeli bellektir: yaklaşık 7 GB. Yeterli belleği olmayan makinede parçalar tek tek koşulur (`make test-go`, `make test-web`, `make test-e2e`).
+
+**Hız şartı kaldırıldı (30 Aralık 2026):** Her şey aynı anda koşunca süre ölçen testler sağlam kodda kaldı: takılan Valkey testi 6 saniye bekliyordu, 6,3 ölçtü.
+
+- **Yalnızca sınırları büyütmek:** Seçilmedi. Daha yavaş bir bilgisayarda aynı sorun geri gelir. Sınır yerine davranış sınanır: küçük kampanya bittiğinde büyüğün bekleyeni vardır, takılan sekme varken öbürü güncelleme almayı sürdürür.
+- **Bedeli:** Yavaşlama artık testi düşürmez. Örneğin 10.000 müşterinin hazırlanması dakikalara çıkarsa bunu yalnızca log gösterir.

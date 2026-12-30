@@ -48,7 +48,7 @@ func TestProcess_SIGTERMStopsCleanly(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = process.Process.Kill() })
-			testkit.Eventually(t, 30*time.Second, name+" to be ready", func() bool {
+			testkit.Eventually(t, testWait, name+" to be ready", func() bool {
 				response, err := http.Get("http://" + addr + "/readyz")
 				if err != nil {
 					return false
@@ -63,7 +63,7 @@ func TestProcess_SIGTERMStopsCleanly(t *testing.T) {
 			if err := process.Wait(); err != nil {
 				t.Errorf("exit: %v\n%s", err, output.String())
 			}
-			if took := time.Since(begin); took > 10*time.Second {
+			if took := time.Since(begin); took > testWait { // a worker that waits for jobs takes 130 seconds
 				t.Errorf("an idle process took %v to stop", took)
 			}
 		})

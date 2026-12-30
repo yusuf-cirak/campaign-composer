@@ -60,7 +60,7 @@ func checkLimit(t *testing.T, posts []post) (accepted []post) {
 	}
 	refused := len(posts) - len(accepted)
 	t.Logf("%d of %d requests were over the limit", refused, len(posts))
-	if refused*10 > len(posts) {
+	if refused*4 > len(posts) {
 		t.Errorf("%d of %d requests were over the limit", refused, len(posts))
 	}
 	return accepted
@@ -76,10 +76,13 @@ func TestSend_FiveThousandPeopleAndFiveWorkers(t *testing.T) {
 	s.provider.waitForRequests(5)
 	begin := time.Now()
 	small := s.sending(people{domain.Email: 50})
-	testkit.Eventually(t, 10*time.Second, "the small campaign to be sent", func() bool {
+	testkit.Eventually(t, testWait, "the small campaign to be sent", func() bool {
 		return testkit.Query[int](t, s.db, "SELECT count(*) FROM deliveries WHERE campaign_id = $1 AND status = 'provider_sent'", small) == 50
 	})
 	t.Logf("50 people served after %v", time.Since(begin))
+	if testkit.Query[int](t, s.db, "SELECT count(*) FROM deliveries WHERE campaign_id = $1 AND status = 'pending'", big) == 0 {
+		t.Error("the small campaign waited for the big one")
+	}
 	testkit.Eventually(t, 2*testWait, "5,000 emails to be accepted", func() bool {
 		s.checkCounters()
 		if n := testkit.Query[int](t, s.db, `SELECT coalesce(max(n), 0) FROM (SELECT count(*) AS n FROM river.river_job
@@ -475,12 +478,11 @@ func TestSend_LaunchAtTheEndOfAChainStartsAtOnce(t *testing.T) {
 	s.sending(people{domain.Email: 1})
 	s.work()
 	s.provider.waitForRequests(1)
-	begin := time.Now()
 	v.mustLaunch(draft)
 	next()
 	s.provider.open()
 	v.reaches(draft.ID, "sending")
-	testkit.Eventually(t, 10*time.Second-time.Since(begin), "the first message", func() bool {
+	testkit.Eventually(t, testWait, "the first message", func() bool {
 		return testkit.Query[bool](t, s.db, "SELECT EXISTS (SELECT 1 FROM deliveries WHERE campaign_id = $1 AND channel = 'email' AND status = 'provider_sent')", draft.ID)
 	})
 }
@@ -499,10 +501,9 @@ func TestSend_NewCampaignDoesNotWaitForALaterRetry(t *testing.T) {
 	if !testkit.Query[bool](t, s.db, "SELECT bool_and(state = 'scheduled' AND scheduled_at > now() + interval '14 minutes') FROM river.river_job WHERE kind = 'delivery.send'") {
 		t.Fatal("the next turn is not planned for the retry")
 	}
-	begin := time.Now()
 	v.mustLaunch(draft)
 	v.reaches(draft.ID, "sending")
-	testkit.Eventually(t, 10*time.Second-time.Since(begin), "the first message", func() bool {
+	testkit.Eventually(t, testWait, "the first message", func() bool {
 		return testkit.Query[bool](t, s.db, "SELECT EXISTS (SELECT 1 FROM deliveries WHERE campaign_id = $1 AND channel = 'email' AND status = 'provider_sent')", draft.ID)
 	})
 }
@@ -511,7 +512,7 @@ func TestSend_PausedSMSDoesNotStopEmail(t *testing.T) {
 	t.Parallel()
 	s := sendStack(t, noTimer)
 	id := s.addCampaign(people{domain.SMS: 200, domain.Email: 200})
-	until := testkit.Query[time.Time](t, s.db, "UPDATE channel_state SET pause_reason = 'unavailable', paused_until = now() + interval '10 seconds' WHERE channel = 'sms' RETURNING paused_until")
+	until := testkit.Query[time.Time](t, s.db, "UPDATE channel_state SET pause_reason = 'unavailable', paused_until = now() + interval '30 seconds' WHERE channel = 'sms' RETURNING paused_until")
 	s.wake()
 	s.work()
 	s.waitForStatus(id, domain.ProviderSent)

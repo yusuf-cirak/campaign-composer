@@ -103,6 +103,7 @@ Skill ile `DECISIONS.md` çelişirse karar geçerlidir.
 - Postgres, Valkey ve River taklit edilmez. Yarış satır kilidiyle üretilir, sabit süre beklenmez (D62).
 - Playwright veya başka bir gerçek tarayıcı kullanılmaz. Arayüz testleri jsdom'da çalışır, yerleşim gözle kontrol edilir (D53).
 - Kesin sayı bekleyen testlerde izin değiştirici worker kapatılır.
+- Test hızı şart koşmaz; sonucu bilgisayara bağlı olur (D62). Süre yalnızca bozuk davranışı ayırt eden tek işaretse ve bol payla sınanır.
 - Zamana bağlı testlerde sabit tarih yerine şimdiki ana göre hesaplanan tarih kullanılır.
 
 ## Çalışma biçimi

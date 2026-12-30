@@ -421,7 +421,7 @@ func (s *stack) waitForBlocked() { s.Helper(); s.waitForBlockedSessions(1) }
 
 func (s *stack) waitForBlockedSessions(n int) {
 	s.Helper()
-	testkit.Eventually(s, 30*time.Second, "sessions to stop at the lock", func() bool {
+	testkit.Eventually(s, testWait, "sessions to stop at the lock", func() bool {
 		return testkit.Query[int](s, s.db, "SELECT count(*) FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0 AND datname = current_database()") == n
 	})
 }
@@ -452,7 +452,7 @@ func TestCrash_KilledAPIDoesNotStopTheGeneration(t *testing.T) {
 	s := newStack(t, stackOptions{template: testkit.Empty, noWorker: true})
 	addr := freeAddr(t)
 	api := startSelf(t, "api", dbEnv+"="+s.db.URL, valkeyEnv+"="+testkit.ValkeyAddr(t), addrEnv+"="+addr)
-	testkit.Eventually(t, 30*time.Second, "the api to listen", func() bool {
+	testkit.Eventually(t, testWait, "the api to listen", func() bool {
 		response, err := http.Get("http://" + addr + "/api/meta")
 		if err == nil {
 			_ = response.Body.Close()
@@ -465,7 +465,7 @@ func TestCrash_KilledAPIDoesNotStopTheGeneration(t *testing.T) {
 	ai.waitForCall(t)
 	kill(api)
 	ai.answer <- struct{}{}
-	testkit.Eventually(t, 30*time.Second, "the rule to be written", func() bool {
+	testkit.Eventually(t, testWait, "the rule to be written", func() bool {
 		return testkit.Query[string](t, s.db, "SELECT status FROM campaigns WHERE id = $1", id) == "ready"
 	})
 	if n := ai.calls.Load(); n != 1 {

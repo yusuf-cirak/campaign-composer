@@ -122,7 +122,7 @@ func (f *fixture) seen() []hook {
 
 func (f *fixture) waitHooks(n int) []hook {
 	f.t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); len(f.seen()) < n; time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(time.Minute); len(f.seen()) < n; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			f.t.Fatalf("%d webhooks, want %d", len(f.seen()), n)
 		}

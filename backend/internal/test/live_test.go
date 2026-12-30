@@ -92,7 +92,7 @@ func (s *screen) next() event {
 			s.lastID = e.id
 		}
 		return e
-	case <-time.After(30 * time.Second):
+	case <-time.After(testWait):
 		s.Fatal("no event came")
 		return event{}
 	}

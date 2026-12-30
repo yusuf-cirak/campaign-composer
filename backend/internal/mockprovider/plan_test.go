@@ -53,7 +53,7 @@ func (f *fixture) fault(id string) faultStatus {
 
 func (f *fixture) eventually(what string, is func() bool) {
 	f.t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); !is(); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(time.Minute); !is(); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			f.t.Fatalf("waited in vain for %s", what)
 		}
@@ -390,7 +390,7 @@ func TestPlan_ConnectionLostAfterTheAcceptance(t *testing.T) {
 		if status != 0 {
 			t.Errorf("answered with %d", status)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Error("the provider did not hang up by itself")
 	}
 	if got := len(f.accepted(campaign)); got != 3 {

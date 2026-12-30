@@ -30,7 +30,7 @@ Pazarlamacı örnek bir istek yazar. Ekranda segment kuralının Türkçe açık
 - [x] Hiç olayı olmayan müşteri, `count = 0` koşuluna ve terslenmiş koşula uyar
   - `TestAudience_RuleSelectsTheRightPeople` (`nobody did it, …`)
 - [x] 10×10'luk en büyük kuralın sayım süresi 10.000 müşteride ölçülür ve [ADR 0001](../adr/0001-davranis-verisi-jsonb.md) ile karşılaştırılır
-  - `TestAudience_BiggestRuleIsFastEnough`; ölçüm ADR 0001'de
+  - `TestAudience_BiggestRuleIsCounted`; ölçüm ADR 0001'de
 - [x] Katalog dışı alan, yanlış tip, sınır dışı değer ve boş kural reddedilir
   - `TestRule_ValidateRejectsWhatSQLCannotExpress`
 - [x] Değerin içine yazılan SQL parçası parametre olarak kalır ve hiçbir şey çalıştırmaz

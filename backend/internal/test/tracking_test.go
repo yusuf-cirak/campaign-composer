@@ -127,7 +127,6 @@ func TestTracking_FiveTabsShareOneRead(t *testing.T) {
 		tabs = append(tabs, tab)
 	}
 	for n := range 3 {
-		changed := time.Now()
 		testkit.Exec(t, s.db, "UPDATE campaigns SET version = version + 1")
 		for i, tab := range tabs {
 			select {
@@ -135,9 +134,6 @@ func TestTracking_FiveTabsShareOneRead(t *testing.T) {
 			case <-time.After(testWait):
 				t.Fatalf("tab %d missed change %d", i, n)
 			}
-		}
-		if took := time.Since(changed); took > 2*time.Second {
-			t.Errorf("a change is shown after %v", took)
 		}
 	}
 	if reads, most := store.reads.Load(), int64(time.Since(begin)/time.Second)+2; reads > most {
@@ -228,18 +224,18 @@ func TestTracking_ClientThatDoesNotReadIsDropped(t *testing.T) {
 		defer cancel()
 		return response.StatusCode == http.StatusTooManyRequests
 	})
-	begin, slowest, isFree := time.Now(), time.Duration(0), false
+	begin, updates, isFree := time.Now(), 0, false
 	for !isFree && time.Since(begin) < testWait {
-		changed := time.Now()
 		version := testkit.Query[int64](t, s.db, "UPDATE campaigns SET version = version + 1 RETURNING version")
 		reader.until("the change", func(got state) bool { return got.Version >= version })
-		slowest = max(slowest, time.Since(changed))
+		updates++
 		response, cancel := v.stream(id, "")
 		isFree = response.StatusCode == http.StatusOK
 		cancel()
 	}
-	if !isFree || slowest > 2*time.Second {
-		t.Errorf("dropped %v after %v, the slowest update of another tab took %v", isFree, time.Since(begin), slowest)
+	// If the stuck tab held up the others, they would get one update until it is dropped.
+	if !isFree || updates < 3 {
+		t.Errorf("dropped %v after %v, another tab got %d updates meanwhile", isFree, time.Since(begin), updates)
 	}
 }
 

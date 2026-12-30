@@ -65,7 +65,7 @@ func TestOpen_SurvivesValkeyAndReportsPostgres(t *testing.T) {
 		t.Errorf("readyz without valkey: %d, want 200", got)
 	}
 	cache.Open(t)
-	testkit.Eventually(t, 10*time.Second, "valkey to connect without a restart", func() bool { return ping() == nil })
+	testkit.Eventually(t, time.Minute, "valkey to connect without a restart", func() bool { return ping() == nil })
 
 	postgres.Close()
 	if got := status(t, "http://"+addr+"/readyz"); got != http.StatusServiceUnavailable {
@@ -75,7 +75,7 @@ func TestOpen_SurvivesValkeyAndReportsPostgres(t *testing.T) {
 		t.Errorf("livez without postgres: %d, want 200", got)
 	}
 	postgres.Open(t)
-	testkit.Eventually(t, 10*time.Second, "postgres to be ready again", func() bool {
+	testkit.Eventually(t, time.Minute, "postgres to be ready again", func() bool {
 		return status(t, "http://"+addr+"/readyz") == http.StatusOK
 	})
 	cancel()
