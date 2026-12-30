@@ -1,6 +1,6 @@
 # Claude Code oturumları
 
-Projenin 20 oturumunun ham kayıtları, Claude Code'un diske yazdığı JSONL biçiminde. Her satır bir olaydır: mesaj, araç çağrısı veya araç sonucu.
+Projenin 21 oturumunun ham kayıtları, Claude Code'un diske yazdığı JSONL biçiminde. Her satır bir olaydır: mesaj, araç çağrısı veya araç sonucu.
 
 - `<oturum>.jsonl`: ana oturum
 - `<oturum>/subagents/`: o oturumun açtığı alt ajanlar
@@ -31,4 +31,5 @@ Saatler UTC'dir.
 | 2026-12-27 20:29 | 2026-12-27 21:33 | Run 1 contextini değiştiren Claude modeli | 1.4 MB | [335657d1](335657d1-6472-4274-a522-9eb6840faeb0.jsonl) |
 | 2026-12-27 21:51 | 2026-12-27 22:24 | Claude primary API key kullanımı | 1.1 MB | [10b7feeb](10b7feeb-a677-417c-a0d0-821a7e1dba6a.jsonl) |
 | 2026-12-28 19:47 | 2026-12-29 13:24 | Wayfinder decision map | 77.9 MB | [00e65d5c](00e65d5c-94fe-4616-8f3f-5d68cbc28ec5.jsonl) |
-| 2026-12-29 11:59 | 2026-12-29 23:01 | Son kontroller, yerel modelle eval, prompt injection ve senaryo kanıtları | 41.9 MB | [5ca9ab1d](5ca9ab1d-11e9-4447-a73b-3710a1679106.jsonl) |
+| 2026-12-29 11:59 | 2026-12-30 08:14 | Son kontroller, yerel modelle eval, prompt injection ve senaryo kanıtları | 42.1 MB | [5ca9ab1d](5ca9ab1d-11e9-4447-a73b-3710a1679106.jsonl) |
+| 2026-12-30 08:15 | 2026-12-30 11:38 | Tek ekranda hazırlık, Claude biçiminin yerel modelle doğrulanması, repoyu yayınlama | 14.4 MB | [7e34ecb1](7e34ecb1-ebb5-4cc7-ae0b-19316ceee272.jsonl) |

@@ -1,0 +1,914 @@
+import { acknowledgeUnsupported, sendChange, setIncludeBlocked } from '@/api/actions'
+import type { Campaign } from '@/api/schema'
+import { Button } from '@/components/ui/button'
+import { Switch } from '@/components/ui/switch'
+import { useIntentKey } from '@/lib/intent-key'
+import { blockReason, formatNumber } from '@/lib/messages'
+import {
+  blockedText,
+  blockedTotal,
+  busyWith,
+  failedGeneration,
+  isRunning,
+  missingTexts,
+} from '@/lib/preparation'
+import { AudienceBars } from './audience-bars'
+import { ActionError } from './card'
+import { InstructionBox, InstructionToggle } from './instruction'
+import { Notice } from './notice'
+import { usePreparation } from './preparation-context'
+import { RetryNotice } from './retry-notice'
+import { useCampaignAction } from './use-campaign-action'
+
+/** The rule in words, its open questions, and the way to change it. */
+export function AudienceRule() {
+  const { campaign, instructions } = usePreparation()
+  const { audience } = campaign
+  if (!audience) return null
+  const failed = failedGeneration(campaign, 'audience_revision')
+  return (
+    <>
+      <p className="text-lg leading-snug font-medium text-pretty wrap-anywhere">
+        {audience.description}
+      </p>
+      {audience.unsupported.length > 0 ? <Unsupported audience={audience} /> : null}
+      {failed ? (
+        <RetryNotice
+          campaignId={campaign.id}
+          generation={failed}
+          title="Kitle değiştirilemedi"
+          kept="Önceki kitle duruyor."
+        />
+      ) : null}
+      {instructions.audience.open || !isRunning(campaign) ? (
+        <>
+          <div className="-ml-2">
+            <InstructionToggle part="audience" />
+          </div>
+          <InstructionBox part="audience" />
+        </>
+      ) : null}
+    </>
+  )
+}
+
+function Unsupported({ audience }: { audience: NonNullable<Campaign['audience']> }) {
+  const { campaign, showLive } = usePreparation()
+  const withKey = useIntentKey()
+  const acknowledge = useCampaignAction(
+    campaign.id,
+    () =>
+      withKey(audience.unsupported.join('|'), (key) =>
+        // The marketer accepts this rule and this number of people, nothing else.
+        sendChange(
+          campaign,
+          ({ audience }) => [audience?.description, audience?.unsupported],
+          (c) => acknowledgeUnsupported(c, key),
+        ),
+      ),
+    () => {
+      if (missingTexts(campaign).length > 0) showLive()
+    },
+  )
+  return (
+    <Notice tone="warning" title={`Bu koşul uygulanamıyor: ${audience.unsupported.join(', ')}`}>
+      {audience.unsupported_acknowledged ? (
+        <p>Bu koşul olmadan devam ediyorsun.</p>
+      ) : (
+        <>
+          <p>
+            Bu bilgi müşteri verisinde yok. Devam edersen mesaj, yukarıdaki kurala uyan{' '}
+            {formatNumber(audience.unique_recipients)} kişinin hepsine gider.
+          </p>
+          <ActionError error={acknowledge.error} />
+          <Button
+            variant="outline"
+            className="max-w-full whitespace-normal"
+            disabled={acknowledge.isPending || isRunning(campaign)}
+            onClick={() => acknowledge.run()}
+          >
+            Bu koşul olmadan devam et
+          </Button>
+        </>
+      )}
+    </Notice>
+  )
+}
+
+function BlockedAddresses() {
+  const { campaign } = usePreparation()
+  const included = campaign.audience?.include_blocked ?? false
+  const change = useCampaignAction<boolean>(campaign.id, (next) =>
+    sendChange(
+      campaign,
+      (c) => c.audience?.include_blocked,
+      (c) => setIncludeBlocked(c, next),
+    ),
+  )
+  const channels = campaign.channels.filter((c) => c.enabled && blockedTotal(c) > 0)
+  if (channels.length === 0) return null
+  const busy = busyWith(campaign)
+  return (
+    <div className="grid justify-items-start gap-2">
+      <p className="font-medium">
+        {channels.map(blockedText).join(' ve ')}{' '}
+        {included ? 'bu kampanyada denenecek' : 'kitleye girmedi'}
+      </p>
+      <ul className="text-sm">
+        {channels.flatMap(({ channel, blocked }) =>
+          blocked.map(({ reason, count }) => (
+            <li key={`${channel}-${reason}`} className="flex gap-2">
+              <b className="min-w-[4ch] text-end font-semibold">{formatNumber(count)}</b>
+              {blockReason(reason)}
+            </li>
+          )),
+        )}
+      </ul>
+      <label className="flex min-h-11 cursor-pointer items-center gap-2.5 has-data-disabled:cursor-not-allowed has-data-disabled:text-muted-foreground">
+        <Switch
+          checked={change.isPending ? change.variables : included}
+          disabled={!!busy}
+          onCheckedChange={(next) => change.run(next)}
+        />
+        Kapalı adresleri de dene
+      </label>
+      {busy ? (
+        <p className="text-sm text-muted-foreground">{busy}, bitince değiştirebilirsin.</p>
+      ) : null}
+      <ActionError error={change.error} />
+    </div>
+  )
+}
+
+export function AudienceStep() {
+  const { campaign } = usePreparation()
+  return (
+    <section
+      aria-label="Kitle"
+      tabIndex={-1}
+      className="grid content-start gap-x-10 gap-y-6 rounded-2xl bg-card p-5 outline-none lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] fit:max-h-full fit:self-start fit:overflow-auto"
+    >
+      <div className="flex min-w-0 flex-col gap-3">
+        <h2 className="font-semibold">İsteğin</h2>
+        <p className="text-muted-foreground wrap-anywhere">{campaign.prompt}</p>
+        <h2 className="font-semibold">Bundan çıkan kitle</h2>
+        <AudienceRule />
+      </div>
+      <div className="flex min-w-0 flex-col gap-6">
+        <AudienceBars campaign={campaign} />
+        <BlockedAddresses />
+      </div>
+    </section>
+  )
+}
+import { channelNames, formatNumber } from '@/lib/messages'
+import { launchWarnings, messageCounts } from '@/lib/preparation'
+import { cn } from '@/lib/utils'
+import { FinalText } from './message-text'
+import { Notice } from './notice'
+import { usePreparation } from './preparation-context'
+
+export function ReviewStep() {
+  const { campaign } = usePreparation()
+  const enabled = campaign.channels.filter((c) => c.enabled)
+  const warnings = launchWarnings(campaign)
+  return (
+    <section
+      aria-label="Kontrol"
+      tabIndex={-1}
+      className={cn(
+        'grid gap-x-7 gap-y-6 rounded-2xl bg-card p-5 outline-none fit:min-h-0 fit:grid-rows-[minmax(0,1fr)]',
+        enabled.length === 2
+          ? 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.5fr)]'
+          : 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]',
+      )}
+    >
+      <div className="flex min-w-0 flex-col gap-3 fit:min-h-0 fit:overflow-auto">
+        <h2 className="text-2xl leading-tight font-semibold">{messageCounts(campaign)}</h2>
+        <p className="font-medium">
+          {formatNumber(campaign.audience?.unique_recipients ?? 0)} farklı kişi
+        </p>
+        <p className="wrap-anywhere">{campaign.audience?.description}</p>
+        {warnings.length > 0 ? (
+          <Notice tone="warning" title="Göndermeden önce bil">
+            <ul className="grid list-disc gap-1.5 pl-4 text-sm">
+              {warnings.map((warning) => (
+                <li key={warning}>{warning}</li>
+              ))}
+            </ul>
+          </Notice>
+        ) : null}
+        <p className="text-sm text-muted-foreground">
+          Metin ve kural başlattıktan sonra değişmez. Bu arada izni kapanan kişiye mesaj gitmez.
+        </p>
+      </div>
+      {enabled.map((channel) => (
+        <div key={channel.channel} className="flex min-w-0 flex-col gap-3 fit:min-h-0 fit:overflow-auto">
+          <h2 className="text-lg font-semibold">{channelNames[channel.channel]}</h2>
+          <FinalText channel={channel} />
+        </div>
+      ))}
+    </section>
+  )
+}
+import { channelNames, formatNumber, needsAcknowledgement } from '@/lib/messages'
+import {
+  audienceBlockers,
+  type ChannelName,
+  isRunning,
+  issueTexts,
+  launchBlockers,
+  missingTexts,
+} from '@/lib/preparation'
+import type { Campaign } from '@/api/schema'
+import { cn } from '@/lib/utils'
+import { usePreparation } from './preparation-context'
+
+/** 0 is the live writing screen; 1 to 3 are the numbered steps (D50). */
+export type Step = 0 | 1 | 2 | 3
+type Status = { text: string; tone?: 'attention' | 'error' }
+
+function audienceStatus(campaign: Campaign): Status {
+  if (!campaign.audience) return { text: 'İstek okunuyor' }
+  if (needsAcknowledgement(campaign)) return { text: 'Onayın gerekiyor', tone: 'attention' }
+  if (campaign.generation?.kind === 'audience_revision' && isRunning(campaign))
+    return { text: 'Yeniden sayılıyor' }
+  return { text: `${formatNumber(campaign.audience.unique_recipients)} farklı kişi` }
+}
+
+function messagesStatus(campaign: Campaign, editing: readonly ChannelName[]): Status {
+  const enabled = campaign.channels.filter((c) => c.enabled)
+  if (audienceBlockers(campaign).length > 0) return { text: 'Önce kitle' }
+  if (isRunning(campaign)) return { text: 'AI yazıyor' }
+  if (enabled.length === 0) return { text: 'İki kanal da kapalı', tone: 'attention' }
+  if (enabled.some((c) => editing.includes(c.channel)))
+    return { text: 'Kaydedilmedi', tone: 'attention' }
+  const nobody = enabled.find((c) => c.recipients === 0)
+  if (nobody) return { text: `${channelNames[nobody.channel]} için 0 kişi`, tone: 'attention' }
+  if (missingTexts(campaign).length > 0)
+    return campaign.generation?.kind === 'content' && campaign.generation.status === 'failed'
+      ? { text: 'Yazılamadı', tone: 'error' }
+      : { text: 'Metin eksik', tone: 'attention' }
+  const invalid = enabled.find((c) => issueTexts(c, 'error').length > 0)
+  if (invalid) return { text: `${channelNames[invalid.channel]} düzeltilmeli`, tone: 'error' }
+  return { text: `${enabled.map((c) => channelNames[c.channel]).join(' ve ')} yazıldı` }
+}
+
+type Props = { step: Step; onStep: (step: Step) => void }
+
+export function Steps({ step, onStep }: Props) {
+  const { campaign, edits } = usePreparation()
+  const editing = Object.keys(edits) as ChannelName[]
+  const canReview = launchBlockers(campaign, editing).length === 0
+  const steps = [
+    { name: 'Kitle', open: !!campaign.audience, status: audienceStatus(campaign) },
+    {
+      name: 'Mesajlar',
+      open: audienceBlockers(campaign).length === 0,
+      status: messagesStatus(campaign, editing),
+    },
+    {
+      name: 'Kontrol',
+      open: canReview,
+      status: { text: canReview ? 'Başlatmaya hazır' : 'Önce diğerleri bitmeli' } as Status,
+    },
+  ]
+  return (
+    <ol
+      aria-label="Adımlar"
+      className="mx-auto grid w-full max-w-310 grid-cols-3 gap-1.5 px-4 pt-1 sm:gap-2 sm:px-5"
+    >
+      {steps.map(({ name, open, status }, index) => {
+        const number = (index + 1) as Step
+        const current = step === number
+        return (
+          <li key={name}>
+            <button
+              type="button"
+              aria-current={current ? 'step' : undefined}
+              disabled={!open && !current}
+              onClick={() => onStep(number)}
+              className="flex h-full min-h-13 w-full cursor-pointer items-center gap-3 rounded-lg border bg-background px-2 py-1.5 text-start leading-tight transition-colors hover:not-disabled:bg-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:text-muted-foreground aria-[current=step]:border-foreground aria-[current=step]:ring-1 aria-[current=step]:ring-foreground motion-reduce:transition-none sm:px-3.5"
+            >
+              <span
+                className={cn(
+                  'hidden size-7 shrink-0 place-items-center rounded-full border-[1.5px] border-current text-sm font-semibold sm:grid',
+                  current && 'bg-primary text-primary-foreground',
+                )}
+              >
+                {number}
+              </span>
+              <span className="min-w-0">
+                <b className="block font-semibold">{name}</b>
+                <span
+                  className={cn(
+                    'block text-sm wrap-anywhere text-muted-foreground',
+                    status.tone === 'attention' && 'font-medium text-foreground',
+                    status.tone === 'error' && 'font-medium text-destructive',
+                  )}
+                >
+                  {status.text}
+                </span>
+              </span>
+            </button>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+import { useRef, useState } from 'react'
+import { launch, LaunchUnconfirmed } from '@/api/actions'
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { Button } from '@/components/ui/button'
+import { requestError } from '@/lib/messages'
+import { messageCounts } from '@/lib/preparation'
+import { usePreparation } from './preparation-context'
+import { useCampaignAction } from './use-campaign-action'
+
+function launchError(error: Error): string {
+  if (!(error instanceof LaunchUnconfirmed)) return requestError(error)
+  return error.status === 'ready'
+    ? 'Sunucudan yanıt gelmedi. Kampanya başlamamış görünüyor, yeniden başlatabilirsin.'
+    : 'Sunucudan yanıt gelmedi ve gönderimin başlayıp başlamadığı öğrenilemedi. Bağlantı gelince güncel durum görünür.'
+}
+
+type Props = { blocked: boolean; describedBy: string }
+
+export function LaunchButton({ blocked, describedBy }: Props) {
+  const { campaign } = usePreparation()
+  /** The version the open dialog describes. Any change to the campaign needs a new confirmation. */
+  const [confirming, setConfirming] = useState<number | null>(null)
+  const cancel = useRef<HTMLButtonElement>(null)
+  const start = useCampaignAction<number>(campaign.id, (version) => launch(campaign.id, version))
+
+  const outdated = confirming !== null && (confirming !== campaign.version || blocked)
+  const open =
+    start.isPending || (confirming !== null && !outdated && !start.error && !start.isSuccess)
+  let message: string | null = null
+  if (start.error) message = launchError(start.error)
+  else if (start.isSuccess) message = 'Gönderim başladı. Bağlantı gelince takip ekranı açılır.'
+  else if (outdated) message = 'Kampanya bu arada değişti. Güncel hali ekranda, yeniden kontrol et.'
+
+  return (
+    <>
+      {message && !start.isPending ? (
+        <p role="alert" className="order-first basis-full text-sm font-medium text-destructive">
+          {message}
+        </p>
+      ) : null}
+      <Button
+        className="max-sm:flex-1"
+        disabled={blocked || start.isPending || start.isSuccess}
+        aria-describedby={describedBy}
+        onClick={() => {
+          start.reset()
+          setConfirming(campaign.version)
+        }}
+      >
+        Gönderimi başlat
+      </Button>
+      <AlertDialog
+        open={open}
+        onOpenChange={(next) => {
+          if (!next && !start.isPending) setConfirming(null)
+        }}
+      >
+        <AlertDialogContent initialFocus={cancel}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{messageCounts(campaign)} gönderilsin mi?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Giden mesaj geri alınamaz. Gönderimi istediğin an iptal edebilirsin.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel ref={cancel} disabled={start.isPending}>
+              Vazgeç
+            </AlertDialogCancel>
+            <Button
+              disabled={start.isPending}
+              onClick={() => {
+                if (confirming !== null) start.run(confirming)
+              }}
+            >
+              {start.isPending ? 'Başlatılıyor…' : 'Gönder'}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  )
+}
+import { type ReactNode, useLayoutEffect, useRef } from 'react'
+
+const SAMPLE_NAMES: Record<string, string> = { first_name: 'Elif', last_name: 'Yılmaz' }
+
+/** Shows variables with sample values. Everything stays text; nothing is parsed as HTML. */
+function withSampleNames(text: string): ReactNode[] {
+  return text.split(/(\{\{(?:first|last)_name\}\})/).map((part, index) => {
+    const sample = SAMPLE_NAMES[part.slice(2, -2)]
+    return part.startsWith('{{') && sample ? (
+      <span key={index} className="border-b-[1.5px] border-dashed border-muted-foreground">
+        {sample}
+      </span>
+    ) : (
+      part
+    )
+  })
+}
+
+const Caret = () => (
+  <span data-caret aria-hidden="true" className="ml-0.5 inline-block h-[1.05em] w-0.5 bg-foreground align-[-.15em]" />
+)
+
+type SmsProps = { text: string; optOut?: string; writing?: boolean }
+
+export function SmsPreview({ text, optOut, writing = false }: SmsProps) {
+  return (
+    <div className="rounded-xl border bg-background px-4 py-3.5 whitespace-pre-line wrap-anywhere">
+      {text}
+      {writing ? <Caret /> : null}
+      {optOut ? <span className="text-muted-foreground">{optOut}</span> : null}
+    </div>
+  )
+}
+
+export type EmailText = {
+  subject: string
+  heading: string
+  paragraphs: string[]
+  button_text: string
+  /** Known once the text is final. The marketer checks where the button leads before launching. */
+  button_url?: string
+}
+
+/** Without `optOut` the text is still being written. */
+export function EmailPreview({ email, optOut }: { email: EmailText; optOut?: string }) {
+  const writing = optOut === undefined
+  const box = useRef<HTMLDivElement>(null)
+  const atEnd = useRef(true)
+
+  // The box scrolls by itself on large screens: stay at the end unless the reader moved away.
+  useLayoutEffect(() => {
+    if (writing && atEnd.current && box.current) box.current.scrollTop = box.current.scrollHeight
+  })
+
+  const { subject, heading, paragraphs, button_text, button_url } = email
+  const last = button_text ? 'button' : paragraphs.length ? 'text' : heading ? 'heading' : 'subject'
+  return (
+    <div
+      ref={box}
+      onScroll={({ currentTarget: el }) => {
+        atEnd.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8
+      }}
+      tabIndex={writing ? undefined : 0}
+      role="group"
+      aria-label="Email önizlemesi"
+      className="min-h-0 overflow-auto rounded-xl border bg-background wrap-anywhere"
+    >
+      <div className="sticky top-0 grid gap-0.5 border-b bg-background px-4 py-2">
+        <span className="text-sm text-muted-foreground">Konu</span>
+        <strong className="font-semibold">
+          {subject}
+          {writing && last === 'subject' ? <Caret /> : null}
+        </strong>
+      </div>
+      <div className="grid justify-items-start gap-2.5 px-4 py-3">
+        {heading ? (
+          <h3 className="text-xl leading-tight font-semibold text-balance">
+            {heading}
+            {writing && last === 'heading' ? <Caret /> : null}
+          </h3>
+        ) : null}
+        {paragraphs.map((paragraph, index) => (
+          <p key={index} className="whitespace-pre-line">
+            {withSampleNames(paragraph)}
+            {writing && last === 'text' && index === paragraphs.length - 1 ? <Caret /> : null}
+          </p>
+        ))}
+        {button_text ? (
+          <span className="rounded-md bg-primary px-4 py-2 font-medium text-primary-foreground">
+            {button_text}
+          </span>
+        ) : null}
+        {button_url ? (
+          <p className="text-sm text-muted-foreground">Düğme şu adresi açar: {button_url}</p>
+        ) : null}
+      </div>
+      {writing ? null : (
+        <p className="border-t px-4 py-2 text-sm text-muted-foreground">{optOut}</p>
+      )}
+    </div>
+  )
+}
+import { type Channel, smsSize, subjectSize } from '@/lib/preparation'
+import { cn } from '@/lib/utils'
+import { EmailPreview, SmsPreview } from './message-preview'
+
+export function FinalText({ channel }: { channel: Channel }) {
+  if (!channel.content) return null
+  return channel.channel === 'sms' ? (
+    <SmsPreview text={channel.content.text} optOut={channel.content.opt_out_text} />
+  ) : (
+    <EmailPreview email={channel.content} optOut={channel.content.opt_out_text} />
+  )
+}
+
+const over = (size: { characters: number; limit: number }) =>
+  cn(size.characters > size.limit && 'font-medium text-destructive')
+
+type SmsMeterProps = { text: string; optOut: string; id?: string }
+
+export function SmsMeter({ text, optOut, id }: SmsMeterProps) {
+  const size = smsSize(text, optOut)
+  return (
+    <p id={id} className="flex flex-wrap gap-x-3.5 text-sm text-muted-foreground">
+      <span className={over(size)}>
+        {size.characters}/{size.limit} karakter, ret metni dahil
+      </span>
+      <span>{size.parts} SMS olarak ücretlendirilir</span>
+    </p>
+  )
+}
+
+export function SubjectMeter({ subject, id }: { subject: string; id?: string }) {
+  const size = subjectSize(subject)
+  return (
+    <p id={id} className="flex flex-wrap gap-x-3.5 text-sm text-muted-foreground">
+      <span className={over(size)}>
+        Konu {size.characters}/{size.limit} karakter
+      </span>
+      <span>Örnek ad: Elif</span>
+    </p>
+  )
+}
+import { useQuery } from '@tanstack/react-query'
+import { MessageSquarePlusIcon } from 'lucide-react'
+import { useId, useRef } from 'react'
+import { revise, sendChange } from '@/api/actions'
+import { hasCode } from '@/api/client'
+import { metaQuery } from '@/api/queries'
+import type { Campaign } from '@/api/schema'
+import { textFits, TextMeter } from '@/components/text-meter'
+import { Button } from '@/components/ui/button'
+import { Textarea } from '@/components/ui/textarea'
+import { useIntentKey } from '@/lib/intent-key'
+import { busyWith, findChannel, type Part, textOf } from '@/lib/preparation'
+import { ActionError, focusCard } from './card'
+import { usePreparation } from './preparation-context'
+import { useCampaignAction } from './use-campaign-action'
+
+const LIMIT = 500
+
+export function InstructionToggle({ part }: { part: Part }) {
+  const { instructions, setInstruction } = usePreparation()
+  const { open } = instructions[part]
+  return (
+    <Button
+      variant="ghost"
+      size="quiet"
+      aria-expanded={open}
+      onClick={() => setInstruction(part, { open: !open })}
+    >
+      <MessageSquarePlusIcon data-icon="inline-start" />
+      Düzenleme iste
+    </Button>
+  )
+}
+
+const questions: Record<Part, string> = {
+  audience: 'Kitlede ne değişsin?',
+  sms: "SMS'te ne değişsin?",
+  email: "Email'de ne değişsin?",
+}
+
+export function InstructionBox({ part }: { part: Part }) {
+  const { campaign, instructions, setInstruction } = usePreparation()
+  const { data: meta } = useQuery(metaQuery)
+  const { open, text } = instructions[part]
+  const box = useRef<HTMLTextAreaElement>(null)
+  const id = useId()
+  const withKey = useIntentKey()
+  const revised = (c: Campaign) =>
+    part === 'audience' ? c.audience?.description : textOf(findChannel(c, part))
+  const send = useCampaignAction<string>(
+    campaign.id,
+    (instruction) =>
+      withKey(`${part}:${instruction}`, (key) =>
+        sendChange(campaign, revised, (c) => revise(c, part, instruction, key)),
+      ),
+    () => {
+      focusCard(box.current)
+      setInstruction(part, { open: false, text: '' })
+    },
+  )
+  if (!open) return null
+
+  const busy = busyWith(campaign)
+  const sendable = textFits(text, LIMIT)
+  const invalid =
+    hasCode(send.error, 'test_mode_example_only') || (!!text.trim() && !sendable)
+  return (
+    <form
+      className="grid gap-1.5"
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (sendable && !busy) send.run(text.trim())
+      }}
+    >
+      <div className="flex items-end gap-2">
+        <Textarea
+          ref={box}
+          autoFocus
+          rows={1}
+          name="instruction"
+          autoComplete="off"
+          value={text}
+          readOnly={send.isPending}
+          placeholder="Ne değişsin?"
+          aria-label={questions[part]}
+          aria-invalid={invalid}
+          aria-describedby={`${id}-error ${id}-busy ${id}-length`}
+          className="max-h-24 min-h-11 resize-none"
+          onChange={(event) => setInstruction(part, { text: event.target.value })}
+        />
+        <Button type="submit" disabled={!!busy || send.isPending || !sendable}>
+          {send.isPending ? 'Gönderiliyor…' : 'Gönder'}
+        </Button>
+      </div>
+      <ActionError id={`${id}-error`} error={send.error} />
+      {busy ? (
+        <p id={`${id}-busy`} className="text-sm text-muted-foreground">
+          {busy}, bitince gönderebilirsin.
+        </p>
+      ) : null}
+      <div className="flex flex-wrap gap-x-4">
+        {meta?.example_instructions[part].map((example) => (
+          <button
+            key={example}
+            type="button"
+            disabled={send.isPending}
+            onClick={() => {
+              setInstruction(part, { text: example })
+              send.reset()
+              box.current?.focus()
+            }}
+            className="min-h-9 cursor-pointer text-start text-sm underline decoration-input underline-offset-4 hover:decoration-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:text-muted-foreground pointer-coarse:min-h-11"
+          >
+            {example}
+          </button>
+        ))}
+        <TextMeter
+          id={`${id}-length`}
+          text={text}
+          limit={LIMIT}
+          className="ml-auto self-center"
+        />
+      </div>
+    </form>
+  )
+}
+import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react'
+
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
+
+/**
+ * Keeps the end of the text being written on screen when the page itself scrolls. Stops for good
+ * once the reader scrolls (D50). `progress` changes with every bit of new text.
+ */
+export function useFollowWriting(
+  active: RefObject<HTMLElement | null>,
+  footer: RefObject<HTMLElement | null>,
+  progress: number,
+) {
+  const following = useRef(true)
+
+  useEffect(() => {
+    const stop = () => {
+      following.current = false
+    }
+    const stopOnKey = (event: KeyboardEvent) => {
+      if (SCROLL_KEYS.has(event.key)) stop()
+    }
+    // A press on the page scrollbar targets the root element itself.
+    const stopOnScrollbar = (event: PointerEvent) => {
+      if (event.target === document.documentElement) stop()
+    }
+    addEventListener('wheel', stop, { passive: true })
+    addEventListener('touchmove', stop, { passive: true })
+    addEventListener('keydown', stopOnKey)
+    addEventListener('pointerdown', stopOnScrollbar)
+    return () => {
+      removeEventListener('wheel', stop)
+      removeEventListener('touchmove', stop)
+      removeEventListener('keydown', stopOnKey)
+      removeEventListener('pointerdown', stopOnScrollbar)
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!following.current || !active.current || progress === 0) return
+    const limit = innerHeight - (footer.current?.offsetHeight ?? 0) - 12
+    const hidden = active.current.getBoundingClientRect().bottom - limit
+    if (hidden > 0) scrollBy({ top: hidden, behavior: 'instant' })
+  }, [active, footer, progress])
+}
+import type { Campaign } from '@/api/schema'
+import { channelNames, formatNumber, needsAcknowledgement } from './messages'
+
+export type Channel = Campaign['channels'][number]
+export type ChannelName = Channel['channel']
+export type Part = 'audience' | ChannelName
+type Generation = NonNullable<Campaign['generation']>
+
+const SMS_LIMIT = 160
+const SUBJECT_LIMIT = 80
+
+export const isRunning = ({ generation }: Campaign) =>
+  generation?.status === 'running' || generation?.status === 'queued'
+
+const generationNames: Record<Generation['kind'], string> = {
+  rule: 'İstek okunuyor',
+  content: 'Metinler yazılıyor',
+  audience_revision: 'Kitle değiştiriliyor',
+  sms_revision: 'SMS yazılıyor',
+  email_revision: 'Email yazılıyor',
+}
+
+/** What the AI is doing now, or null. Everything that changes the campaign waits for it (D48). */
+export const busyWith = (campaign: Campaign) =>
+  campaign.generation && isRunning(campaign) ? generationNames[campaign.generation.kind] : null
+
+export const failedGeneration = ({ generation }: Campaign, kind: Generation['kind']) =>
+  generation?.status === 'failed' && generation.kind === kind ? generation : null
+
+/** Selected channels that have recipients but no text yet. */
+export const missingTexts = ({ channels }: Campaign) =>
+  channels.filter((c) => c.enabled && c.recipients > 0 && !c.content)
+
+export const findChannel = ({ channels }: Campaign, name: ChannelName) =>
+  channels.find((c) => c.channel === name)
+
+/** The editable fields of a message as plain text. Paragraphs are separated by an empty line. */
+export type MessageText = Record<string, string>
+
+export function textOf(channel: Channel | undefined): MessageText | null {
+  if (!channel?.content) return null
+  if (channel.channel === 'sms') return { text: channel.content.text }
+  const { subject, heading, paragraphs, button_text } = channel.content
+  return { subject, heading, body: paragraphs.join('\n\n'), button_text }
+}
+
+export const splitParagraphs = (body: string) =>
+  body
+    .split(/\n\s*\n/)
+    .map((paragraph) => paragraph.trim())
+    .filter(Boolean)
+
+export function toContent({ body, ...fields }: MessageText): object {
+  return body === undefined ? fields : { ...fields, paragraphs: splitParagraphs(body) }
+}
+
+export const sameText = (a: MessageText | null, b: MessageText | null) =>
+  JSON.stringify(a && toContent(a)) === JSON.stringify(b && toContent(b))
+
+const length = (text: string) => [...text].length
+
+// Letters of the GSM 03.38 alphabet. Any other letter switches the whole SMS to 70-letter parts.
+const GSM =
+  /^[\n\r @£$¥èéùìòÇØøÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ!"#¤%&'()*+,\-./0-9:;<=>?¡A-ZÄÖÑÜ§¿a-zäöñüà^{}\\[~\]|€]*$/
+const GSM_DOUBLE = /[\^{}\\[~\]|€]/g
+
+export function smsSize(text: string, optOut: string) {
+  const full = text + optOut
+  const gsm = GSM.test(full)
+  const units = full.length + (gsm ? (full.match(GSM_DOUBLE)?.length ?? 0) : 0)
+  const [single, joined] = gsm ? [160, 153] : [70, 67]
+  return {
+    characters: length(full),
+    limit: SMS_LIMIT,
+    parts: units <= single ? 1 : Math.ceil(units / joined),
+  }
+}
+
+export const subjectSize = (subject: string) => ({
+  characters: length(subject),
+  limit: SUBJECT_LIMIT,
+})
+
+const shorten = (what: string, { characters, limit }: { characters: number; limit: number }) =>
+  `${what} ${characters} karakter. ${characters - limit} karakter kısalt.`
+
+type Issue = NonNullable<Channel['content']>['issues'][number]
+
+function issueText(channel: Channel, { field, code }: Issue): string {
+  const name = channelNames[channel.channel]
+  if (code === 'too_long' && channel.channel === 'sms' && channel.content)
+    return shorten('SMS', smsSize(channel.content.text, channel.content.opt_out_text))
+  if (code === 'too_long' && channel.channel === 'email' && channel.content && field === 'subject')
+    return shorten('Email konusu', subjectSize(channel.content.subject))
+  if (code === 'empty') return `${name} metninde boş alan var.`
+  if (code === 'unknown_variable') return `${name} metninde kullanılamayan bir değişken var.`
+  if (code === 'link_not_allowed') return `${name} metninde izin verilmeyen bir bağlantı var.`
+  if (code === 'discount_changed') return `${name} metnindeki indirim, istediğin indirimden farklı.`
+  return `${name} metni kurallara uymuyor.`
+}
+
+export const issueTexts = (channel: Channel, severity: Issue['severity']) =>
+  (channel.content?.issues ?? [])
+    .filter((issue) => issue.severity === severity)
+    .map((issue) => issueText(channel, issue))
+
+/** Why the marketer cannot leave the audience step yet. */
+export function audienceBlockers(campaign: Campaign): string[] {
+  if (!campaign.audience) return ['İstek okunuyor.']
+  if (needsAcknowledgement(campaign)) return ['Uygulanamayan koşulu onayla veya kitleyi değiştir.']
+  if (campaign.generation?.kind === 'audience_revision' && isRunning(campaign))
+    return ['Kitle değiştiriliyor.']
+  const enabled = campaign.channels.filter((c) => c.enabled)
+  if (enabled.length > 0 && enabled.every((c) => c.recipients === 0))
+    return ['Bu kitlede kimse yok. Kitleyi değiştir.']
+  return []
+}
+
+/** Why the campaign cannot be launched yet, most important first. The server checks all again. */
+export function launchBlockers(campaign: Campaign, editing: readonly ChannelName[]): string[] {
+  const reasons = audienceBlockers(campaign)
+  const busy = busyWith(campaign)
+  if (busy && reasons.length === 0) reasons.push(`${busy}, bitmesini bekle.`)
+  const enabled = campaign.channels.filter((c) => c.enabled)
+  if (campaign.audience && enabled.length === 0) reasons.push('En az bir kanal aç.')
+  for (const channel of enabled) {
+    const name = channelNames[channel.channel]
+    if (channel.recipients === 0) reasons.push(`${name} alacak kimse yok. Kanalı kapat.`)
+    else if (editing.includes(channel.channel))
+      reasons.push(`${name} değişikliğini kaydet veya vazgeç.`)
+    else if (!channel.content) {
+      if (!busy && !needsAcknowledgement(campaign)) reasons.push(`${name} metni eksik.`)
+    } else reasons.push(...issueTexts(channel, 'error'))
+  }
+  return reasons
+}
+
+/** What the marketer should know before confirming. None of these stops the launch. */
+export function launchWarnings(campaign: Campaign): string[] {
+  const { audience } = campaign
+  if (!audience) return []
+  const enabled = campaign.channels.filter((c) => c.enabled)
+  const warnings: string[] = []
+  if (audience.everyone) warnings.push('Bu kampanya, izin veren bütün müşterilere gidiyor.')
+  if (audience.unsupported.length > 0)
+    warnings.push(
+      `Uygulanamayan koşul: ${audience.unsupported.join(', ')}. Bu koşul olmadan gönderiyorsun.`,
+    )
+  if (audience.include_blocked) {
+    const blocked = enabled.filter((c) => blockedTotal(c) > 0).map(blockedText)
+    if (blocked.length > 0) warnings.push(`${blocked.join(' ve ')} de denenecek.`)
+  }
+  return [...warnings, ...enabled.flatMap((c) => issueTexts(c, 'warning'))]
+}
+
+export const blockedTotal = ({ blocked }: Channel) => blocked.reduce((sum, b) => sum + b.count, 0)
+
+export const blockedText = (channel: Channel) =>
+  `${formatNumber(blockedTotal(channel))} kapalı ${channel.channel === 'sms' ? 'telefon' : 'email adresi'}`
+
+/** "3.000 SMS ve 5.000 email" */
+export const messageCounts = ({ channels }: Campaign) =>
+  channels
+    .filter((c) => c.enabled)
+    .map((c) => `${formatNumber(c.recipients)} ${c.channel === 'sms' ? 'SMS' : 'email'}`)
+    .join(' ve ')
+15:  --color-background: var(--background);
+16:  --color-foreground: var(--foreground);
+17:  --color-card: var(--card);
+18:  --color-card-foreground: var(--card-foreground);
+19:  --color-popover: var(--popover);
+20:  --color-popover-foreground: var(--popover-foreground);
+21:  --color-primary: var(--primary);
+22:  --color-primary-foreground: var(--primary-foreground);
+23:  --color-secondary: var(--secondary);
+24:  --color-secondary-foreground: var(--secondary-foreground);
+25:  --color-muted: var(--muted);
+26:  --color-muted-foreground: var(--muted-foreground);
+27:  --color-accent: var(--accent);
+28:  --color-accent-foreground: var(--accent-foreground);
+29:  --color-destructive: var(--destructive);
+30:  --color-border: var(--border);
+31:  --color-input: var(--input);
+32:  --color-ring: var(--ring);
+33:  --color-disabled: var(--disabled);
+34:  --color-fill: var(--fill);
+35:  --color-delivered: var(--delivered);
+36:  --color-failed: var(--failed);
+37:  --color-unconfirmed: var(--unconfirmed);
+94:      animation-duration: 0.01ms !important;
+95:      animation-iteration-count: 1 !important;
