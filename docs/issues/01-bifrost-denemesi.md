@@ -31,5 +31,5 @@ Yok, hemen başlanabilir.
 ## Comments
 
 - Bifrost `core` v1.21.0 yerel sahte sunucuyla denendi (`backend/internal/infrastructure/llm/live_test.go`). 500, 429, 529 ve timeout'un her birinde tek istek gider, bitiş nedenleri ayırt edilir, token sayıları okunur.
-- Anthropic biçimi 29 Aralık 2026'da LiteLLM üzerinden `gemma4:12b` ile denendi: 51 çağrının 51'i HTTP 200 aldı, eval 39/40.
+- Anthropic biçimi 29 Aralık 2026'da LiteLLM üzerinden `gemma4:12b` ile denendi: 51 çağrının 51'i HTTP 200 aldı, eval 39/40. İsteğin ve şemanın yolda nasıl çevrildiği: [yerel model doğrulaması](../yerel-model-dogrulamasi.md).
 - Kullanıcı canlı modu kendisi denedi ve sorun görmedi. Oturum kayıtlarında Claude'a yapılmış bir çağrı bulunmadı; README'deki sınır bu yüzden duruyor.

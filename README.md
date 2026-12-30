@@ -442,7 +442,7 @@ Her arızanın sözü [docs/spec.md §14](docs/spec.md) içindedir.
 
 ## AI doğruluğu nasıl ölçüldü
 
-Eval 29 Aralık 2026'da para harcamadan, yerel **`gemma4:12b`** modeliyle koşuldu (Ollama, 16 GB ekran kartı). Uygulama Claude'a gönderdiği Anthropic biçimindeki isteği gönderdi; araya konan LiteLLM bunu Ollama'ya çevirdi ve JSON şemasını uygulattı:
+Eval 29 Aralık 2026'da para harcamadan, yerel **`gemma4:12b`** modeliyle koşuldu (Ollama, 16 GB ekran kartı). Uygulama Claude'a gönderdiği Anthropic biçimindeki isteği gönderdi; araya konan LiteLLM bunu Ollama'nın biçimine çevirdi, JSON şemasını Ollama uyguladı ([kanıtı](docs/yerel-model-dogrulamasi.md)):
 
 ```
 uygulama → LiteLLM /v1/messages (Anthropic biçimi) → Ollama → gemma4:12b
